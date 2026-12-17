@@ -1,0 +1,1200 @@
+package com.example.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.BatteryStd
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FastForward
+import androidx.compose.material.icons.outlined.FastRewind
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SettingsEthernet
+import androidx.compose.material.icons.outlined.SdStorage
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.DeviceStats
+import com.example.MainUiState
+import com.example.QrCodeGenerator
+import com.example.R
+import com.example.RootPreset
+import com.example.ServerStatus
+import com.example.lanfilebox.HostAudioStatus
+import com.example.lanfilebox.HostPlaybackState
+import com.example.ui.theme.AmberAccent
+import com.example.ui.theme.EmeraldOnline
+import com.example.ui.theme.RoseError
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ServerHeroCard(
+  uiState: MainUiState,
+  onToggleServer: () -> Unit,
+  onRestartServer: () -> Unit,
+  onCopyUrl: (String) -> Unit,
+  onOpenLocalBrowser: (String) -> Unit,
+  onToggleQr: () -> Unit,
+) {
+  val runtime = uiState.runtime
+  val isRunning = runtime.status == ServerStatus.RUNNING
+  val isError = runtime.status == ServerStatus.ERROR
+  val displayUrl = uiState.activeDisplayUrl
+
+  val infiniteTransition = rememberInfiniteTransition(label = "statusPulse")
+  val pulseAlpha by
+    infiniteTransition.animateFloat(
+      initialValue = 0.35f,
+      targetValue = 1f,
+      animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+      label = "pulseAlpha",
+    )
+
+  val statusColor =
+    when (runtime.status) {
+      ServerStatus.RUNNING -> EmeraldOnline
+      ServerStatus.STARTING -> AmberAccent
+      ServerStatus.ERROR -> RoseError
+      ServerStatus.STOPPED -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+  val statusLabel =
+    when (runtime.status) {
+      ServerStatus.RUNNING -> stringResource(R.string.status_running)
+      ServerStatus.STARTING -> stringResource(R.string.status_starting)
+      ServerStatus.ERROR -> stringResource(R.string.status_error)
+      ServerStatus.STOPPED -> stringResource(R.string.status_stopped)
+    }
+
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(20.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+      Box(
+        modifier =
+          Modifier.fillMaxWidth()
+            .background(
+              Brush.linearGradient(
+                colors =
+                  listOf(
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f),
+                  )
+              )
+            )
+            .padding(20.dp)
+      ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Box(
+                modifier =
+                  Modifier.size(12.dp)
+                    .clip(CircleShape)
+                    .background(statusColor.copy(alpha = if (isRunning) pulseAlpha else 1f))
+              )
+              Text(
+                text = statusLabel,
+                style = MaterialTheme.typography.titleMedium,
+                color = statusColor,
+                fontWeight = FontWeight.Bold,
+              )
+            }
+
+            if (isRunning) {
+              Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+              ) {
+                Text(
+                  text = "${runtime.requestsHandled} reqs",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+              }
+            }
+          }
+
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+              Text(
+                text = if (isRunning) "IPAD 2 SAFARI URL" else "PREVIEW LAN URL",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Spacer(modifier = Modifier.height(4.dp))
+              Text(
+                text = displayUrl,
+                style =
+                  MaterialTheme.typography.titleLarge.copy(
+                    fontFamily = MaterialTheme.typography.labelMedium.fontFamily
+                  ),
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+              if (uiState.discoveredIps.size > 1) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                  text =
+                    "Other interfaces: " +
+                      uiState.discoveredIps.drop(1).joinToString(", ") {
+                        "http://$it:${uiState.settings.port}"
+                      },
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+
+          if (isError && !runtime.errorMessage.isNullOrBlank()) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = RoseError.copy(alpha = 0.12f),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = runtime.errorMessage,
+                style = MaterialTheme.typography.bodyMedium,
+                color = RoseError,
+                modifier = Modifier.padding(12.dp),
+              )
+            }
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Button(
+              onClick = onToggleServer,
+              modifier = Modifier.weight(1f).testTag("server_toggle_button"),
+              colors =
+                ButtonDefaults.buttonColors(
+                  containerColor =
+                    if (isRunning) RoseError else MaterialTheme.colorScheme.primary
+                ),
+            ) {
+              Icon(
+                imageVector = if (isRunning) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                contentDescription = null,
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text =
+                  if (isRunning) stringResource(R.string.action_stop_server)
+                  else stringResource(R.string.action_start_server)
+              )
+            }
+
+            if (isRunning) {
+              OutlinedButton(
+                onClick = onRestartServer,
+                modifier = Modifier.testTag("restart_server_button"),
+              ) {
+                Icon(imageVector = Icons.Outlined.Refresh, contentDescription = null)
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(text = "Restart")
+              }
+            }
+          }
+
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = { onCopyUrl(displayUrl) },
+              modifier = Modifier.testTag("copy_url_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.ContentCopy,
+                contentDescription = stringResource(R.string.cd_copy_url),
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(stringResource(R.string.action_copy_url))
+            }
+
+            OutlinedButton(
+              onClick = onToggleQr,
+              modifier = Modifier.testTag("qr_toggle_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.QrCode2,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                if (uiState.showQrCode) stringResource(R.string.action_hide_qr)
+                else stringResource(R.string.action_show_qr)
+              )
+            }
+
+            if (isRunning) {
+              OutlinedButton(
+                onClick = { onOpenLocalBrowser("http://127.0.0.1:${runtime.port}") },
+                modifier = Modifier.testTag("open_local_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.OpenInBrowser,
+                  contentDescription = null,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(stringResource(R.string.action_open_browser))
+              }
+            }
+          }
+
+          AnimatedVisibility(visible = uiState.showQrCode) {
+            QrCodePanel(url = displayUrl)
+          }
+
+          if (isRunning) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              StatusMiniPill(
+                label = if (runtime.wakeLockHeld) "CPU Lock ON" else "CPU Lock OFF",
+                active = runtime.wakeLockHeld,
+              )
+              StatusMiniPill(
+                label = if (runtime.wifiLockHeld) "Wi-Fi Lock ON" else "Wi-Fi Lock OFF",
+                active = runtime.wifiLockHeld,
+              )
+              if (!runtime.lastActivity.isNullOrBlank()) {
+                Text(
+                  text = runtime.lastActivity,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun StatusMiniPill(label: String, active: Boolean) {
+  Surface(
+    shape = RoundedCornerShape(8.dp),
+    color =
+      if (active) EmeraldOnline.copy(alpha = 0.14f)
+      else MaterialTheme.colorScheme.surfaceVariant,
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.labelSmall,
+      color = if (active) EmeraldOnline else MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+    )
+  }
+}
+
+@Composable
+fun QrCodePanel(url: String) {
+  val matrix = remember(url) { QrCodeGenerator.generate(url) }
+  val qrDescription = stringResource(R.string.cd_qr_code)
+
+  Row(
+    modifier =
+      Modifier.fillMaxWidth()
+        .clip(RoundedCornerShape(14.dp))
+        .background(MaterialTheme.colorScheme.surface)
+        .border(1.dp, MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
+        .padding(14.dp),
+    horizontalArrangement = Arrangement.spacedBy(14.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Surface(
+      shape = RoundedCornerShape(10.dp),
+      color = Color.White,
+      modifier = Modifier.size(116.dp),
+    ) {
+      Canvas(
+        modifier =
+          Modifier.size(116.dp)
+            .padding(8.dp)
+            .semantics { contentDescription = qrDescription }
+      ) {
+        val count = matrix.size
+        val cell = size.width / count.toFloat()
+        for (r in 0 until count) {
+          for (c in 0 until count) {
+            if (matrix.modules[r][c]) {
+              drawRect(
+                color = Color.Black,
+                topLeft = Offset(c * cell, r * cell),
+                size = Size(cell + 0.4f, cell + 0.4f),
+              )
+            }
+          }
+        }
+      }
+    }
+
+    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      Text(
+        text = "Quick Connect",
+        style = MaterialTheme.typography.titleMedium,
+      )
+      Text(
+        text = "Type the URL above into Safari on your iPad 2 (iOS 9.3.5), or scan this QR code from a camera-equipped device on the same Wi-Fi.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}
+
+@Composable
+fun DeviceTelemetryCard(stats: DeviceStats) {
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector =
+              if (stats.isCharging) Icons.Outlined.BatteryChargingFull
+              else Icons.Outlined.BatteryStd,
+            contentDescription = null,
+            tint = if (stats.batteryPercent <= 20) RoseError else EmeraldOnline,
+          )
+          Text(
+            text = "Battery: ${stats.batteryPercent}%" + if (stats.isCharging) " (Charging)" else "",
+            style = MaterialTheme.typography.titleMedium,
+          )
+        }
+        Text(
+          text = "${stats.usedPercent}% used",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.primary,
+        )
+      }
+
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.SdStorage,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = stats.formattedStorageSummary(),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        LinearProgressIndicator(
+          progress = { (stats.usedPercent / 100f).coerceIn(0f, 1f) },
+          modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
+        )
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ServerConfigCard(
+  uiState: MainUiState,
+  onPortChange: (String) -> Unit,
+  onApplyPort: () -> Unit,
+  onSelectBindIp: (String) -> Unit,
+  onSelectRoot: (RootPreset) -> Unit,
+) {
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.SettingsEthernet,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+        )
+        Text("Server Configuration", style = MaterialTheme.typography.titleMedium)
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+      ) {
+        OutlinedTextField(
+          value = uiState.portInput,
+          onValueChange = onPortChange,
+          label = { Text(stringResource(R.string.label_port)) },
+          isError = uiState.portError != null,
+          supportingText = {
+            Text(uiState.portError ?: "Range 1024–65535 (default 8080)")
+          },
+          singleLine = true,
+          keyboardOptions =
+            KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+          keyboardActions = KeyboardActions(onDone = { onApplyPort() }),
+          modifier = Modifier.weight(1f).testTag("port_input"),
+        )
+        Button(
+          onClick = onApplyPort,
+          modifier = Modifier.padding(top = 6.dp).testTag("apply_port_button"),
+        ) {
+          Text(stringResource(R.string.action_apply_port))
+        }
+      }
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+          text = "Bind Interface / IP",
+          style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+          text =
+            if (uiState.settings.bindIp == com.example.ServerPreferences.BIND_ALL_INTERFACES) {
+              "0.0.0.0 (All network interfaces — recommended)"
+            } else {
+              "Bound strictly to ${uiState.settings.bindIp}"
+            },
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          FilterChip(
+            selected = uiState.settings.bindIp == com.example.ServerPreferences.BIND_ALL_INTERFACES,
+            onClick = { onSelectBindIp(com.example.ServerPreferences.BIND_ALL_INTERFACES) },
+            label = { Text("All (0.0.0.0)") },
+            modifier = Modifier.testTag("bind_ip_all"),
+          )
+          uiState.discoveredIps.forEach { ip ->
+            FilterChip(
+              selected = uiState.settings.bindIp == ip,
+              onClick = { onSelectBindIp(ip) },
+              label = { Text(ip) },
+              modifier = Modifier.testTag("bind_ip_$ip"),
+            )
+          }
+        }
+      }
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.FolderOpen,
+            contentDescription = stringResource(R.string.cd_root_picker),
+            tint = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = stringResource(R.string.label_root_dir),
+            style = MaterialTheme.typography.titleMedium,
+          )
+        }
+
+        Text(
+          text = uiState.settings.rootPath,
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          uiState.rootPresets.forEach { preset ->
+            val selected = uiState.settings.rootPath == preset.path
+            FilterChip(
+              selected = selected,
+              onClick = { onSelectRoot(preset) },
+              label = { Text(preset.label) },
+              modifier = Modifier.testTag("root_preset_${preset.label.lowercase().replace(' ', '_')}"),
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun ReliabilityTogglesCard(
+  uiState: MainUiState,
+  onBootToggle: (Boolean) -> Unit,
+  onWakeLockToggle: (Boolean) -> Unit,
+  onWifiLockToggle: (Boolean) -> Unit,
+) {
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text("Boot & Power Locks", style = MaterialTheme.typography.titleMedium)
+
+      ToggleSettingRow(
+        icon = Icons.Outlined.PowerSettingsNew,
+        title = stringResource(R.string.label_boot_start),
+        subtitle = stringResource(R.string.desc_boot_start),
+        checked = uiState.settings.startOnBoot,
+        onCheckedChange = onBootToggle,
+        testTag = "boot_switch",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      ToggleSettingRow(
+        icon = Icons.Outlined.BatteryStd,
+        title = stringResource(R.string.label_wake_lock),
+        subtitle = stringResource(R.string.desc_wake_lock),
+        checked = uiState.settings.keepCpuAwake,
+        onCheckedChange = onWakeLockToggle,
+        testTag = "wake_lock_switch",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      ToggleSettingRow(
+        icon = Icons.Outlined.Wifi,
+        title = stringResource(R.string.label_wifi_lock),
+        subtitle = stringResource(R.string.desc_wifi_lock),
+        checked = uiState.settings.keepWifiHighPerf,
+        onCheckedChange = onWifiLockToggle,
+        testTag = "wifi_lock_switch",
+      )
+    }
+  }
+}
+
+@Composable
+private fun ToggleSettingRow(
+  icon: ImageVector,
+  title: String,
+  subtitle: String,
+  checked: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+  testTag: String,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Icon(
+      imageVector = icon,
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.primary,
+    )
+    Column(modifier = Modifier.weight(1f)) {
+      Text(text = title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+    Switch(
+      checked = checked,
+      onCheckedChange = onCheckedChange,
+      modifier = Modifier.testTag(testTag),
+    )
+  }
+}
+
+@Composable
+fun PermissionsAndBatteryCard(
+  uiState: MainUiState,
+  onRequestStorage: () -> Unit,
+  onRequestNotifications: () -> Unit,
+  onOpenBatterySettings: () -> Unit,
+) {
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text(
+        text = stringResource(R.string.section_permissions),
+        style = MaterialTheme.typography.titleMedium,
+      )
+
+      PermissionActionRow(
+        icon = Icons.Outlined.FolderOpen,
+        title = "Shared Storage Access",
+        granted = uiState.storagePermissionGranted,
+        actionLabel = if (uiState.storagePermissionGranted) "Granted" else "Grant Access",
+        onClick = onRequestStorage,
+        testTag = "storage_permission_button",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      PermissionActionRow(
+        icon = Icons.Outlined.NotificationsActive,
+        title = "Foreground Notification",
+        granted = uiState.notificationPermissionGranted,
+        actionLabel = if (uiState.notificationPermissionGranted) "Allowed" else "Allow",
+        onClick = onRequestNotifications,
+        testTag = "notification_permission_button",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      PermissionActionRow(
+        icon = Icons.Outlined.BatteryChargingFull,
+        title = "Unrestricted Battery Mode",
+        granted = uiState.batteryOptimizationIgnored,
+        actionLabel = if (uiState.batteryOptimizationIgnored) "Unrestricted" else "Configure",
+        onClick = onOpenBatterySettings,
+        testTag = "battery_optimization_button",
+      )
+    }
+  }
+}
+
+@Composable
+private fun PermissionActionRow(
+  icon: ImageVector,
+  title: String,
+  granted: Boolean,
+  actionLabel: String,
+  onClick: () -> Unit,
+  testTag: String,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.spacedBy(10.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Icon(
+      imageVector = if (granted) Icons.Outlined.CheckCircle else Icons.Outlined.WarningAmber,
+      contentDescription = null,
+      tint = if (granted) EmeraldOnline else AmberAccent,
+    )
+    Icon(
+      imageVector = icon,
+      contentDescription = null,
+      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+      modifier = Modifier.size(18.dp),
+    )
+    Text(
+      text = title,
+      style = MaterialTheme.typography.bodyLarge,
+      modifier = Modifier.weight(1f),
+    )
+    OutlinedButton(
+      onClick = onClick,
+      modifier = Modifier.testTag(testTag),
+    ) {
+      Text(actionLabel)
+    }
+  }
+}
+
+@Composable
+fun SetupInstructionsCard(
+  expanded: Boolean,
+  activeUrl: String,
+  onToggle: () -> Unit,
+) {
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth().testTag("setup_guide_card"),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+      Row(
+        modifier =
+          Modifier.fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Info,
+            contentDescription = stringResource(R.string.cd_setup_guide),
+            tint = MaterialTheme.colorScheme.primary,
+          )
+          Text(
+            text = stringResource(R.string.section_setup_guide),
+            style = MaterialTheme.typography.titleMedium,
+          )
+        }
+        Icon(
+          imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+          contentDescription = stringResource(R.string.cd_setup_guide),
+        )
+      }
+
+      AnimatedVisibility(visible = expanded) {
+        Column(
+          modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = "1. Connect both your Android host device and iPad 2 (iOS 9.3.5) to the same Wi-Fi network (or Android Wi-Fi hotspot).",
+            style = MaterialTheme.typography.bodyMedium,
+          )
+          Text(
+            text = "2. Grant Shared Storage Access above if you want to browse Downloads or Internal Storage instead of the App Sandbox.",
+            style = MaterialTheme.typography.bodyMedium,
+          )
+          Text(
+            text = "3. Tap Start Server, then open Safari on the iPad 2 and enter: $activeUrl",
+            style = MaterialTheme.typography.bodyMedium,
+          )
+          Text(
+            text = "4. For Android Studio Emulator testing, run: adb forward tcp:8080 tcp:8080 and open http://127.0.0.1:8080 in your desktop browser.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun StorageAccessBanner(onGrantAccess: () -> Unit) {
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth().testTag("storage_banner_card"),
+    shape = RoundedCornerShape(16.dp),
+    colors =
+      CardDefaults.elevatedCardColors(
+        containerColor = AmberAccent.copy(alpha = 0.14f),
+      ),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Icon(
+        imageVector = Icons.Outlined.WarningAmber,
+        contentDescription = null,
+        tint = AmberAccent,
+      )
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = "All Files Access Needed",
+          style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+          text = "Grant All Files Access so the server can read, upload, and delete files across device storage.",
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Button(
+        onClick = onGrantAccess,
+        modifier = Modifier.testTag("banner_grant_storage_button"),
+      ) {
+        Text("Grant")
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun BootDiagnosticsCard(
+  uiState: MainUiState,
+  onOpenBatterySettings: () -> Unit,
+  onRequestStorage: () -> Unit,
+) {
+  val runtime = uiState.runtime
+  val isRunning = runtime.status == ServerStatus.RUNNING
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth().testTag("boot_diagnostics_card"),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Text("Boot & Service Diagnostics", style = MaterialTheme.typography.titleMedium)
+
+      DiagnosticRow(
+        label = "Start on Boot",
+        value =
+          if (uiState.settings.startOnBoot) "Enabled (Port ${uiState.settings.port})"
+          else "Disabled",
+        ok = uiState.settings.startOnBoot,
+      )
+      DiagnosticRow(
+        label = "Foreground Service",
+        value =
+          if (isRunning) "Running (${runtime.lastStartTrigger})"
+          else "Stopped (${runtime.lastStartTrigger})",
+        ok = isRunning,
+      )
+      DiagnosticRow(
+        label = "Bound Socket",
+        value = "${uiState.settings.bindIp}:${uiState.settings.port}",
+        ok = isRunning,
+      )
+      DiagnosticRow(
+        label = "Device LAN URL",
+        value = uiState.activeDisplayUrl,
+        ok = uiState.discoveredIps.isNotEmpty(),
+      )
+      DiagnosticRow(
+        label = "Wake / Wi-Fi Locks",
+        value =
+          "CPU: ${if (runtime.wakeLockHeld) "Held" else "Idle"} | Wi-Fi: ${if (runtime.wifiLockHeld) "Held" else "Idle"}",
+        ok = runtime.wakeLockHeld || !isRunning,
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedButton(
+          onClick = onOpenBatterySettings,
+          modifier = Modifier.testTag("diag_battery_settings_button"),
+        ) {
+          Text(
+            if (uiState.batteryOptimizationIgnored) "Battery: Unrestricted"
+            else "Battery Optimization"
+          )
+        }
+        OutlinedButton(
+          onClick = onRequestStorage,
+          modifier = Modifier.testTag("diag_storage_settings_button"),
+        ) {
+          Text(
+            if (uiState.storagePermissionGranted) "All Files: Granted"
+            else "All Files Access"
+          )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun DiagnosticRow(label: String, value: String, ok: Boolean) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(
+      text = label,
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Spacer(modifier = Modifier.width(8.dp))
+    Text(
+      text = value,
+      style = MaterialTheme.typography.labelMedium,
+      color = if (ok) EmeraldOnline else MaterialTheme.colorScheme.onSurface,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+  }
+}
+
+@Composable
+fun HostAudioPlayerCard(
+  audio: HostAudioStatus,
+  onPlayToggle: () -> Unit,
+  onPrev: () -> Unit,
+  onBack15: () -> Unit,
+  onForward15: () -> Unit,
+  onNext: () -> Unit,
+  onStop: () -> Unit,
+) {
+  val isPlaying = audio.state == HostPlaybackState.PLAYING
+  val isPaused = audio.state == HostPlaybackState.PAUSED
+  val progress =
+    if (audio.durationMs > 0) (audio.positionMs.toFloat() / audio.durationMs.toFloat()).coerceIn(0f, 1f)
+    else 0f
+
+  fun formatClock(ms: Int): String {
+    val totalSec = (ms.coerceAtLeast(0)) / 1000
+    val min = totalSec / 60
+    val sec = totalSec % 60
+    return "%02d:%02d".format(min, sec)
+  }
+
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth().testTag("host_audio_card"),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.MusicNote,
+            contentDescription = null,
+            tint = if (isPlaying) EmeraldOnline else MaterialTheme.colorScheme.primary,
+          )
+          Text("Host Audio Player", style = MaterialTheme.typography.titleMedium)
+        }
+        StatusMiniPill(
+          label =
+            when {
+              isPlaying -> "Playing"
+              isPaused -> "Paused"
+              else -> "Idle"
+            },
+          active = isPlaying,
+        )
+      }
+
+      Text(
+        text = audio.trackName.ifBlank { "No track playing (controllable from iPad Web UI)" },
+        style = MaterialTheme.typography.bodyLarge,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+
+      if (audio.error.isNotBlank()) {
+        Text(
+          text = audio.error,
+          style = MaterialTheme.typography.bodyMedium,
+          color = RoseError,
+        )
+      }
+
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        LinearProgressIndicator(
+          progress = { progress },
+          modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            text = "${formatClock(audio.positionMs)} / ${formatClock(audio.durationMs)}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          if (audio.queueCount > 0 && audio.queueIndex >= 0) {
+            Text(
+              text = "Track ${audio.queueIndex + 1} of ${audio.queueCount}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        IconButton(onClick = onPrev, modifier = Modifier.testTag("audio_prev_button")) {
+          Icon(imageVector = Icons.Outlined.SkipPrevious, contentDescription = "Previous track")
+        }
+        IconButton(onClick = onBack15, modifier = Modifier.testTag("audio_back_button")) {
+          Icon(imageVector = Icons.Outlined.FastRewind, contentDescription = "Back 15 seconds")
+        }
+        FilledTonalIconButton(
+          onClick = onPlayToggle,
+          modifier = Modifier.testTag("audio_play_button"),
+        ) {
+          Icon(
+            imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+            contentDescription = if (isPlaying) "Pause audio" else "Play audio",
+          )
+        }
+        IconButton(onClick = onForward15, modifier = Modifier.testTag("audio_fwd_button")) {
+          Icon(imageVector = Icons.Outlined.FastForward, contentDescription = "Forward 15 seconds")
+        }
+        IconButton(onClick = onNext, modifier = Modifier.testTag("audio_next_button")) {
+          Icon(imageVector = Icons.Outlined.SkipNext, contentDescription = "Next track")
+        }
+        IconButton(onClick = onStop, modifier = Modifier.testTag("audio_stop_button")) {
+          Icon(imageVector = Icons.Outlined.Stop, contentDescription = "Stop audio")
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun BrandFooter() {
+  Surface(
+    modifier = Modifier.fillMaxWidth().testTag("brand_footer"),
+    shape = RoundedCornerShape(14.dp),
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+      horizontalArrangement = Arrangement.Center,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Text(
+        text = "${stringResource(R.string.app_name)} \u2022 ${stringResource(R.string.brand_credit)}",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}

@@ -1,0 +1,1604 @@
+package com.example.lanfilebox
+
+object WebUiTemplate {
+  fun buildHtml(
+    currentPath: String = "/",
+    batteryPercent: Int = -1,
+    isCharging: Boolean = false,
+    usedText: String = "0 B",
+    totalText: String = "0 B",
+    freeText: String = "0 B",
+    usedPercent: Int = 0,
+    initialItemsJson: String = "[]",
+  ): String {
+    val safePath = escapeJs(normalizePath(currentPath))
+    val safeItemsJson = sanitizeJsonForScript(initialItemsJson)
+    val batteryLabel =
+      if (batteryPercent >= 0) {
+        "$batteryPercent%${if (isCharging) " (Charging)" else ""}"
+      } else {
+        "N/A"
+      }
+    val clampedPct = usedPercent.coerceIn(0, 100)
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>LAN FileBox</title>
+<style>
+  /* Strict iPad 2 / iOS 9.3.5 Safari CSS: no CSS Grid, no CSS custom properties */
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: rgba(56, 189, 248, 0.22);
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background-color: #0f141b;
+    color: #e6edf5;
+    font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  a {
+    color: #38bdf8;
+    text-decoration: none;
+  }
+  /* Top Command Header */
+  .topbar {
+    background-color: #141c27;
+    background-image: -webkit-linear-gradient(top, #182230 0%, #111822 100%);
+    background-image: linear-gradient(to bottom, #182230 0%, #111822 100%);
+    border-bottom: 1px solid #263447;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+    padding: 14px 16px;
+  }
+  .topbar-inner {
+    max-width: 1080px;
+    margin: 0 auto;
+  }
+  .topbar-table {
+    display: table;
+    width: 100%;
+    table-layout: auto;
+  }
+  .topbar-left {
+    display: table-cell;
+    vertical-align: middle;
+  }
+  .topbar-right {
+    display: table-cell;
+    vertical-align: middle;
+    text-align: right;
+  }
+  .brand-lockup {
+    display: inline-block;
+    vertical-align: middle;
+  }
+  .brand-logo {
+    display: inline-block;
+    width: 36px;
+    height: 36px;
+    vertical-align: middle;
+    margin-right: 10px;
+    background-color: #0d1622;
+    border: 1px solid #2a415d;
+    border-radius: 8px;
+    padding: 5px;
+    box-shadow: inset 0 1px 0 rgba(125, 211, 252, 0.14);
+  }
+  .brand-text-group {
+    display: inline-block;
+    vertical-align: middle;
+  }
+  .brand-title {
+    font-size: 19px;
+    font-weight: bold;
+    color: #f8fafc;
+    letter-spacing: -0.2px;
+    display: inline-block;
+    vertical-align: middle;
+  }
+  .brand-credit {
+    display: inline-block;
+    background-color: #152538;
+    border: 1px solid #2a4766;
+    color: #7dd3fc;
+    font-size: 11px;
+    font-weight: bold;
+    letter-spacing: 0.2px;
+    padding: 2px 8px;
+    border-radius: 12px;
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+  .brand-sub {
+    display: block;
+    font-size: 12px;
+    color: #8ea3bc;
+    margin-top: 2px;
+    word-break: break-all;
+  }
+  .stats-row {
+    line-height: 1.9;
+  }
+  .stat-chip {
+    display: inline-block;
+    background-color: #0f1620;
+    border: 1px solid #29384d;
+    color: #dbe6f2;
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    margin-left: 6px;
+    margin-bottom: 4px;
+    vertical-align: middle;
+  }
+  .bar-track {
+    display: inline-block;
+    width: 84px;
+    height: 8px;
+    background-color: #243245;
+    border-radius: 4px;
+    overflow: hidden;
+    vertical-align: middle;
+    margin-left: 7px;
+  }
+  .bar-fill {
+    display: block;
+    height: 8px;
+    background-color: #22c55e;
+    background-image: -webkit-linear-gradient(left, #16a34a 0%, #38bdf8 100%);
+    background-image: linear-gradient(to right, #16a34a 0%, #38bdf8 100%);
+  }
+  /* Main Container */
+  .wrap {
+    max-width: 1080px;
+    margin: 16px auto 0 auto;
+    padding: 0 14px 36px 14px;
+  }
+  .card {
+    background-color: #151e29;
+    border: 1px solid #253345;
+    border-radius: 9px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.24);
+  }
+  .section-head {
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #212e3f;
+  }
+  .card-title {
+    font-size: 12px;
+    font-weight: bold;
+    color: #9fb3ca;
+    margin: 0;
+    text-transform: uppercase;
+    letter-spacing: 0.7px;
+    display: inline-block;
+    vertical-align: middle;
+  }
+  .section-hint {
+    font-size: 12px;
+    color: #778ca6;
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+  /* Buttons */
+  .btn {
+    display: inline-block;
+    background-color: #0284c7;
+    background-image: -webkit-linear-gradient(top, #0ea5e9 0%, #0284c7 100%);
+    background-image: linear-gradient(to bottom, #0ea5e9 0%, #0284c7 100%);
+    color: #ffffff;
+    border: 1px solid #0369a1;
+    border-radius: 6px;
+    padding: 8px 13px;
+    font-size: 13px;
+    font-weight: bold;
+    text-decoration: none;
+    cursor: pointer;
+    margin-right: 5px;
+    margin-bottom: 4px;
+    vertical-align: middle;
+    line-height: 1.2;
+  }
+  .btn:hover {
+    background-color: #0369a1;
+  }
+  .btn:active {
+    background-color: #075985;
+    background-image: none;
+  }
+  .btn-sm {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+  .btn-slate {
+    background-color: #243142;
+    background-image: -webkit-linear-gradient(top, #2d3c50 0%, #222e3e 100%);
+    background-image: linear-gradient(to bottom, #2d3c50 0%, #222e3e 100%);
+    border-color: #36475e;
+    color: #e2e8f0;
+  }
+  .btn-slate:hover {
+    background-color: #2d3d52;
+  }
+  .btn-slate:active {
+    background-color: #1b2533;
+    background-image: none;
+  }
+  .btn-green {
+    background-color: #16a34a;
+    background-image: -webkit-linear-gradient(top, #22c55e 0%, #15803d 100%);
+    background-image: linear-gradient(to bottom, #22c55e 0%, #15803d 100%);
+    border-color: #166534;
+    color: #ffffff;
+  }
+  .btn-green:hover {
+    background-color: #15803d;
+  }
+  .btn-green:active {
+    background-color: #14532d;
+    background-image: none;
+  }
+  .btn-red {
+    background-color: #dc2626;
+    background-image: -webkit-linear-gradient(top, #ef4444 0%, #b91c1c 100%);
+    background-image: linear-gradient(to bottom, #ef4444 0%, #b91c1c 100%);
+    border-color: #991b1b;
+    color: #ffffff;
+  }
+  .btn-red:hover {
+    background-color: #b91c1c;
+  }
+  .btn-red:active {
+    background-color: #7f1d1d;
+    background-image: none;
+  }
+  /* Host Device Audio Console */
+  .player-card {
+    background-color: #141d29;
+    background-image: -webkit-linear-gradient(top, #182332 0%, #131b26 100%);
+    background-image: linear-gradient(to bottom, #182332 0%, #131b26 100%);
+    border: 1px solid #2b3f57;
+    border-top: 2px solid #38bdf8;
+    border-radius: 9px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  }
+  .player-head-table {
+    display: table;
+    width: 100%;
+    margin-bottom: 10px;
+  }
+  .player-head-left {
+    display: table-cell;
+    vertical-align: middle;
+  }
+  .player-head-right {
+    display: table-cell;
+    vertical-align: middle;
+    text-align: right;
+  }
+  .player-badge {
+    display: inline-block;
+    background-color: #1e293b;
+    border: 1px solid #334155;
+    color: #94a3b8;
+    font-size: 11px;
+    font-weight: bold;
+    letter-spacing: 0.5px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+  .player-badge.playing {
+    background-color: #134e2a;
+    border-color: #22c55e;
+    color: #bbf7d0;
+  }
+  .player-badge.paused {
+    background-color: #78350f;
+    border-color: #f59e0b;
+    color: #fde68a;
+  }
+  .vol-group {
+    display: inline-block;
+    background-color: #0e141d;
+    border: 1px solid #263549;
+    border-radius: 6px;
+    padding: 3px 5px;
+    vertical-align: middle;
+  }
+  .vol-label {
+    font-size: 12px;
+    font-weight: bold;
+    color: #cbd5e1;
+    padding: 0 6px;
+    vertical-align: middle;
+  }
+  .vol-group .btn {
+    margin: 0 2px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  .player-well {
+    background-color: #0d131c;
+    border: 1px solid #223044;
+    border-radius: 7px;
+    padding: 11px 13px;
+    margin-bottom: 12px;
+  }
+  .player-info-table {
+    display: table;
+    width: 100%;
+    margin-bottom: 8px;
+  }
+  .player-track-cell {
+    display: table-cell;
+    vertical-align: middle;
+  }
+  .player-time-cell {
+    display: table-cell;
+    vertical-align: middle;
+    text-align: right;
+    white-space: nowrap;
+    padding-left: 12px;
+  }
+  .player-track-name {
+    font-size: 15px;
+    font-weight: bold;
+    color: #f8fafc;
+    word-break: break-word;
+  }
+  .player-meta {
+    font-size: 12px;
+    color: #8fa3bc;
+  }
+  .player-time {
+    font-family: "Courier New", Courier, monospace;
+    font-size: 13px;
+    font-weight: bold;
+    color: #bae6fd;
+  }
+  .audio-prog-track {
+    width: 100%;
+    height: 11px;
+    background-color: #1f2b3c;
+    border: 1px solid #2c3c52;
+    border-radius: 6px;
+    overflow: hidden;
+    cursor: pointer;
+  }
+  .audio-prog-fill {
+    width: 0%;
+    height: 100%;
+    background-color: #22c55e;
+    background-image: -webkit-linear-gradient(left, #16a34a 0%, #38bdf8 100%);
+    background-image: linear-gradient(to right, #16a34a 0%, #38bdf8 100%);
+  }
+  .player-controls {
+    line-height: 2.2;
+  }
+  .ctrl-divider {
+    display: inline-block;
+    width: 1px;
+    height: 20px;
+    background-color: #2a394e;
+    margin: 0 7px 0 3px;
+    vertical-align: middle;
+  }
+  /* Two-Column Control Split (Safe Table Layout for iPad 2 Safari) */
+  .split-grid {
+    display: table;
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: separate;
+    border-spacing: 0;
+    margin-bottom: 14px;
+  }
+  .split-col-main {
+    display: table-cell;
+    width: 58%;
+    vertical-align: top;
+    padding-right: 7px;
+  }
+  .split-col-side {
+    display: table-cell;
+    width: 42%;
+    vertical-align: top;
+    padding-left: 7px;
+  }
+  .split-col-main .card,
+  .split-col-side .card {
+    margin-bottom: 0;
+    height: 100%;
+  }
+  /* Breadcrumbs & Search */
+  .crumbs {
+    background-color: #0e141d;
+    border: 1px solid #222f42;
+    border-radius: 6px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    word-wrap: break-word;
+    line-height: 1.9;
+  }
+  .crumb-link {
+    display: inline-block;
+    background-color: #1a2636;
+    border: 1px solid #2a3b52;
+    color: #7dd3fc;
+    font-size: 12px;
+    font-weight: bold;
+    padding: 2px 8px;
+    border-radius: 4px;
+    vertical-align: middle;
+  }
+  .crumb-link:hover {
+    background-color: #223349;
+  }
+  .crumb-sep {
+    color: #64748b;
+    margin: 0 5px;
+    font-weight: bold;
+    vertical-align: middle;
+  }
+  .crumb-tag {
+    display: inline-block;
+    background-color: #1e3a5f;
+    border: 1px solid #2f5a8f;
+    color: #bae6fd;
+    font-size: 12px;
+    font-weight: bold;
+    padding: 2px 8px;
+    border-radius: 4px;
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+  .form-table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .form-table td {
+    padding: 2px;
+    vertical-align: middle;
+  }
+  .txt-input {
+    width: 100%;
+    background-color: #0c121a;
+    color: #f1f5f9;
+    border: 1px solid #2f4056;
+    border-radius: 6px;
+    padding: 8px 11px;
+    font-size: 14px;
+  }
+  .txt-input:focus {
+    outline: none;
+    border-color: #38bdf8;
+  }
+  /* Upload Well */
+  .upload-well {
+    background-color: #0e141d;
+    border: 1px dashed #334761;
+    border-radius: 7px;
+    padding: 10px 11px;
+  }
+  .file-input {
+    color: #cbd5e1;
+    font-size: 13px;
+    max-width: 100%;
+    margin-right: 8px;
+    margin-bottom: 6px;
+    vertical-align: middle;
+  }
+  .upload-prog-box {
+    display: none;
+    margin-top: 9px;
+  }
+  .upload-prog-bg {
+    width: 100%;
+    height: 10px;
+    background-color: #212d3d;
+    border-radius: 5px;
+    overflow: hidden;
+  }
+  .upload-prog-fill {
+    width: 0%;
+    height: 10px;
+    background-color: #38bdf8;
+  }
+  .status-line {
+    margin-top: 9px;
+    padding: 6px 9px;
+    background-color: #101824;
+    border: 1px solid #223044;
+    border-radius: 5px;
+    font-size: 12px;
+    color: #93c5fd;
+    min-height: 29px;
+  }
+  /* File Explorer Table */
+  .table-card {
+    padding: 0;
+    overflow: hidden;
+  }
+  .explorer-head {
+    padding: 11px 15px;
+    background-color: #182230;
+    border-bottom: 1px solid #263549;
+  }
+  .count-pill {
+    display: inline-block;
+    background-color: #0f1722;
+    border: 1px solid #2b3c52;
+    color: #9fb3ca;
+    font-size: 11px;
+    font-weight: bold;
+    padding: 2px 8px;
+    border-radius: 10px;
+    margin-left: 8px;
+    vertical-align: middle;
+  }
+  .table-scroll {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .data-table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .data-table th {
+    background-color: #121a24;
+    color: #8fa3bc;
+    font-size: 11px;
+    font-weight: bold;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    text-align: left;
+    padding: 10px 14px;
+    border-bottom: 1px solid #27364a;
+  }
+  .data-table td {
+    padding: 10px 14px;
+    border-bottom: 1px solid #1f2b3b;
+    vertical-align: middle;
+    word-break: break-word;
+  }
+  .data-table tr:nth-child(even) td {
+    background-color: #121a24;
+  }
+  .data-table tr:hover td {
+    background-color: #1a2534;
+  }
+  .dir-link {
+    color: #7dd3fc;
+    font-weight: bold;
+    text-decoration: none;
+  }
+  .dir-link:hover {
+    color: #bae6fd;
+    text-decoration: underline;
+  }
+  .file-name-text {
+    color: #edf2f7;
+    font-weight: 500;
+  }
+  /* Type Badges */
+  .type-pill {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: bold;
+    letter-spacing: 0.4px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    margin-right: 8px;
+    border: 1px solid #334155;
+    background-color: #1e293b;
+    color: #94a3b8;
+    vertical-align: middle;
+  }
+  .type-up {
+    background-color: #1a2636;
+    border-color: #365070;
+    color: #93c5fd;
+  }
+  .type-dir {
+    background-color: #152b42;
+    border-color: #25517a;
+    color: #38bdf8;
+  }
+  .type-aud {
+    background-color: #123825;
+    border-color: #1f6e45;
+    color: #4ade80;
+  }
+  .type-vid {
+    background-color: #2e1b46;
+    border-color: #5b338c;
+    color: #c084fc;
+  }
+  .type-img {
+    background-color: #3b2412;
+    border-color: #78471e;
+    color: #fbbf24;
+  }
+  .type-pdf {
+    background-color: #3d1820;
+    border-color: #7f2939;
+    color: #fb7185;
+  }
+  .type-doc {
+    background-color: #162c3d;
+    border-color: #2b597a;
+    color: #7dd3fc;
+  }
+  .meta-cell {
+    color: #8ea3bc;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .act-cell {
+    white-space: nowrap;
+    text-align: right;
+  }
+  .data-table th.act-cell {
+    text-align: right;
+  }
+  .empty-cell {
+    text-align: center;
+    color: #7c90a8;
+    padding: 28px 16px;
+    font-size: 14px;
+  }
+  .footer-brand {
+    text-align: center;
+    color: #6b7f98;
+    font-size: 12px;
+    padding: 14px 8px 4px 8px;
+    border-top: 1px solid #1e2938;
+    margin-top: 6px;
+  }
+  /* Media & File Viewer Modal */
+  .modal-bg {
+    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background-color: rgba(5, 8, 14, 0.90);
+    z-index: 1000;
+    padding: 14px;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .modal-panel {
+    max-width: 980px;
+    margin: 8px auto;
+    background-color: #151e29;
+    border: 1px solid #2d3e54;
+    border-radius: 10px;
+    padding: 14px;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
+  }
+  .modal-top {
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid #253345;
+  }
+  .modal-title {
+    font-size: 16px;
+    font-weight: bold;
+    color: #f8fafc;
+    word-break: break-all;
+    margin-bottom: 8px;
+  }
+  .modal-toolbar {
+    line-height: 1.8;
+  }
+  .modal-stage {
+    text-align: center;
+    background-color: #090d13;
+    border: 1px solid #222e40;
+    border-radius: 7px;
+    padding: 12px;
+    min-height: 140px;
+  }
+  .modal-stage img.viewer-img {
+    max-width: 100%;
+    max-height: 68vh;
+    height: auto;
+    display: inline-block;
+    border-radius: 4px;
+  }
+  .modal-stage img.viewer-img.zoomed {
+    max-width: none;
+    max-height: none;
+  }
+  .modal-stage video.viewer-video {
+    width: 100%;
+    max-width: 880px;
+    max-height: 66vh;
+    background-color: #000000;
+    border-radius: 4px;
+  }
+  .now-playing {
+    color: #93c5fd;
+    font-size: 13px;
+    font-weight: bold;
+    margin-bottom: 10px;
+  }
+  .modal-stage pre.viewer-text {
+    text-align: left;
+    margin: 0;
+    padding: 12px;
+    color: #e2e8f0;
+    background-color: #0e141c;
+    border-radius: 5px;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    max-height: 66vh;
+    overflow: auto;
+  }
+  .modal-stage iframe.viewer-frame {
+    width: 100%;
+    height: 66vh;
+    border: none;
+    border-radius: 4px;
+    background-color: #ffffff;
+  }
+  /* Responsive stacking for smaller screens & portrait tablets */
+  @media (max-width: 780px) {
+    .topbar-table, .topbar-left, .topbar-right,
+    .player-head-table, .player-head-left, .player-head-right,
+    .split-grid, .split-col-main, .split-col-side {
+      display: block;
+      width: 100%;
+      text-align: left;
+      padding-left: 0;
+      padding-right: 0;
+    }
+    .topbar-right {
+      margin-top: 10px;
+    }
+    .stat-chip {
+      margin-left: 0;
+      margin-right: 6px;
+    }
+    .player-head-right {
+      margin-top: 8px;
+    }
+    .split-col-main {
+      margin-bottom: 12px;
+    }
+    .act-cell {
+      white-space: normal;
+      text-align: left;
+    }
+    .data-table th.act-cell {
+      text-align: left;
+    }
+  }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-table">
+        <div class="topbar-left">
+          <div class="brand-lockup">
+            <span class="brand-logo" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+                <rect x="2" y="4" width="20" height="16" rx="3" stroke="#38bdf8" stroke-width="2" fill="#102033"/>
+                <path d="M2 9H22" stroke="#38bdf8" stroke-width="1.8"/>
+                <circle cx="6.5" cy="6.5" r="1.1" fill="#22c55e"/>
+                <circle cx="10.2" cy="6.5" r="1.1" fill="#38bdf8"/>
+                <path d="M7 14H17M7 17H13" stroke="#bae6fd" stroke-width="1.8" stroke-linecap="round"/>
+              </svg>
+            </span>
+            <span class="brand-text-group">
+              <span class="brand-title">LAN FileBox</span>
+              <span class="brand-credit">Created by diansybextech</span>
+              <span class="brand-sub" id="hostLocationLabel">Folder: $safePath</span>
+            </span>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <div class="stats-row">
+            <span class="stat-chip" id="batteryChip">Battery: ${escapeHtml(batteryLabel)}</span>
+            <span class="stat-chip" id="storageChip">
+              Storage: ${escapeHtml(usedText)} / ${escapeHtml(totalText)} (${escapeHtml(freeText)} free)
+              <span class="bar-track"><span class="bar-fill" id="storageBarFill" style="width:${clampedPct}%;"></span></span>
+            </span>
+            <button type="button" class="btn btn-sm btn-slate" id="refreshStatsBtn">Refresh Stats</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <!-- Host Device Audio Remote (Home Screen Play Music & Controls) -->
+    <div class="player-card" id="hostAudioCard">
+      <div class="player-head-table">
+        <div class="player-head-left">
+          <span class="card-title">Host Audio Player</span>
+          <span class="player-badge" id="audioStateBadge">IDLE</span>
+          <span class="section-hint" id="audioQueueLabel"></span>
+        </div>
+        <div class="player-head-right">
+          <span class="vol-group">
+            <button type="button" class="btn btn-sm btn-slate" id="audioVolDownBtn">Vol -</button>
+            <span class="vol-label" id="audioVolLabel">Vol: --%</span>
+            <button type="button" class="btn btn-sm btn-slate" id="audioVolUpBtn">Vol +</button>
+          </span>
+        </div>
+      </div>
+
+      <div class="player-well">
+        <div class="player-info-table">
+          <div class="player-track-cell">
+            <div class="player-track-name" id="audioTrackName">No audio playing on host device</div>
+          </div>
+          <div class="player-time-cell">
+            <span class="player-time" id="audioTimeLabel">00:00 / 00:00</span>
+          </div>
+        </div>
+        <div class="audio-prog-track" id="audioProgTrack" title="Tap to seek">
+          <div class="audio-prog-fill" id="audioProgFill"></div>
+        </div>
+      </div>
+
+      <div class="player-controls">
+        <button type="button" class="btn btn-green" id="playMusicBtn">Play Music</button>
+        <button type="button" class="btn" id="audioToggleBtn">Play / Pause</button>
+        <span class="ctrl-divider"></span>
+        <button type="button" class="btn btn-sm btn-slate" id="audioPrevBtn">&lt;&lt; Prev</button>
+        <button type="button" class="btn btn-sm btn-slate" id="audioBackBtn">-15s</button>
+        <button type="button" class="btn btn-sm btn-slate" id="audioFwdBtn">+15s</button>
+        <button type="button" class="btn btn-sm btn-slate" id="audioNextBtn">Next &gt;&gt;</button>
+        <button type="button" class="btn btn-sm btn-red" id="audioStopBtn">Stop</button>
+      </div>
+    </div>
+
+    <!-- Navigation & Upload Control Split -->
+    <div class="split-grid">
+      <div class="split-col-main">
+        <div class="card">
+          <div class="section-head">
+            <span class="card-title">Browse &amp; Search</span>
+            <span class="section-hint">Navigate folders or filter by filename</span>
+          </div>
+          <div class="crumbs" id="breadcrumbBar"></div>
+          <table class="form-table">
+            <tr>
+              <td>
+                <input type="text" id="searchInput" class="txt-input" placeholder="Search files or folders by name...">
+              </td>
+              <td class="act-cell" style="padding-left:6px;">
+                <button type="button" class="btn" id="searchBtn">Search</button>
+                <button type="button" class="btn btn-slate" id="resetBtn">Reset</button>
+              </td>
+            </tr>
+          </table>
+        </div>
+      </div>
+
+      <div class="split-col-side">
+        <div class="card">
+          <div class="section-head">
+            <span class="card-title">Upload Files</span>
+            <span class="section-hint">Saves into current folder</span>
+          </div>
+          <div class="upload-well">
+            <form id="uploadForm" method="POST" enctype="multipart/form-data">
+              <input type="file" id="fileInput" name="file" class="file-input" multiple>
+              <button type="submit" class="btn" id="uploadBtn">Upload</button>
+            </form>
+            <div class="upload-prog-box" id="uploadProgBox">
+              <div class="upload-prog-bg">
+                <div class="upload-prog-fill" id="uploadProgFill"></div>
+              </div>
+            </div>
+          </div>
+          <div class="status-line" id="statusLine">Ready on Wi-Fi host.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Files & Folders Table -->
+    <div class="card table-card">
+      <div class="explorer-head">
+        <span class="card-title">Files &amp; Folders</span>
+        <span class="count-pill" id="itemCountBadge">0 items</span>
+        <span class="section-hint">Tap folder to open &bull; Tap audio to play on host</span>
+      </div>
+      <div class="table-scroll">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th class="meta-cell">Size</th>
+              <th class="meta-cell">Modified</th>
+              <th class="act-cell">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="fileListBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="footer-brand">LAN FileBox &bull; Created by diansybextech</div>
+  </div>
+
+  <!-- Viewer Modal (Video, Image, Text/PDF) with Download & Delete -->
+  <div class="modal-bg" id="viewerModal">
+    <div class="modal-panel">
+      <div class="modal-top">
+        <div class="modal-title" id="viewerTitle">Viewer</div>
+        <div class="modal-toolbar">
+          <button type="button" class="btn btn-sm btn-slate" id="toggleZoomBtn" style="display:none;">Toggle Fit / Full</button>
+          <a class="btn btn-sm" id="viewerDownloadBtn" href="#" download>Download</a>
+          <button type="button" class="btn btn-sm btn-red" id="viewerDeleteBtn">Delete</button>
+          <button type="button" class="btn btn-sm btn-slate" id="viewerCloseBtn">Close</button>
+        </div>
+      </div>
+      <div class="modal-stage" id="viewerStage"></div>
+    </div>
+  </div>
+<script>
+(function() {
+  /* Strict ES5 only: var, function(){}, XMLHttpRequest */
+  var currentPath = "$safePath";
+  var currentQuery = "";
+  var activeViewerPath = "";
+  var activeViewerName = "";
+  var initialItems = [];
+  try {
+    initialItems = JSON.parse('$safeItemsJson');
+  } catch (e) {
+    initialItems = [];
+  }
+  function el(id) {
+    return document.getElementById(id);
+  }
+  function escapeHtml(str) {
+    if (str === null || str === undefined) {
+      return "";
+    }
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+  function setStatus(msg) {
+    el("statusLine").innerHTML = escapeHtml(msg || "Ready.");
+  }
+  function formatBytes(bytes) {
+    if (typeof bytes !== "number" || isNaN(bytes) || bytes < 0) {
+      return "-";
+    }
+    if (bytes < 1024) {
+      return bytes + " B";
+    }
+    var kb = bytes / 1024;
+    if (kb < 1024) {
+      return kb.toFixed(1) + " KB";
+    }
+    var mb = kb / 1024;
+    if (mb < 1024) {
+      return mb.toFixed(1) + " MB";
+    }
+    var gb = mb / 1024;
+    return gb.toFixed(2) + " GB";
+  }
+  function getExt(name) {
+    if (!name) {
+      return "";
+    }
+    var dot = name.lastIndexOf(".");
+    if (dot === -1) {
+      return "";
+    }
+    return name.substring(dot + 1).toLowerCase();
+  }
+  function getMediaKind(name) {
+    var ext = getExt(name);
+    if (ext === "mp4" || ext === "m4v" || ext === "mov") {
+      return "video";
+    }
+    if (ext === "mp3" || ext === "m4a" || ext === "aac" || ext === "wav" ||
+        ext === "ogg" || ext === "flac" || ext === "opus") {
+      return "audio";
+    }
+    if (ext === "jpg" || ext === "jpeg" || ext === "png" || ext === "gif" || ext === "bmp" || ext === "webp") {
+      return "image";
+    }
+    if (ext === "pdf") {
+      return "pdf";
+    }
+    if (ext === "txt" || ext === "log" || ext === "md" || ext === "csv" || ext === "json" ||
+        ext === "xml" || ext === "kt" || ext === "java" || ext === "py" || ext === "js" ||
+        ext === "html" || ext === "css") {
+      return "text";
+    }
+    return "none";
+  }
+  function getFileTypeBadge(kind) {
+    if (kind === "audio") {
+      return '<span class="type-pill type-aud">AUD</span>';
+    }
+    if (kind === "video") {
+      return '<span class="type-pill type-vid">VID</span>';
+    }
+    if (kind === "image") {
+      return '<span class="type-pill type-img">IMG</span>';
+    }
+    if (kind === "pdf") {
+      return '<span class="type-pill type-pdf">PDF</span>';
+    }
+    if (kind === "text") {
+      return '<span class="type-pill type-doc">DOC</span>';
+    }
+    return '<span class="type-pill">FILE</span>';
+  }
+  function streamUrl(filePath) {
+    return "/stream?path=" + encodeURIComponent(filePath);
+  }
+  function previewUrl(filePath) {
+    return "/preview?path=" + encodeURIComponent(filePath);
+  }
+  function downloadUrl(filePath) {
+    return "/download?path=" + encodeURIComponent(filePath);
+  }
+  function renderBreadcrumbs(path) {
+    var clean = path || "/";
+    if (clean.charAt(0) !== "/") {
+      clean = "/" + clean;
+    }
+    var parts = clean.split("/");
+    var html = '<a href="#" class="crumb-link" data-nav="/">Root</a>';
+    var acc = "";
+    var i;
+    for (i = 0; i < parts.length; i++) {
+      if (!parts[i]) {
+        continue;
+      }
+      acc = acc + "/" + parts[i];
+      html += '<span class="crumb-sep">/</span>';
+      html += '<a href="#" class="crumb-link" data-nav="' + escapeHtml(acc) + '">' + escapeHtml(parts[i]) + '</a>';
+    }
+    if (currentQuery) {
+      html += '<span class="crumb-tag">Search: ' + escapeHtml(currentQuery) + '</span>';
+    }
+    el("breadcrumbBar").innerHTML = html;
+    el("hostLocationLabel").innerHTML = "Folder: " + escapeHtml(clean);
+  }
+  function renderRows(items) {
+    var tbody = el("fileListBody");
+    var countBadge = el("itemCountBadge");
+    var count = items ? items.length : 0;
+    if (countBadge) {
+      countBadge.innerHTML = count + (count === 1 ? " item" : " items");
+    }
+    var html = "";
+    var i, item, name, itemPath, isDir, sizeLabel, modLabel, kind, openLabel, actions;
+    if (currentPath && currentPath !== "/" && !currentQuery) {
+      var slashIdx = currentPath.lastIndexOf("/");
+      var parentPath = slashIdx > 0 ? currentPath.substring(0, slashIdx) : "/";
+      html += '<tr>';
+      html += '<td><a href="#" class="dir-link" data-nav="' + escapeHtml(parentPath) + '"><span class="type-pill type-up">UP</span>.. (Parent Folder)</a></td>';
+      html += '<td class="meta-cell">-</td>';
+      html += '<td class="meta-cell">-</td>';
+      html += '<td class="act-cell">-</td>';
+      html += '</tr>';
+    }
+    if (!items || items.length === 0) {
+      html += '<tr><td colspan="4" class="empty-cell">No files or folders found in this view.</td></tr>';
+      tbody.innerHTML = html;
+      return;
+    }
+    for (i = 0; i < items.length; i++) {
+      item = items[i];
+      name = item.name || "";
+      itemPath = item.path || ((currentPath === "/" ? "" : currentPath) + "/" + name);
+      isDir = !!item.isDirectory;
+      sizeLabel = isDir ? "Folder" : formatBytes(item.size);
+      modLabel = item.modified || "-";
+      kind = isDir ? "none" : getMediaKind(name);
+      actions = "";
+      if (!isDir) {
+        if (kind === "audio") {
+          actions += '<button type="button" class="btn btn-sm btn-green" data-host-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Play on Host</button>';
+        } else if (kind !== "none") {
+          openLabel = (kind === "video") ? "Play" : "View";
+          actions += '<button type="button" class="btn btn-sm btn-green" data-open="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + openLabel + '</button>';
+        }
+        actions += '<a class="btn btn-sm" href="' + escapeHtml(downloadUrl(itemPath)) + '">Download</a>';
+      }
+      actions += '<button type="button" class="btn btn-sm btn-red" data-del="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Delete</button>';
+      html += '<tr>';
+      if (isDir) {
+        html += '<td><a href="#" class="dir-link" data-nav="' + escapeHtml(itemPath) + '"><span class="type-pill type-dir">DIR</span>' + escapeHtml(name) + '</a></td>';
+      } else {
+        html += '<td>' + getFileTypeBadge(kind) + '<span class="file-name-text">' + escapeHtml(name) + '</span></td>';
+      }
+      html += '<td class="meta-cell">' + escapeHtml(sizeLabel) + '</td>';
+      html += '<td class="meta-cell">' + escapeHtml(modLabel) + '</td>';
+      html += '<td class="act-cell">' + actions + '</td>';
+      html += '</tr>';
+    }
+    tbody.innerHTML = html;
+  }
+  function xhrRequest(method, url, bodyData, contentType, onDone, onFail) {
+    var xhr = new XMLHttpRequest();
+    xhr.open(method, url, true);
+    if (contentType) {
+      xhr.setRequestHeader("Content-Type", contentType);
+    }
+    xhr.onreadystatechange = function() {
+      if (xhr.readyState === 4) {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          if (onDone) {
+            onDone(xhr.responseText);
+          }
+        } else if (onFail) {
+          onFail(xhr.status, xhr.responseText);
+        }
+      }
+    };
+    xhr.send(bodyData || null);
+  }
+  function extractErrorText(respText, fallback) {
+    try {
+      if (respText) {
+        var parsed = JSON.parse(respText);
+        if (parsed && parsed.error) {
+          return parsed.error;
+        }
+      }
+    } catch (e) {}
+    return fallback;
+  }
+  function loadDirectory(path, query) {
+    currentPath = path || "/";
+    currentQuery = query || "";
+    renderBreadcrumbs(currentPath);
+    var url = "/api/list?path=" + encodeURIComponent(currentPath);
+    if (currentQuery) {
+      url += "&q=" + encodeURIComponent(currentQuery);
+    }
+    xhrRequest("GET", url, null, null, function(text) {
+      try {
+        var parsed = JSON.parse(text);
+        if (parsed.path) {
+          currentPath = parsed.path;
+          renderBreadcrumbs(currentPath);
+        }
+        renderRows(parsed.items || []);
+      } catch (e) {
+        setStatus("Error reading directory list.");
+      }
+    }, function(code, respText) {
+      setStatus(extractErrorText(respText, "Directory load failed (HTTP " + code + ")."));
+    });
+  }
+  function refreshStats() {
+    xhrRequest("GET", "/api/stats", null, null, function(text) {
+      try {
+        var s = JSON.parse(text);
+        var bat = (s.batteryPercent !== undefined && s.batteryPercent >= 0) ? (s.batteryPercent + "%") : "N/A";
+        var chg = s.isCharging ? " (Charging)" : "";
+        el("batteryChip").innerHTML = "Battery: " + escapeHtml(bat + chg);
+        var pct = s.usedPercent !== undefined ? s.usedPercent : 0;
+        if (pct < 0) { pct = 0; }
+        if (pct > 100) { pct = 100; }
+        el("storageChip").innerHTML =
+          "Storage: " + escapeHtml(formatBytes(s.usedBytes) + " / " + formatBytes(s.totalBytes) + " (" + formatBytes(s.freeBytes) + " free)") +
+          '<span class="bar-track"><span class="bar-fill" style="width:' + pct + '%;"></span></span>';
+      } catch (e) {
+        setStatus("Could not parse device stats.");
+      }
+    }, function(code) {
+      setStatus("Stats refresh failed (HTTP " + code + ").");
+    });
+  }
+  function stopMediaPlayback() {
+    var stage = el("viewerStage");
+    var videos = stage.getElementsByTagName("video");
+    var audios = stage.getElementsByTagName("audio");
+    var i;
+    for (i = 0; i < videos.length; i++) {
+      try {
+        videos[i].pause();
+        videos[i].src = "";
+      } catch (e) {}
+    }
+    for (i = 0; i < audios.length; i++) {
+      try {
+        audios[i].pause();
+        audios[i].src = "";
+      } catch (e) {}
+    }
+  }
+  var activeAudioDurationMs = 0;
+  var audioPollBusy = false;
+  function formatTimeMs(ms) {
+    if (typeof ms !== "number" || isNaN(ms) || ms < 0) {
+      return "00:00";
+    }
+    var totalSec = Math.floor(ms / 1000);
+    var min = Math.floor(totalSec / 60);
+    var sec = totalSec % 60;
+    return (min < 10 ? "0" : "") + min + ":" + (sec < 10 ? "0" : "") + sec;
+  }
+  function renderAudioStatus(s) {
+    if (!s) {
+      return;
+    }
+    var st = s.state || "stopped";
+    var badge = el("audioStateBadge");
+    if (st === "playing") {
+      badge.className = "player-badge playing";
+      badge.innerHTML = "PLAYING";
+      el("audioToggleBtn").innerHTML = "Pause";
+    } else if (st === "paused") {
+      badge.className = "player-badge paused";
+      badge.innerHTML = "PAUSED";
+      el("audioToggleBtn").innerHTML = "Play";
+    } else {
+      badge.className = "player-badge";
+      badge.innerHTML = "IDLE";
+      el("audioToggleBtn").innerHTML = "Play";
+    }
+    var track = s.trackName ? s.trackName : "No audio playing on host device";
+    el("audioTrackName").innerHTML = escapeHtml(track);
+    if (s.queueCount && s.queueCount > 0 && s.queueIndex >= 0) {
+      el("audioQueueLabel").innerHTML = "Track " + (s.queueIndex + 1) + " of " + s.queueCount;
+    } else {
+      el("audioQueueLabel").innerHTML = "";
+    }
+    var pos = typeof s.positionMs === "number" ? s.positionMs : 0;
+    var dur = typeof s.durationMs === "number" ? s.durationMs : 0;
+    activeAudioDurationMs = dur;
+    el("audioTimeLabel").innerHTML = formatTimeMs(pos) + " / " + formatTimeMs(dur);
+    if (typeof s.volumePercent === "number") {
+      el("audioVolLabel").innerHTML = "Vol: " + s.volumePercent + "%";
+    }
+    var pct = dur > 0 ? Math.round((pos / dur) * 100) : 0;
+    if (pct < 0) { pct = 0; }
+    if (pct > 100) { pct = 100; }
+    el("audioProgFill").style.width = pct + "%";
+    if (s.error) {
+      setStatus(s.error);
+    }
+  }
+  function sendAudioCommand(action, bodyStr, statusMsg) {
+    xhrRequest("POST", "/api/audio/" + action, bodyStr || "", "application/x-www-form-urlencoded", function(text) {
+      try {
+        var parsed = JSON.parse(text);
+        renderAudioStatus(parsed);
+        if (statusMsg && parsed.trackName) {
+          setStatus(statusMsg + ": " + parsed.trackName);
+        }
+      } catch (e) {
+        setStatus("Host audio response error.");
+      }
+    }, function(code, respText) {
+      try {
+        var errObj = JSON.parse(respText);
+        renderAudioStatus(errObj);
+      } catch (e) {}
+      setStatus(extractErrorText(respText, "Host audio command failed (HTTP " + code + ")."));
+    });
+  }
+  function pollAudioStatus() {
+    if (audioPollBusy) {
+      return;
+    }
+    audioPollBusy = true;
+    xhrRequest("GET", "/api/audio/status", null, null, function(text) {
+      audioPollBusy = false;
+      try {
+        var parsed = JSON.parse(text);
+        renderAudioStatus(parsed);
+      } catch (e) {}
+    }, function() {
+      audioPollBusy = false;
+    });
+  }
+  function playHostTrack(filePath, fileName) {
+    var body = "path=" + encodeURIComponent(filePath) + "&dir=" + encodeURIComponent(currentPath);
+    sendAudioCommand("play", body, "Playing on host");
+  }
+  function openViewer(filePath, fileName) {
+    var kind = getMediaKind(fileName);
+    if (kind === "audio") {
+      playHostTrack(filePath, fileName);
+      return;
+    }
+    var stage = el("viewerStage");
+    var zoomBtn = el("toggleZoomBtn");
+    activeViewerPath = filePath;
+    activeViewerName = fileName;
+    stopMediaPlayback();
+    zoomBtn.style.display = "none";
+    el("viewerTitle").innerHTML = escapeHtml(fileName);
+    el("viewerDownloadBtn").setAttribute("href", downloadUrl(filePath));
+    if (kind === "video") {
+      stage.innerHTML =
+        '<div class="now-playing">Streaming Video: ' + escapeHtml(fileName) + '</div>' +
+        '<video id="activeVideoEl" class="viewer-video" controls="controls" playsinline="playsinline" webkit-playsinline="webkit-playsinline" preload="metadata" src="' + escapeHtml(streamUrl(filePath)) + '"></video>';
+      var vid = el("activeVideoEl");
+      if (vid && vid.play) {
+        try { vid.play(); } catch (e) {}
+      }
+    } else if (kind === "image") {
+      zoomBtn.style.display = "inline-block";
+      zoomBtn.innerHTML = "Full Size";
+      stage.innerHTML = '<img id="activeImgEl" class="viewer-img" src="' + escapeHtml(previewUrl(filePath)) + '" alt="' + escapeHtml(fileName) + '">';
+    } else if (kind === "pdf") {
+      stage.innerHTML = '<iframe class="viewer-frame" src="' + escapeHtml(previewUrl(filePath)) + '"></iframe>';
+    } else {
+      stage.innerHTML = '<pre id="activeTextEl" class="viewer-text">Loading file...</pre>';
+      xhrRequest("GET", previewUrl(filePath), null, null, function(txt) {
+        var preEl = el("activeTextEl");
+        if (preEl) {
+          preEl.innerHTML = escapeHtml(txt);
+        }
+      }, function() {
+        var preEl = el("activeTextEl");
+        if (preEl) {
+          preEl.innerHTML = "Unable to preview text inline. Use Download instead.";
+        }
+      });
+    }
+    el("viewerModal").style.display = "block";
+  }
+  function closeViewer() {
+    stopMediaPlayback();
+    activeViewerPath = "";
+    activeViewerName = "";
+    el("viewerModal").style.display = "none";
+    el("viewerStage").innerHTML = "";
+  }
+  function performDelete(filePath, fileName, fromViewer) {
+    if (!filePath) {
+      return;
+    }
+    var ok = window.confirm('Delete "' + fileName + '" permanently?');
+    if (!ok) {
+      return;
+    }
+    if (fromViewer) {
+      stopMediaPlayback();
+    }
+    var body = "path=" + encodeURIComponent(filePath);
+    xhrRequest("POST", "/api/delete", body, "application/x-www-form-urlencoded", function() {
+      if (fromViewer) {
+        closeViewer();
+      }
+      setStatus('Deleted "' + fileName + '".');
+      loadDirectory(currentPath, currentQuery);
+      refreshStats();
+    }, function(code, respText) {
+      setStatus(extractErrorText(respText, 'Delete failed for "' + fileName + '" (HTTP ' + code + ').'));
+    });
+  }
+  function handleUpload(evt) {
+    if (evt && evt.preventDefault) {
+      evt.preventDefault();
+    }
+    var fileInput = el("fileInput");
+    if (!fileInput.files || fileInput.files.length === 0) {
+      setStatus("Select one or more files first.");
+      return false;
+    }
+    var formData = new FormData();
+    formData.append("path", currentPath);
+    var i;
+    for (i = 0; i < fileInput.files.length; i++) {
+      formData.append("file", fileInput.files[i]);
+    }
+    var uploadUrl = "/api/upload?path=" + encodeURIComponent(currentPath);
+    var xhr = new XMLHttpRequest();
+    xhr.open("POST", uploadUrl, true);
+    el("uploadProgBox").style.display = "block";
+    el("uploadProgFill").style.width = "0%";
+    setStatus("Uploading...");
+    if (xhr.upload) {
+      xhr.upload.onprogress = function(e) {
+        if (e.lengthComputable && e.total > 0) {
+          var pct = Math.round((e.loaded / e.total) * 100);
+          el("uploadProgFill").style.width = pct + "%";
+        }
+      };
+    }
+    xhr.onreadystatechange = function() {
+      if (xhr.readyState === 4) {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          el("uploadProgFill").style.width = "100%";
+          setStatus("Upload complete.");
+          fileInput.value = "";
+          loadDirectory(currentPath, currentQuery);
+          refreshStats();
+        } else {
+          el("uploadProgFill").style.width = "0%";
+          setStatus(extractErrorText(xhr.responseText, "Upload failed (HTTP " + xhr.status + ")."));
+        }
+      }
+    };
+    xhr.send(formData);
+    return false;
+  }
+  /* Wire controls */
+  el("playMusicBtn").onclick = function() {
+    sendAudioCommand("play", "dir=" + encodeURIComponent(currentPath), "Host playback started");
+  };
+  el("audioPrevBtn").onclick = function() {
+    sendAudioCommand("prev", "", "Previous track");
+  };
+  el("audioBackBtn").onclick = function() {
+    sendAudioCommand("back", "ms=15000", "");
+  };
+  el("audioToggleBtn").onclick = function() {
+    sendAudioCommand("toggle", "dir=" + encodeURIComponent(currentPath), "");
+  };
+  el("audioFwdBtn").onclick = function() {
+    sendAudioCommand("forward", "ms=15000", "");
+  };
+  el("audioNextBtn").onclick = function() {
+    sendAudioCommand("next", "", "Next track");
+  };
+  el("audioStopBtn").onclick = function() {
+    sendAudioCommand("stop", "", "");
+  };
+  el("audioVolDownBtn").onclick = function() {
+    sendAudioCommand("volume", "delta=-1", "");
+  };
+  el("audioVolUpBtn").onclick = function() {
+    sendAudioCommand("volume", "delta=1", "");
+  };
+  el("audioProgTrack").onclick = function(e) {
+    e = e || window.event;
+    if (activeAudioDurationMs <= 0) {
+      return;
+    }
+    var trackEl = el("audioProgTrack");
+    var rect = trackEl.getBoundingClientRect();
+    var clickX = (e.clientX || 0) - rect.left;
+    var ratio = rect.width > 0 ? (clickX / rect.width) : 0;
+    if (ratio < 0) { ratio = 0; }
+    if (ratio > 1) { ratio = 1; }
+    var targetMs = Math.round(ratio * activeAudioDurationMs);
+    sendAudioCommand("seek", "ms=" + targetMs, "");
+  };
+  el("refreshStatsBtn").onclick = function() {
+    refreshStats();
+  };
+  el("searchBtn").onclick = function() {
+    loadDirectory(currentPath, el("searchInput").value);
+  };
+  el("searchInput").onkeydown = function(e) {
+    e = e || window.event;
+    if ((e.keyCode || e.which) === 13) {
+      if (e.preventDefault) { e.preventDefault(); }
+      loadDirectory(currentPath, el("searchInput").value);
+    }
+  };
+  el("resetBtn").onclick = function() {
+    el("searchInput").value = "";
+    loadDirectory(currentPath, "");
+  };
+  el("uploadForm").onsubmit = handleUpload;
+  el("toggleZoomBtn").onclick = function() {
+    var img = el("activeImgEl");
+    var btn = el("toggleZoomBtn");
+    if (!img) {
+      return;
+    }
+    if (img.className.indexOf("zoomed") !== -1) {
+      img.className = "viewer-img";
+      btn.innerHTML = "Full Size";
+    } else {
+      img.className = "viewer-img zoomed";
+      btn.innerHTML = "Fit Screen";
+    }
+  };
+  el("viewerDeleteBtn").onclick = function() {
+    performDelete(activeViewerPath, activeViewerName, true);
+  };
+  el("viewerCloseBtn").onclick = function() {
+    closeViewer();
+  };
+  document.onclick = function(e) {
+    e = e || window.event;
+    var node = e.target || e.srcElement;
+    while (node && node !== document) {
+      if (node.getAttribute) {
+        var navTarget = node.getAttribute("data-nav");
+        if (navTarget) {
+          if (e.preventDefault) { e.preventDefault(); }
+          loadDirectory(navTarget, "");
+          return;
+        }
+        if (node.getAttribute("data-host-play") === "1") {
+          playHostTrack(node.getAttribute("data-path"), node.getAttribute("data-name"));
+          return;
+        }
+        if (node.getAttribute("data-open") === "1") {
+          openViewer(node.getAttribute("data-path"), node.getAttribute("data-name"));
+          return;
+        }
+        if (node.getAttribute("data-del") === "1") {
+          performDelete(node.getAttribute("data-path"), node.getAttribute("data-name"), false);
+          return;
+        }
+      }
+      node = node.parentNode;
+    }
+  };
+  /* Initial render */
+  renderBreadcrumbs(currentPath);
+  if (initialItems && initialItems.length > 0) {
+    renderRows(initialItems);
+  } else {
+    loadDirectory(currentPath, "");
+  }
+  pollAudioStatus();
+  window.setInterval(pollAudioStatus, 1500);
+})();
+</script>
+</body>
+</html>
+""".trimIndent()
+  }
+
+  private fun normalizePath(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || trimmed == "/") return "/"
+    val withLead = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+    return withLead.trimEnd('/').ifEmpty { "/" }
+  }
+
+  private fun escapeJs(value: String): String {
+    return value
+      .replace("\\", "\\\\")
+      .replace("'", "\\'")
+      .replace("\"", "\\\"")
+      .replace("\r", "\\r")
+      .replace("\n", "\\n")
+  }
+
+  private fun sanitizeJsonForScript(json: String): String {
+    return json
+      .replace("\\", "\\\\")
+      .replace("'", "\\'")
+      .replace("\r", "\\r")
+      .replace("\n", "\\n")
+      .replace("</", "<\\/")
+  }
+
+  private fun escapeHtml(value: String): String {
+    return value
+      .replace("&", "&amp;")
+      .replace("<", "&lt;")
+      .replace(">", "&gt;")
+      .replace("\"", "&quot;")
+      .replace("'", "&#39;")
+  }
+}

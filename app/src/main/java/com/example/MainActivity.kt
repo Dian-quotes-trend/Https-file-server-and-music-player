@@ -1,0 +1,331 @@
+package com.example
+
+import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.BootDiagnosticsCard
+import com.example.ui.BrandFooter
+import com.example.ui.DeviceTelemetryCard
+import com.example.ui.HostAudioPlayerCard
+import com.example.ui.PermissionsAndBatteryCard
+import com.example.ui.ReliabilityTogglesCard
+import com.example.ui.ServerConfigCard
+import com.example.ui.ServerHeroCard
+import com.example.ui.SetupInstructionsCard
+import com.example.ui.StorageAccessBanner
+import com.example.ui.theme.LanFileBoxTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+
+  private val viewModel: ServerViewModel by viewModels()
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+    setContent {
+      LanFileBoxTheme {
+        LanFileBoxScreen(viewModel = viewModel)
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LanFileBoxScreen(viewModel: ServerViewModel) {
+  val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val snackbarHostState = remember { SnackbarHostState() }
+  val scope = rememberCoroutineScope()
+
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshEnvironment()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  val legacyStorageLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+      viewModel.refreshEnvironment()
+    }
+
+  fun showToastMessage(msg: String) {
+    scope.launch { snackbarHostState.showSnackbar(msg) }
+  }
+
+  fun openNotificationSettings() {
+    val intent =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+          putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+      } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+          data = Uri.parse("package:${context.packageName}")
+        }
+      }
+    runCatching { context.startActivity(intent) }.onFailure {
+      showToastMessage("Open system Settings to allow notifications.")
+    }
+  }
+
+  val notificationLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      viewModel.refreshEnvironment()
+      if (!granted) {
+        openNotificationSettings()
+      }
+    }
+
+  fun requestStorageAccess() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      val appIntent =
+        Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+          data = Uri.parse("package:${context.packageName}")
+        }
+      val fallbackIntent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+      try {
+        context.startActivity(appIntent)
+      } catch (_: Exception) {
+        runCatching { context.startActivity(fallbackIntent) }
+      }
+    } else {
+      val perms =
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+          arrayOf(
+            Manifest.permission.READ_EXTERNAL_STORAGE,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+          )
+        } else {
+          arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+      legacyStorageLauncher.launch(perms)
+    }
+  }
+
+  fun requestNotificationAccess() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      if (uiState.notificationPermissionGranted) {
+        openNotificationSettings()
+      } else {
+        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+      }
+    } else {
+      openNotificationSettings()
+    }
+  }
+
+  fun openBatteryOptimizationSettings() {
+    val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    val fallbackIntent =
+      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.parse("package:${context.packageName}")
+      }
+    runCatching { context.startActivity(intent) }.onFailure {
+      runCatching { context.startActivity(fallbackIntent) }.onFailure {
+        showToastMessage("Open system Battery settings to allow unrestricted background execution.")
+      }
+    }
+  }
+
+  fun copyUrl(url: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("LAN FileBox URL", url))
+    showToastMessage("Copied $url")
+  }
+
+  fun openLocalBrowser(url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    runCatching { context.startActivity(intent) }.onFailure {
+      showToastMessage("No web browser found to preview $url")
+    }
+  }
+
+  Scaffold(
+    modifier = Modifier.fillMaxSize(),
+    containerColor = MaterialTheme.colorScheme.background,
+    contentWindowInsets = WindowInsets.safeDrawing,
+    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+    topBar = {
+      TopAppBar(
+        colors =
+          TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background,
+            titleContentColor = MaterialTheme.colorScheme.onBackground,
+          ),
+        title = {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Dns,
+              contentDescription = stringResource(R.string.cd_server_icon),
+              tint = MaterialTheme.colorScheme.primary,
+            )
+            Column {
+              Text(
+                text = stringResource(R.string.server_title),
+                style = MaterialTheme.typography.titleLarge,
+              )
+              Text(
+                text = stringResource(R.string.server_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        },
+      )
+    },
+  ) { innerPadding ->
+    Box(
+      modifier = Modifier.fillMaxSize().padding(innerPadding),
+      contentAlignment = Alignment.TopCenter,
+    ) {
+      LazyColumn(
+        modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+      ) {
+        if (!uiState.storagePermissionGranted) {
+          item {
+            StorageAccessBanner(onGrantAccess = ::requestStorageAccess)
+          }
+        }
+        item {
+          ServerHeroCard(
+            uiState = uiState,
+            onToggleServer = { viewModel.toggleServer() },
+            onRestartServer = { viewModel.restartServer() },
+            onCopyUrl = ::copyUrl,
+            onOpenLocalBrowser = ::openLocalBrowser,
+            onToggleQr = { viewModel.toggleQrCode() },
+          )
+        }
+        item {
+          HostAudioPlayerCard(
+            audio = uiState.hostAudio,
+            onPlayToggle = { viewModel.playOrToggleAudio() },
+            onPrev = { viewModel.prevAudio() },
+            onBack15 = { viewModel.backAudio15s() },
+            onForward15 = { viewModel.forwardAudio15s() },
+            onNext = { viewModel.nextAudio() },
+            onStop = { viewModel.stopAudio() },
+          )
+        }
+        item {
+          DeviceTelemetryCard(stats = uiState.deviceStats)
+        }
+        item {
+          ServerConfigCard(
+            uiState = uiState,
+            onPortChange = { viewModel.onPortInputChanged(it) },
+            onApplyPort = {
+              viewModel.applyPort()
+              if (uiState.portInput.toIntOrNull() in ServerPreferences.MIN_PORT..ServerPreferences.MAX_PORT) {
+                showToastMessage("Port updated to ${uiState.portInput}")
+              }
+            },
+            onSelectBindIp = { ip ->
+              viewModel.selectBindIp(ip)
+              showToastMessage("Bind IP set to $ip")
+            },
+            onSelectRoot = { preset ->
+              viewModel.selectRootPath(preset.path)
+              showToastMessage("Root set to ${preset.label}")
+            },
+          )
+        }
+        item {
+          ReliabilityTogglesCard(
+            uiState = uiState,
+            onBootToggle = { viewModel.setStartOnBoot(it) },
+            onWakeLockToggle = { viewModel.setKeepCpuAwake(it) },
+            onWifiLockToggle = { viewModel.setKeepWifiHighPerf(it) },
+          )
+        }
+        item {
+          BootDiagnosticsCard(
+            uiState = uiState,
+            onOpenBatterySettings = ::openBatteryOptimizationSettings,
+            onRequestStorage = ::requestStorageAccess,
+          )
+        }
+        item {
+          PermissionsAndBatteryCard(
+            uiState = uiState,
+            onRequestStorage = ::requestStorageAccess,
+            onRequestNotifications = ::requestNotificationAccess,
+            onOpenBatterySettings = ::openBatteryOptimizationSettings,
+          )
+        }
+        item {
+          SetupInstructionsCard(
+            expanded = uiState.showSetupGuide,
+            activeUrl = uiState.activeDisplayUrl,
+            onToggle = { viewModel.toggleSetupGuide() },
+          )
+        }
+        item {
+          BrandFooter()
+        }
+      }
+    }
+  }
+}

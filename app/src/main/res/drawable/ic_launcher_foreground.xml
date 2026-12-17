@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Bold Folder / Server Box silhouette centered in 66dp safe zone (21..87) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M30,36 C27.8,36 26,37.8 26,40 L26,72 C26,74.2 27.8,76 30,76 L78,76 C80.2,76 82,74.2 82,72 L82,45 C82,42.8 80.2,41 78,41 L54,41 L48,36 Z" />
+    <!-- Accent network signal / HTTP bars inside box -->
+    <path
+        android:fillColor="#0EA5E9"
+        android:pathData="M54,49 C47.4,49 41.8,52.2 38.5,57 L42.5,59.8 C45,56.2 49.2,54 54,54 C58.8,54 63,56.2 65.5,59.8 L69.5,57 C66.2,52.2 60.6,49 54,49 Z" />
+    <path
+        android:fillColor="#0EA5E9"
+        android:pathData="M54,57 C49.9,57 46.3,59 44.1,62 L48.1,64.8 C49.5,62.9 51.6,61.8 54,61.8 C56.4,61.8 58.5,62.9 59.9,64.8 L63.9,62 C61.7,59 58.1,57 54,57 Z" />
+    <path
+        android:fillColor="#0284C7"
+        android:pathData="M54,65.5 A3.5,3.5 0 1,0 54,72.5 A3.5,3.5 0 1,0 54,65.5 Z" />
+</vector>

@@ -1,0 +1,476 @@
+package com.example.lanfilebox
+
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.PushbackInputStream
+import java.nio.charset.StandardCharsets
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+object StorageOperations {
+
+  private const val MAX_SEARCH_RESULTS = 500
+  private const val STREAM_BUFFER_SIZE = 32 * 1024
+  private const val PUSHBACK_BUFFER_SIZE = STREAM_BUFFER_SIZE + 512
+
+  data class FileEntry(
+    val name: String,
+    val path: String,
+    val isDirectory: Boolean,
+    val size: Long,
+    val modified: String,
+  )
+
+  fun toRelativeWebPath(rootDir: File, target: File): String {
+    val rootPath = rootDir.canonicalFile.path
+    val targetPath = target.canonicalFile.path
+    if (targetPath == rootPath) return "/"
+    val rel = targetPath.removePrefix(rootPath).replace(File.separatorChar, '/')
+    return if (rel.startsWith("/")) rel else "/$rel"
+  }
+
+  fun listItemsJson(rootDir: File, targetDir: File, query: String): String {
+    val items = listEntries(rootDir, targetDir, query)
+    return buildItemsJsonArray(items)
+  }
+
+  fun listDirectoryPayloadJson(rootDir: File, targetDir: File, query: String): String {
+    val webPath = toRelativeWebPath(rootDir, targetDir)
+    val itemsJson = listItemsJson(rootDir, targetDir, query)
+    return """{"path":"${escapeJson(webPath)}","items":$itemsJson}"""
+  }
+
+  fun listEntries(rootDir: File, directory: File, query: String): List<FileEntry> {
+    if (!directory.exists() || !directory.isDirectory) return emptyList()
+    val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+    val results = ArrayList<FileEntry>()
+    val cleanQuery = query.trim()
+
+    if (cleanQuery.isEmpty()) {
+      val children = directory.listFiles() ?: return emptyList()
+      for (file in children) {
+        if (file.name == ".android_secure") continue
+        results.add(
+          FileEntry(
+            name = file.name,
+            path = toRelativeWebPath(rootDir, file),
+            isDirectory = file.isDirectory,
+            size = if (file.isDirectory) 0L else file.length(),
+            modified = dateFormat.format(Date(file.lastModified())),
+          )
+        )
+      }
+    } else {
+      val lowerQuery = cleanQuery.lowercase(Locale.US)
+      searchRecursive(rootDir, directory, lowerQuery, dateFormat, results, 0)
+    }
+
+    results.sortWith(
+      Comparator { a, b ->
+        if (a.isDirectory != b.isDirectory) {
+          if (a.isDirectory) -1 else 1
+        } else {
+          a.name.lowercase(Locale.US).compareTo(b.name.lowercase(Locale.US))
+        }
+      }
+    )
+    return results
+  }
+
+  private fun searchRecursive(
+    rootDir: File,
+    dir: File,
+    lowerQuery: String,
+    dateFormat: SimpleDateFormat,
+    out: MutableList<FileEntry>,
+    depth: Int,
+  ) {
+    if (out.size >= MAX_SEARCH_RESULTS || depth > 12) return
+    val children = dir.listFiles() ?: return
+    for (file in children) {
+      if (out.size >= MAX_SEARCH_RESULTS) return
+      if (file.name.lowercase(Locale.US).contains(lowerQuery)) {
+        out.add(
+          FileEntry(
+            name = file.name,
+            path = toRelativeWebPath(rootDir, file),
+            isDirectory = file.isDirectory,
+            size = if (file.isDirectory) 0L else file.length(),
+            modified = dateFormat.format(Date(file.lastModified())),
+          )
+        )
+      }
+      if (file.isDirectory) {
+        searchRecursive(rootDir, file, lowerQuery, dateFormat, out, depth + 1)
+      }
+    }
+  }
+
+  fun deleteTarget(rootDir: File, target: File?): Pair<Int, String> {
+    if (target == null) {
+      return 403 to """{"ok":false,"error":"Path outside allowed root directory"}"""
+    }
+    if (target.canonicalFile == rootDir.canonicalFile) {
+      return 400 to """{"ok":false,"error":"Cannot delete root directory"}"""
+    }
+    if (!target.exists()) {
+      return 404 to """{"ok":false,"error":"File or folder not found"}"""
+    }
+    val deleted = if (target.isDirectory) target.deleteRecursively() else target.delete()
+    return if (deleted) {
+      200 to """{"ok":true}"""
+    } else {
+      403 to """{"ok":false,"error":"Permission denied. Grant All Files Access in LAN FileBox."}"""
+    }
+  }
+
+  fun handleMultipartUpload(
+    rootDir: File,
+    initialTargetDir: File,
+    resolveSafe: (String) -> File?,
+    stagingDir: File,
+    rawBodyStream: BufferedInputStream,
+    contentTypeHeader: String,
+    contentLength: Long,
+  ): Pair<Int, String> {
+    val boundary =
+      extractBoundary(contentTypeHeader)
+        ?: return 400 to """{"ok":false,"error":"Missing multipart boundary"}"""
+
+    if (!stagingDir.exists()) stagingDir.mkdirs()
+
+    val boundedInput: InputStream =
+      if (contentLength >= 0L) LimitedInputStream(rawBodyStream, contentLength) else rawBodyStream
+    val input = PushbackInputStream(boundedInput, PUSHBACK_BUFFER_SIZE)
+
+    val delimiterBytes = ("--$boundary").toByteArray(StandardCharsets.US_ASCII)
+    val crlfDelimiterBytes = ("\r\n--$boundary").toByteArray(StandardCharsets.US_ASCII)
+
+    skipUntilBoundary(input, delimiterBytes)
+
+    var targetDir = initialTargetDir
+    val uploadedFiles = ArrayList<String>()
+    val pendingTempFiles = ArrayList<Pair<File, String>>()
+
+    try {
+      while (true) {
+        val b1 = input.read()
+        val b2 = input.read()
+        if (b1 == -1 || b2 == -1) break
+        if (b1 == '-'.code && b2 == '-'.code) break
+        if (b1 != '\r'.code || b2 != '\n'.code) {
+          if (b1 != '\n'.code && b2 != '\n'.code) {
+            while (true) {
+              val c = input.read()
+              if (c == -1 || c == '\n'.code) break
+            }
+          }
+        }
+
+        val partHeaders = LinkedHashMap<String, String>()
+        while (true) {
+          val line = readLineCrlf(input) ?: break
+          if (line.isEmpty()) break
+          val colon = line.indexOf(':')
+          if (colon > 0) {
+            partHeaders[line.substring(0, colon).trim().lowercase(Locale.US)] =
+              line.substring(colon + 1).trim()
+          }
+        }
+
+        val disposition = partHeaders["content-disposition"] ?: ""
+        val fieldName = extractHeaderParam(disposition, "name")
+        val rawFileName = extractHeaderParam(disposition, "filename")
+
+        if (rawFileName != null) {
+          val cleanName = sanitizeUploadFilename(rawFileName)
+          if (cleanName.isNotEmpty()) {
+            val tempFile = File.createTempFile("lanbox_upload_", ".part", stagingDir)
+            try {
+              FileOutputStream(tempFile).use { fos ->
+                streamPartBodyUntilBoundary(input, crlfDelimiterBytes, fos)
+              }
+              pendingTempFiles.add(Pair(tempFile, cleanName))
+            } catch (e: Exception) {
+              tempFile.delete()
+              throw e
+            }
+          } else {
+            streamPartBodyUntilBoundary(input, crlfDelimiterBytes, NullOutputStream)
+          }
+        } else {
+          val valueBytes = ByteArrayOutputStream()
+          streamPartBodyUntilBoundary(input, crlfDelimiterBytes, valueBytes)
+          if (fieldName == "path") {
+            val newPath = valueBytes.toString(StandardCharsets.UTF_8.name()).trim()
+            if (newPath.isNotEmpty()) {
+              val resolved = resolveSafe(newPath)
+              if (resolved == null) {
+                return 403 to """{"ok":false,"error":"Target path escapes root directory"}"""
+              }
+              targetDir = resolved
+            }
+          }
+        }
+      }
+
+      if (!targetDir.exists() && !targetDir.mkdirs()) {
+        return 403 to
+          """{"ok":false,"error":"Cannot write to ${escapeJson(targetDir.name)}. Grant All Files Access in LAN FileBox."}"""
+      }
+
+      for ((tempFile, cleanName) in pendingTempFiles) {
+        val destFile = File(targetDir, cleanName)
+        try {
+          if (destFile.exists()) {
+            destFile.delete()
+          }
+          if (tempFile.renameTo(destFile)) {
+            uploadedFiles.add(cleanName)
+          } else {
+            tempFile.copyTo(destFile, overwrite = true)
+            tempFile.delete()
+            uploadedFiles.add(cleanName)
+          }
+        } catch (e: IOException) {
+          val msg = e.message.orEmpty()
+          if (
+            msg.contains("Operation not permitted", ignoreCase = true) ||
+              msg.contains("Permission denied", ignoreCase = true) ||
+              msg.contains("EPERM", ignoreCase = true) ||
+              msg.contains("EACCES", ignoreCase = true)
+          ) {
+            return 403 to
+              """{"ok":false,"error":"Write denied for '${escapeJson(cleanName)}'. Grant All Files Access in LAN FileBox."}"""
+          }
+          return 500 to """{"ok":false,"error":"${escapeJson(msg.ifEmpty { "Upload failed" })}"}"""
+        }
+      }
+
+      val jsonNames = uploadedFiles.joinToString(",") { "\"${escapeJson(it)}\"" }
+      return 200 to """{"ok":true,"uploaded":${uploadedFiles.size},"files":[$jsonNames]}"""
+    } catch (e: Exception) {
+      return 500 to
+        """{"ok":false,"error":"${escapeJson(e.message ?: "Upload processing error")}"}"""
+    } finally {
+      for ((tempFile, _) in pendingTempFiles) {
+        if (tempFile.exists()) tempFile.delete()
+      }
+    }
+  }
+
+  private fun buildItemsJsonArray(items: List<FileEntry>): String {
+    val sb = StringBuilder(items.size * 96 + 4)
+    sb.append('[')
+    items.forEachIndexed { idx, item ->
+      if (idx > 0) sb.append(',')
+      sb.append("{\"name\":\"").append(escapeJson(item.name)).append('"')
+      sb.append(",\"path\":\"").append(escapeJson(item.path)).append('"')
+      sb.append(",\"isDirectory\":").append(item.isDirectory)
+      sb.append(",\"size\":").append(item.size)
+      sb.append(",\"modified\":\"").append(escapeJson(item.modified)).append("\"}")
+    }
+    sb.append(']')
+    return sb.toString()
+  }
+
+  private fun skipUntilBoundary(input: InputStream, boundary: ByteArray) {
+    val window = ByteArray(boundary.size)
+    var matched = 0
+    while (true) {
+      val b = input.read()
+      if (b == -1) return
+      if (b.toByte() == boundary[matched]) {
+        window[matched] = b.toByte()
+        matched++
+        if (matched == boundary.size) return
+      } else if (matched > 0) {
+        var shift = 1
+        var resetDone = false
+        while (shift < matched) {
+          var ok = true
+          for (i in 0 until (matched - shift)) {
+            if (window[i + shift] != boundary[i]) {
+              ok = false
+              break
+            }
+          }
+          if (ok && boundary[matched - shift] == b.toByte()) {
+            val newLen = matched - shift + 1
+            System.arraycopy(window, shift, window, 0, matched - shift)
+            window[newLen - 1] = b.toByte()
+            matched = newLen
+            resetDone = true
+            break
+          }
+          shift++
+        }
+        if (!resetDone) {
+          matched =
+            if (b.toByte() == boundary[0]) {
+              window[0] = b.toByte()
+              1
+            } else {
+              0
+            }
+        }
+      }
+    }
+  }
+
+  private fun streamPartBodyUntilBoundary(
+    input: PushbackInputStream,
+    crlfBoundary: ByteArray,
+    out: OutputStream,
+  ) {
+    val bLen = crlfBoundary.size
+    val buf = ByteArray(STREAM_BUFFER_SIZE + bLen)
+    var valid = 0
+
+    while (true) {
+      val toRead = buf.size - valid
+      val n = input.read(buf, valid, toRead)
+      if (n == -1) {
+        if (valid > 0) out.write(buf, 0, valid)
+        return
+      }
+      valid += n
+
+      val matchIdx = indexOfBytes(buf, valid, crlfBoundary)
+      if (matchIdx >= 0) {
+        if (matchIdx > 0) out.write(buf, 0, matchIdx)
+        val afterMatch = matchIdx + bLen
+        val leftover = valid - afterMatch
+        if (leftover > 0) input.unread(buf, afterMatch, leftover)
+        return
+      }
+
+      val safeWrite = valid - (bLen - 1)
+      if (safeWrite > 0) {
+        out.write(buf, 0, safeWrite)
+        System.arraycopy(buf, safeWrite, buf, 0, valid - safeWrite)
+        valid -= safeWrite
+      }
+    }
+  }
+
+  private fun indexOfBytes(haystack: ByteArray, haystackLen: Int, needle: ByteArray): Int {
+    if (needle.isEmpty() || haystackLen < needle.size) return -1
+    val maxStart = haystackLen - needle.size
+    val first = needle[0]
+    var i = 0
+    while (i <= maxStart) {
+      if (haystack[i] == first) {
+        var matched = true
+        var j = 1
+        while (j < needle.size) {
+          if (haystack[i + j] != needle[j]) {
+            matched = false
+            break
+          }
+          j++
+        }
+        if (matched) return i
+      }
+      i++
+    }
+    return -1
+  }
+
+  private fun readLineCrlf(input: InputStream): String? {
+    val baos = ByteArrayOutputStream(128)
+    var sawAny = false
+    while (true) {
+      val b = input.read()
+      if (b == -1) {
+        return if (!sawAny) null else baos.toString(StandardCharsets.UTF_8.name())
+      }
+      sawAny = true
+      if (b == '\n'.code) break
+      if (b != '\r'.code) baos.write(b)
+    }
+    return baos.toString(StandardCharsets.UTF_8.name())
+  }
+
+  private fun extractBoundary(contentType: String): String? {
+    for (part in contentType.split(';')) {
+      val trimmed = part.trim()
+      if (trimmed.startsWith("boundary=", ignoreCase = true)) {
+        return trimmed.substring(9).trim().trim('"')
+      }
+    }
+    return null
+  }
+
+  private fun extractHeaderParam(header: String, paramName: String): String? {
+    for (part in header.split(';')) {
+      val trimmed = part.trim()
+      val prefix = "$paramName="
+      if (trimmed.startsWith(prefix, ignoreCase = true)) {
+        return trimmed.substring(prefix.length).trim().trim('"')
+      }
+    }
+    return null
+  }
+
+  private fun sanitizeUploadFilename(raw: String): String {
+    val base = raw.replace('\\', '/').substringAfterLast('/').trim()
+    if (base.isEmpty() || base == "." || base == "..") return ""
+    return base.replace("\u0000", "")
+  }
+
+  private fun escapeJson(value: String): String {
+    val sb = StringBuilder(value.length + 8)
+    for (ch in value) {
+      when (ch) {
+        '\\' -> sb.append("\\\\")
+        '"' -> sb.append("\\\"")
+        '\b' -> sb.append("\\b")
+        '\u000C' -> sb.append("\\f")
+        '\n' -> sb.append("\\n")
+        '\r' -> sb.append("\\r")
+        '\t' -> sb.append("\\t")
+        else -> {
+          if (ch.code < 0x20) {
+            sb.append(String.format(Locale.US, "\\u%04x", ch.code))
+          } else {
+            sb.append(ch)
+          }
+        }
+      }
+    }
+    return sb.toString()
+  }
+
+  private class LimitedInputStream(
+    source: InputStream,
+    private var remaining: Long,
+  ) : FilterInputStream(source) {
+    override fun read(): Int {
+      if (remaining <= 0L) return -1
+      val r = super.read()
+      if (r != -1) remaining--
+      return r
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+      if (remaining <= 0L) return -1
+      val toRead = minOf(len.toLong(), remaining).toInt()
+      val r = super.read(b, off, toRead)
+      if (r > 0) remaining -= r
+      return r
+    }
+  }
+
+  private object NullOutputStream : OutputStream() {
+    override fun write(b: Int) {}
+    override fun write(b: ByteArray, off: Int, len: Int) {}
+  }
+}

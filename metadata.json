@@ -1,0 +1,6 @@
+{
+  "name": "LAN FileBox",
+  "description": "Native Android HTTP file server designed for legacy iPad 2 Safari (iOS 9.3.5) with ES5 web UI, file preview/upload/delete, boot auto-start, wake locks, and live device telemetry. Created by diansybextech.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

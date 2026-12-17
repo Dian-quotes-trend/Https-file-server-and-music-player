@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">LAN FileBox</string>
+    <string name="server_title">LAN FileBox Server</string>
+    <string name="server_subtitle">Created by diansybextech</string>
+    <string name="brand_credit">Created by diansybextech</string>
+    <string name="status_running">Server Online</string>
+    <string name="status_stopped">Server Stopped</string>
+    <string name="status_starting">Starting Server…</string>
+    <string name="status_error">Server Error</string>
+    <string name="action_start_server">Start Server</string>
+    <string name="action_stop_server">Stop Server</string>
+    <string name="action_restart_server">Restart Server</string>
+    <string name="action_copy_url">Copy URL</string>
+    <string name="action_open_browser">Preview Local</string>
+    <string name="action_show_qr">Show QR</string>
+    <string name="action_hide_qr">Hide QR</string>
+    <string name="label_port">HTTP Port</string>
+    <string name="action_apply_port">Apply Port</string>
+    <string name="label_root_dir">Shared Root Folder</string>
+    <string name="label_boot_start">Start on Boot &amp; App Launch</string>
+    <string name="desc_boot_start">Automatically start and run the server on boot and app launch using your configured port</string>
+    <string name="label_wake_lock">Keep CPU Awake</string>
+    <string name="desc_wake_lock">Hold PARTIAL_WAKE_LOCK while server runs</string>
+    <string name="label_wifi_lock">High-Perf Wi-Fi Lock</string>
+    <string name="desc_wifi_lock">Prevent Wi-Fi radio sleep during transfers</string>
+    <string name="section_permissions">Storage &amp; System Access</string>
+    <string name="section_setup_guide">iPad 2 Safari Setup Guide</string>
+    <string name="notification_channel_name">HTTP File Server</string>
+    <string name="notification_channel_desc">Shows local HTTP file server status and address</string>
+    <string name="cd_copy_url">Copy server URL to clipboard</string>
+    <string name="cd_qr_code">QR code for server URL</string>
+    <string name="cd_server_icon">Server status indicator</string>
+    <string name="cd_root_picker">Choose root directory</string>
+    <string name="cd_setup_guide">Expand setup instructions</string>
+</resources>

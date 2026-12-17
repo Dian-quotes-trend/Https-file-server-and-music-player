@@ -1,0 +1,33 @@
+package com.example
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+
+class BootReceiver : BroadcastReceiver() {
+  companion object {
+    private const val TAG = "BootReceiver"
+    private const val ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON"
+    private const val ACTION_HTC_QUICKBOOT = "com.htc.intent.action.QUICKBOOT_POWERON"
+  }
+
+  override fun onReceive(context: Context, intent: Intent?) {
+    val action = intent?.action ?: return
+    if (
+      action == Intent.ACTION_BOOT_COMPLETED ||
+        action == ACTION_QUICKBOOT_POWERON ||
+        action == ACTION_HTC_QUICKBOOT ||
+        action == Intent.ACTION_MY_PACKAGE_REPLACED
+    ) {
+      val prefs = ServerPreferences(context)
+      if (prefs.isStartOnBootEnabled()) {
+        try {
+          HttpFileServerService.startFromBoot(context)
+        } catch (e: Exception) {
+          Log.e(TAG, "Failed to auto-start HTTP server on boot", e)
+        }
+      }
+    }
+  }
+}

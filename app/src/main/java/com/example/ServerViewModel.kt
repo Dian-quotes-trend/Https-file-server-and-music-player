@@ -1,0 +1,278 @@
+package com.example
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.lanfilebox.HostAudioManager
+import com.example.lanfilebox.HostAudioStatus
+import com.example.lanfilebox.HostPlaybackState
+import java.io.File
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+data class RootPreset(val label: String, val path: String)
+
+data class MainUiState(
+  val runtime: ServerRuntimeState = ServerRuntimeState(),
+  val settings: ServerSettings = ServerSettings(),
+  val deviceStats: DeviceStats = DeviceStats(100, false, 0L, 0L, 0L, 0),
+  val discoveredIps: List<String> = emptyList(),
+  val portInput: String = ServerPreferences.DEFAULT_PORT.toString(),
+  val portError: String? = null,
+  val storagePermissionGranted: Boolean = false,
+  val notificationPermissionGranted: Boolean = true,
+  val batteryOptimizationIgnored: Boolean = false,
+  val showQrCode: Boolean = true,
+  val showSetupGuide: Boolean = false,
+  val rootPresets: List<RootPreset> = emptyList(),
+  val hostAudio: HostAudioStatus = HostAudioStatus(),
+) {
+  val activeDisplayUrl: String
+    get() {
+      val ip =
+        when {
+          runtime.status == ServerStatus.RUNNING && runtime.primaryIp != "0.0.0.0" ->
+            runtime.primaryIp
+          settings.bindIp != ServerPreferences.BIND_ALL_INTERFACES -> settings.bindIp
+          else -> discoveredIps.firstOrNull() ?: "127.0.0.1"
+        }
+      val activePort =
+        if (runtime.status == ServerStatus.RUNNING) runtime.port else settings.port
+      return "http://$ip:$activePort"
+    }
+}
+
+class ServerViewModel(application: Application) : AndroidViewModel(application) {
+
+  private val appContext = application.applicationContext
+  private val prefs = ServerPreferences(appContext)
+  private val statsProvider = DeviceStatsProvider(appContext)
+
+  private val _uiState = MutableStateFlow(createInitialState())
+  val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+  init {
+    viewModelScope.launch {
+      ServerRuntimeBus.state.collect { runtime ->
+        _uiState.update { it.copy(runtime = runtime) }
+      }
+    }
+    viewModelScope.launch {
+      HostAudioManager.statusState.collect { audio ->
+        _uiState.update { it.copy(hostAudio = audio) }
+      }
+    }
+    ensureAutoStartedOnLaunch()
+    viewModelScope.launch {
+      while (isActive) {
+        refreshEnvironment()
+        delay(5_000L)
+      }
+    }
+    viewModelScope.launch {
+      while (isActive) {
+        if (_uiState.value.hostAudio.state == HostPlaybackState.PLAYING) {
+          val live = HostAudioManager.snapshot(appContext)
+          _uiState.update { it.copy(hostAudio = live) }
+        }
+        delay(1_000L)
+      }
+    }
+  }
+
+  private fun ensureAutoStartedOnLaunch() {
+    val runtime = ServerRuntimeBus.state.value
+    if (
+      prefs.isStartOnBootEnabled() &&
+        runtime.status == ServerStatus.STOPPED &&
+        !runtime.stoppedByUser
+    ) {
+      runCatching { HttpFileServerService.startService(appContext) }
+    }
+  }
+
+  private fun createInitialState(): MainUiState {
+    val settings = prefs.load()
+    return MainUiState(
+      runtime = ServerRuntimeBus.state.value,
+      settings = settings,
+      deviceStats = statsProvider.getStats(File(settings.rootPath)),
+      discoveredIps = NetworkUtils.getLocalIpv4Addresses(appContext),
+      portInput = settings.port.toString(),
+      storagePermissionGranted = checkStoragePermission(),
+      notificationPermissionGranted = checkNotificationPermission(),
+      batteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
+      rootPresets = buildRootPresets(),
+    )
+  }
+
+  fun refreshEnvironment() {
+    val currentSettings = prefs.load()
+    val ips = NetworkUtils.getLocalIpv4Addresses(appContext)
+    val stats = statsProvider.getStats(File(currentSettings.rootPath))
+    _uiState.update {
+      it.copy(
+        settings = currentSettings,
+        deviceStats = stats,
+        discoveredIps = ips,
+        storagePermissionGranted = checkStoragePermission(),
+        notificationPermissionGranted = checkNotificationPermission(),
+        batteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
+      )
+    }
+  }
+
+  fun toggleServer() {
+    val status = _uiState.value.runtime.status
+    if (status == ServerStatus.RUNNING || status == ServerStatus.STARTING) {
+      ServerRuntimeBus.update { it.copy(stoppedByUser = true) }
+      HttpFileServerService.stopService(appContext)
+    } else {
+      ServerRuntimeBus.update { it.copy(stoppedByUser = false) }
+      HttpFileServerService.startService(appContext)
+    }
+  }
+
+  fun restartServer() {
+    ServerRuntimeBus.update { it.copy(stoppedByUser = false) }
+    HttpFileServerService.restartService(appContext)
+  }
+
+  fun onPortInputChanged(raw: String) {
+    val filtered = raw.filter { it.isDigit() }.take(5)
+    _uiState.update { it.copy(portInput = filtered, portError = null) }
+  }
+
+  fun applyPort() {
+    val parsed = _uiState.value.portInput.toIntOrNull()
+    if (parsed == null || parsed !in ServerPreferences.MIN_PORT..ServerPreferences.MAX_PORT) {
+      _uiState.update {
+        it.copy(
+          portError =
+            "Port must be between ${ServerPreferences.MIN_PORT} and ${ServerPreferences.MAX_PORT}"
+        )
+      }
+      return
+    }
+    prefs.setPort(parsed)
+    val updated = prefs.load()
+    _uiState.update { it.copy(settings = updated, portError = null) }
+    if (_uiState.value.runtime.status == ServerStatus.RUNNING) {
+      HttpFileServerService.restartService(appContext)
+    }
+  }
+
+  fun selectBindIp(bindIp: String) {
+    prefs.setBindIp(bindIp)
+    val updated = prefs.load()
+    _uiState.update { it.copy(settings = updated) }
+    if (_uiState.value.runtime.status == ServerStatus.RUNNING) {
+      HttpFileServerService.restartService(appContext)
+    }
+  }
+
+  fun selectRootPath(path: String) {
+    prefs.setRootPath(path)
+    val updated = prefs.load()
+    val stats = statsProvider.getStats(File(updated.rootPath))
+    _uiState.update { it.copy(settings = updated, deviceStats = stats) }
+    if (_uiState.value.runtime.status == ServerStatus.RUNNING) {
+      HttpFileServerService.restartService(appContext)
+    }
+  }
+
+  fun setStartOnBoot(enabled: Boolean) {
+    prefs.setStartOnBootEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+  }
+
+  fun setKeepCpuAwake(enabled: Boolean) {
+    prefs.setKeepCpuAwakeEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    HttpFileServerService.syncLocks(appContext)
+  }
+
+  fun setKeepWifiHighPerf(enabled: Boolean) {
+    prefs.setKeepWifiHighPerfEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    HttpFileServerService.syncLocks(appContext)
+  }
+
+  fun toggleQrCode() {
+    _uiState.update { it.copy(showQrCode = !it.showQrCode) }
+  }
+
+  fun toggleSetupGuide() {
+    _uiState.update { it.copy(showSetupGuide = !it.showSetupGuide) }
+  }
+
+  fun playOrToggleAudio() {
+    val rootDir = prefs.getRootDirectory()
+    HostAudioManager.toggle(appContext, rootDir, rootDir)
+  }
+
+  fun nextAudio() {
+    HostAudioManager.next(appContext)
+  }
+
+  fun prevAudio() {
+    HostAudioManager.previous(appContext)
+  }
+
+  fun forwardAudio15s() {
+    HostAudioManager.seekBy(appContext, 15_000)
+  }
+
+  fun backAudio15s() {
+    HostAudioManager.seekBy(appContext, -15_000)
+  }
+
+  fun stopAudio() {
+    HostAudioManager.stop(appContext, clearQueue = false)
+  }
+
+  private fun checkStoragePermission(): Boolean {
+    return ServerPreferences.hasSharedStorageWriteAccess(appContext)
+  }
+
+  private fun checkNotificationPermission(): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      ContextCompat.checkSelfPermission(appContext, Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
+    } else {
+      true
+    }
+  }
+
+  private fun checkBatteryOptimizationIgnored(): Boolean {
+    val pm = appContext.getSystemService(PowerManager::class.java) ?: return false
+    return pm.isIgnoringBatteryOptimizations(appContext.packageName)
+  }
+
+  private fun buildRootPresets(): List<RootPreset> {
+    val extRoot = Environment.getExternalStorageDirectory()
+    val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    val documents = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+    val dcim = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)
+    val appFiles = appContext.getExternalFilesDir(null) ?: appContext.filesDir
+
+    return listOf(
+      RootPreset("Shared Root", extRoot.absolutePath),
+      RootPreset("Downloads", downloads.absolutePath),
+      RootPreset("Documents", documents.absolutePath),
+      RootPreset("DCIM", dcim.absolutePath),
+      RootPreset("App Sandbox", appFiles.absolutePath),
+    )
+  }
+}
