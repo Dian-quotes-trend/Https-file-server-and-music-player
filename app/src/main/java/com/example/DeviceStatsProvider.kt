@@ -1,11 +1,20 @@
 package com.example
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import android.os.StatFs
+import android.os.SystemClock
+import com.example.lanfilebox.ThumbnailManager
 import java.io.File
 import java.util.Locale
 
@@ -16,9 +25,39 @@ data class DeviceStats(
   val freeBytes: Long,
   val totalBytes: Long,
   val usedPercent: Int,
+  val batteryTempC: Float = 0f,
+  val batteryVoltageMv: Int = 0,
+  val batteryHealth: String = "Unknown",
+  val ramUsedBytes: Long = 0L,
+  val ramAvailBytes: Long = 0L,
+  val ramTotalBytes: Long = 0L,
+  val ramUsedPercent: Int = 0,
+  val thermalStatus: String = "Normal",
+  val deviceUptimeMs: Long = 0L,
+  val wifiConnected: Boolean = false,
+  val wifiSignalDbm: Int = -127,
+  val wifiSignalLevel: Int = 0,
+  val wifiLinkMbps: Int = 0,
+  val wifiFreqMhz: Int = 0,
 ) {
   fun formattedStorageSummary(): String {
     return "${formatBytes(usedBytes)} / ${formatBytes(totalBytes)} (${formatBytes(freeBytes)} free)"
+  }
+
+  fun formattedRamSummary(): String {
+    return if (ramTotalBytes > 0L) {
+      "${formatBytes(ramUsedBytes)} / ${formatBytes(ramTotalBytes)} ($ramUsedPercent%)"
+    } else {
+      "Unavailable"
+    }
+  }
+
+  fun formattedWifiSummary(): String {
+    if (!wifiConnected) return "Disconnected / Cellular"
+    val band = if (wifiFreqMhz >= 4900) "5 GHz" else if (wifiFreqMhz > 0) "2.4 GHz" else "Wi-Fi"
+    val speed = if (wifiLinkMbps > 0) " • $wifiLinkMbps Mbps" else ""
+    val dbm = if (wifiSignalDbm > -120) " • $wifiSignalDbm dBm" else ""
+    return "$band$speed$dbm"
   }
 
   companion object {
@@ -32,25 +71,118 @@ data class DeviceStats(
       val gb = mb / 1024.0
       return String.format(Locale.US, "%.2f GB", gb)
     }
+
+    fun formatDuration(ms: Long): String {
+      if (ms <= 0L) return "0s"
+      val totalSec = ms / 1000L
+      val days = totalSec / 86400L
+      val hours = (totalSec % 86400L) / 3600L
+      val mins = (totalSec % 3600L) / 60L
+      val secs = totalSec % 60L
+      return when {
+        days > 0L -> "${days}d ${hours}h ${mins}m"
+        hours > 0L -> "${hours}h ${mins}m ${secs}s"
+        mins > 0L -> "${mins}m ${secs}s"
+        else -> "${secs}s"
+      }
+    }
   }
 }
 
 class DeviceStatsProvider(private val context: Context) {
 
   fun getStats(rootDir: File? = null): DeviceStats {
-    val (batteryPct, isCharging) = readBatteryInfo()
-    val (used, free, total, usedPct) = readStorageInfo(rootDir)
+    val bat = readBatteryInfo()
+    val storage = readStorageInfo(rootDir)
+    val ram = readRamInfo()
+    val wifi = readWifiInfo()
+    val thermal = readThermalStatus()
+    val uptime = SystemClock.elapsedRealtime().coerceAtLeast(0L)
+
     return DeviceStats(
-      batteryPercent = batteryPct,
-      isCharging = isCharging,
-      usedBytes = used,
-      freeBytes = free,
-      totalBytes = total,
-      usedPercent = usedPct,
+      batteryPercent = bat.percent,
+      isCharging = bat.charging,
+      usedBytes = storage.used,
+      freeBytes = storage.free,
+      totalBytes = storage.total,
+      usedPercent = storage.usedPct,
+      batteryTempC = bat.tempC,
+      batteryVoltageMv = bat.voltageMv,
+      batteryHealth = bat.health,
+      ramUsedBytes = ram.usedBytes,
+      ramAvailBytes = ram.availBytes,
+      ramTotalBytes = ram.totalBytes,
+      ramUsedPercent = ram.usedPercent,
+      thermalStatus = thermal,
+      deviceUptimeMs = uptime,
+      wifiConnected = wifi.connected,
+      wifiSignalDbm = wifi.dbm,
+      wifiSignalLevel = wifi.level,
+      wifiLinkMbps = wifi.linkMbps,
+      wifiFreqMhz = wifi.freqMhz,
     )
   }
 
-  private fun readBatteryInfo(): Pair<Int, Boolean> {
+  fun toStatsJson(
+    rootDir: File? = null,
+    runtime: ServerRuntimeState = ServerRuntimeBus.state.value,
+    thumbStats: ThumbnailManager.CacheStats = ThumbnailManager.getCacheStats(context.cacheDir),
+  ): String {
+    val stats = getStats(rootDir)
+    val tempFormatted = String.format(Locale.US, "%.1f", stats.batteryTempC)
+    val serverUptime = runtime.currentUptimeMs()
+    return buildString(512) {
+      append('{')
+      append("\"batteryPercent\":").append(stats.batteryPercent)
+      append(",\"isCharging\":").append(stats.isCharging)
+      append(",\"batteryTempC\":").append(tempFormatted)
+      append(",\"batteryVoltageMv\":").append(stats.batteryVoltageMv)
+      append(",\"batteryHealth\":\"").append(escapeJson(stats.batteryHealth)).append('"')
+      append(",\"usedBytes\":").append(stats.usedBytes)
+      append(",\"freeBytes\":").append(stats.freeBytes)
+      append(",\"totalBytes\":").append(stats.totalBytes)
+      append(",\"usedPercent\":").append(stats.usedPercent)
+      append(",\"ramUsedBytes\":").append(stats.ramUsedBytes)
+      append(",\"ramAvailBytes\":").append(stats.ramAvailBytes)
+      append(",\"ramTotalBytes\":").append(stats.ramTotalBytes)
+      append(",\"ramUsedPercent\":").append(stats.ramUsedPercent)
+      append(",\"thermalStatus\":\"").append(escapeJson(stats.thermalStatus)).append('"')
+      append(",\"deviceUptimeMs\":").append(stats.deviceUptimeMs)
+      append(",\"deviceUptimeLabel\":\"").append(escapeJson(DeviceStats.formatDuration(stats.deviceUptimeMs))).append('"')
+      append(",\"serverUptimeMs\":").append(serverUptime)
+      append(",\"serverUptimeLabel\":\"").append(escapeJson(DeviceStats.formatDuration(serverUptime))).append('"')
+      append(",\"wifiConnected\":").append(stats.wifiConnected)
+      append(",\"wifiSignalDbm\":").append(stats.wifiSignalDbm)
+      append(",\"wifiSignalLevel\":").append(stats.wifiSignalLevel)
+      append(",\"wifiLinkMbps\":").append(stats.wifiLinkMbps)
+      append(",\"wifiFreqMhz\":").append(stats.wifiFreqMhz)
+      append(",\"wifiSummary\":\"").append(escapeJson(stats.formattedWifiSummary())).append('"')
+      append(",\"requestsHandled\":").append(runtime.requestsHandled)
+      append(",\"bytesServed\":").append(runtime.bytesServed)
+      append(",\"thumbCacheFiles\":").append(thumbStats.fileCount)
+      append(",\"thumbCacheBytes\":").append(thumbStats.totalBytes)
+      append(",\"recentRequests\":[")
+      runtime.recentRequests.forEachIndexed { idx, req ->
+        if (idx > 0) append(',')
+        append("{\"time\":\"").append(escapeJson(req.time)).append('"')
+        append(",\"method\":\"").append(escapeJson(req.method)).append('"')
+        append(",\"path\":\"").append(escapeJson(req.path)).append('"')
+        append(",\"status\":").append(req.statusCode)
+        append(",\"bytes\":").append(req.bytes).append('}')
+      }
+      append("]}")
+    }
+  }
+
+  private data class BatteryInfo(
+    val percent: Int,
+    val charging: Boolean,
+    val tempC: Float,
+    val voltageMv: Int,
+    val health: String,
+  )
+
+  private fun readBatteryInfo(): BatteryInfo {
     val batteryIntent: Intent? =
       try {
         context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -60,6 +192,9 @@ class DeviceStatsProvider(private val context: Context) {
 
     var pct = -1
     var charging = false
+    var tempC = 0f
+    var voltageMv = 0
+    var health = "Normal"
 
     if (batteryIntent != null) {
       val level = batteryIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
@@ -71,6 +206,20 @@ class DeviceStatsProvider(private val context: Context) {
       charging =
         status == BatteryManager.BATTERY_STATUS_CHARGING ||
           status == BatteryManager.BATTERY_STATUS_FULL
+      val rawTemp = batteryIntent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
+      if (rawTemp > 0) tempC = rawTemp / 10f
+      val rawVolt = batteryIntent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
+      if (rawVolt > 0) voltageMv = rawVolt
+      health =
+        when (batteryIntent.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN)) {
+          BatteryManager.BATTERY_HEALTH_GOOD -> "Good"
+          BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Overheat"
+          BatteryManager.BATTERY_HEALTH_DEAD -> "Dead"
+          BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Over Voltage"
+          BatteryManager.BATTERY_HEALTH_COLD -> "Cold"
+          BatteryManager.BATTERY_HEALTH_UNSPECIFIED_FAILURE -> "Failure"
+          else -> "Normal"
+        }
     }
 
     if (pct < 0) {
@@ -84,7 +233,122 @@ class DeviceStatsProvider(private val context: Context) {
       }
     }
 
-    return Pair(if (pct >= 0) pct else 100, charging)
+    return BatteryInfo(
+      percent = if (pct >= 0) pct else 100,
+      charging = charging,
+      tempC = tempC,
+      voltageMv = voltageMv,
+      health = health,
+    )
+  }
+
+  private data class RamInfo(
+    val usedBytes: Long,
+    val availBytes: Long,
+    val totalBytes: Long,
+    val usedPercent: Int,
+  )
+
+  private fun readRamInfo(): RamInfo {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+      ?: return RamInfo(0L, 0L, 0L, 0)
+    val memInfo = ActivityManager.MemoryInfo()
+    return try {
+      am.getMemoryInfo(memInfo)
+      val total = memInfo.totalMem.coerceAtLeast(0L)
+      val avail = memInfo.availMem.coerceIn(0L, total)
+      val used = (total - avail).coerceAtLeast(0L)
+      val pct =
+        if (total > 0L) ((used.toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+        else 0
+      RamInfo(used, avail, total, pct)
+    } catch (_: Exception) {
+      RamInfo(0L, 0L, 0L, 0)
+    }
+  }
+
+  private fun readThermalStatus(): String {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "Normal"
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return "Normal"
+    return try {
+      when (pm.currentThermalStatus) {
+        PowerManager.THERMAL_STATUS_NONE -> "Nominal"
+        PowerManager.THERMAL_STATUS_LIGHT -> "Warm"
+        PowerManager.THERMAL_STATUS_MODERATE -> "Moderate"
+        PowerManager.THERMAL_STATUS_SEVERE -> "Hot"
+        PowerManager.THERMAL_STATUS_CRITICAL -> "Critical"
+        PowerManager.THERMAL_STATUS_EMERGENCY -> "Emergency"
+        PowerManager.THERMAL_STATUS_SHUTDOWN -> "Thermal Shutdown"
+        else -> "Nominal"
+      }
+    } catch (_: Exception) {
+      "Normal"
+    }
+  }
+
+  private data class WifiMetricInfo(
+    val connected: Boolean,
+    val dbm: Int,
+    val level: Int,
+    val linkMbps: Int,
+    val freqMhz: Int,
+  )
+
+  @Suppress("DEPRECATION")
+  private fun readWifiInfo(): WifiMetricInfo {
+    return try {
+      val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+      var wifiTransport = false
+      var info: WifiInfo? = null
+      if (cm != null) {
+        val active = cm.activeNetwork
+        val caps = if (active != null) cm.getNetworkCapabilities(active) else null
+        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+          wifiTransport = true
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            info = caps.transportInfo as? WifiInfo
+          }
+        }
+      }
+      val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+      if (info == null && wm != null && wm.isWifiEnabled) {
+        info = runCatching { wm.connectionInfo }.getOrNull()
+      }
+      val rssi = info?.rssi ?: -127
+      val validRssi = rssi in -119..-1
+      val link = info?.linkSpeed?.takeIf { it > 0 } ?: 0
+      val freq = info?.frequency?.takeIf { it > 0 } ?: 0
+      val connected = wifiTransport || validRssi || link > 0
+      val level =
+        if (validRssi) {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            runCatching { wm.calculateSignalLevel(rssi) }.getOrDefault(computeSignalBars(rssi))
+          } else {
+            computeSignalBars(rssi)
+          }
+        } else {
+          0
+        }
+      WifiMetricInfo(
+        connected = connected,
+        dbm = rssi,
+        level = level.coerceIn(0, 4),
+        linkMbps = link,
+        freqMhz = freq,
+      )
+    } catch (_: Exception) {
+      WifiMetricInfo(false, -127, 0, 0, 0)
+    }
+  }
+
+  private fun computeSignalBars(rssi: Int): Int {
+    return when {
+      rssi >= -55 -> 4
+      rssi >= -67 -> 3
+      rssi >= -78 -> 2
+      rssi >= -88 -> 1
+      else -> 0
+    }
   }
 
   private data class StorageQuad(
@@ -118,5 +382,20 @@ class DeviceStatsProvider(private val context: Context) {
     } catch (_: Exception) {
       StorageQuad(used = 0L, free = 0L, total = 0L, usedPct = 0)
     }
+  }
+
+  private fun escapeJson(value: String): String {
+    val sb = StringBuilder(value.length + 8)
+    for (ch in value) {
+      when (ch) {
+        '\\' -> sb.append("\\\\")
+        '"' -> sb.append("\\\"")
+        '\n' -> sb.append("\\n")
+        '\r' -> sb.append("\\r")
+        '\t' -> sb.append("\\t")
+        else -> sb.append(ch)
+      }
+    }
+    return sb.toString()
   }
 }

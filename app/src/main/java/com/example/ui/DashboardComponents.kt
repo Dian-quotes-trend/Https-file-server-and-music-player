@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
+import androidx.compose.material.icons.outlined.BrightnessHigh
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -101,6 +103,7 @@ import com.example.MainUiState
 import com.example.QrCodeGenerator
 import com.example.R
 import com.example.RootPreset
+import com.example.ServerRuntimeState
 import com.example.ServerStatus
 import com.example.lanfilebox.HostAudioStatus
 import com.example.lanfilebox.HostPlaybackState
@@ -457,9 +460,12 @@ fun QrCodePanel(url: String) {
 }
 
 @Composable
-fun DeviceTelemetryCard(stats: DeviceStats) {
+fun DeviceTelemetryCard(
+  stats: DeviceStats,
+  runtime: ServerRuntimeState = ServerRuntimeState(),
+) {
   ElevatedCard(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier.fillMaxWidth().testTag("device_telemetry_card"),
     shape = RoundedCornerShape(18.dp),
     colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
   ) {
@@ -517,6 +523,8 @@ fun DeviceTelemetryCard(stats: DeviceStats) {
           modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(999.dp)),
         )
       }
+
+      ExtendedTelemetrySection(stats = stats, runtime = runtime)
     }
   }
 }
@@ -668,6 +676,7 @@ fun ReliabilityTogglesCard(
   onBootToggle: (Boolean) -> Unit,
   onWakeLockToggle: (Boolean) -> Unit,
   onWifiLockToggle: (Boolean) -> Unit,
+  onScreenAwakeToggle: (Boolean) -> Unit = {},
 ) {
   ElevatedCard(
     modifier = Modifier.fillMaxWidth(),
@@ -709,6 +718,17 @@ fun ReliabilityTogglesCard(
         checked = uiState.settings.keepWifiHighPerf,
         onCheckedChange = onWifiLockToggle,
         testTag = "wifi_lock_switch",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      ToggleSettingRow(
+        icon = Icons.Outlined.BrightnessHigh,
+        title = stringResource(R.string.label_screen_awake),
+        subtitle = stringResource(R.string.desc_screen_awake),
+        checked = uiState.settings.keepScreenAwake,
+        onCheckedChange = onScreenAwakeToggle,
+        testTag = "screen_awake_switch",
       )
     }
   }
@@ -756,6 +776,7 @@ fun PermissionsAndBatteryCard(
   onRequestNotifications: () -> Unit,
   onRequestCamera: () -> Unit,
   onOpenBatterySettings: () -> Unit,
+  onOpenDndSettings: () -> Unit = {},
 ) {
   ElevatedCard(
     modifier = Modifier.fillMaxWidth(),
@@ -800,6 +821,17 @@ fun PermissionsAndBatteryCard(
         actionLabel = if (uiState.cameraPermissionGranted) "Allowed" else "Grant",
         onClick = onRequestCamera,
         testTag = "camera_permission_button",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      PermissionActionRow(
+        icon = Icons.Outlined.NotificationsOff,
+        title = stringResource(R.string.label_dnd_access),
+        granted = uiState.hostUtilities.dndPolicyGranted,
+        actionLabel = if (uiState.hostUtilities.dndPolicyGranted) "Granted" else "Configure",
+        onClick = onOpenDndSettings,
+        testTag = "dnd_permission_button",
       )
 
       HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -1251,6 +1283,8 @@ fun HostUtilitiesCard(
   onToggleTorch: () -> Unit,
   onToggleRing: () -> Unit,
   onVibrate: () -> Unit,
+  onAdjustVolume: (stream: String, delta: Int) -> Unit = { _, _ -> },
+  onSetRingerMode: (mode: String) -> Unit = {},
 ) {
   ElevatedCard(
     modifier = Modifier.fillMaxWidth().testTag("host_utilities_card"),
@@ -1276,14 +1310,19 @@ fun HostUtilitiesCard(
               utilities.ringing -> "Ringing"
               utilities.torchOn -> "Torch ON"
               utilities.ttsSpeaking -> "Speaking"
+              utilities.keepScreenAwake -> "Screen ON"
               else -> "Ready"
             },
-          active = utilities.ringing || utilities.torchOn || utilities.ttsSpeaking,
+          active =
+            utilities.ringing ||
+              utilities.torchOn ||
+              utilities.ttsSpeaking ||
+              utilities.keepScreenAwake,
         )
       }
 
       Text(
-        text = "Control flashlight, ring/vibrate alerts, Wi-Fi clipboard sync, TTS announcements, and camera snapshots from your iPad browser.",
+        text = "Control flashlight, ring/vibrate alerts, stream volumes, ringer mode, Wi-Fi clipboard sync, TTS, screen awake, and camera snapshots from your iPad browser.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
@@ -1340,6 +1379,12 @@ fun HostUtilitiesCard(
           Text("Vibrate")
         }
       }
+
+      HostRingerAndVolumeSection(
+        utilities = utilities,
+        onAdjustVolume = onAdjustVolume,
+        onSetRingerMode = onSetRingerMode,
+      )
 
       if (utilities.lastMessage.isNotBlank() || utilities.lastError.isNotBlank()) {
         Text(

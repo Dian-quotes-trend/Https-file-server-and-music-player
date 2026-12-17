@@ -34,4 +34,9 @@
     <string name="cd_setup_guide">Expand setup instructions</string>
     <string name="label_camera_access">Camera Snapshot Access</string>
     <string name="section_host_utilities">Remote Host Controls</string>
+    <string name="label_screen_awake">Keep Host Screen Awake</string>
+    <string name="desc_screen_awake">Keep the host display lit while the server runs so Safari controls stay responsive</string>
+    <string name="label_dnd_access">Do Not Disturb Access</string>
+    <string name="action_dismiss">Dismiss</string>
+    <string name="section_telemetry">Host System Telemetry</string>
 </resources>

@@ -5,8 +5,12 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +23,14 @@ enum class ServerStatus {
   ERROR,
 }
 
+data class RequestLogEntry(
+  val time: String,
+  val method: String,
+  val path: String,
+  val statusCode: Int,
+  val bytes: Long,
+)
+
 data class ServerRuntimeState(
   val status: ServerStatus = ServerStatus.STOPPED,
   val port: Int = ServerPreferences.DEFAULT_PORT,
@@ -26,23 +38,68 @@ data class ServerRuntimeState(
   val ipAddresses: List<String> = emptyList(),
   val primaryIp: String = "0.0.0.0",
   val requestsHandled: Long = 0L,
+  val bytesServed: Long = 0L,
+  val startedAtElapsedMs: Long = 0L,
+  val recentRequests: List<RequestLogEntry> = emptyList(),
   val lastActivity: String? = null,
   val lastStartTrigger: String = "Not started",
   val errorMessage: String? = null,
   val wakeLockHeld: Boolean = false,
   val wifiLockHeld: Boolean = false,
+  val screenWakeLockHeld: Boolean = false,
   val stoppedByUser: Boolean = false,
 ) {
   val primaryUrl: String
     get() = "http://$primaryIp:$port"
+
+  fun currentUptimeMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long {
+    return if (status == ServerStatus.RUNNING && startedAtElapsedMs > 0L) {
+      (nowElapsedMs - startedAtElapsedMs).coerceAtLeast(0L)
+    } else {
+      0L
+    }
+  }
 }
 
 object ServerRuntimeBus {
+  private const val MAX_REQUEST_LOG = 25
   private val _state = MutableStateFlow(ServerRuntimeState())
   val state: StateFlow<ServerRuntimeState> = _state.asStateFlow()
 
   fun update(transform: (ServerRuntimeState) -> ServerRuntimeState) {
     _state.update(transform)
+  }
+
+  fun recordRequest(method: String, path: String, statusCode: Int, bytesSent: Long) {
+    val isPolling =
+      method == "GET" &&
+        (path == "/api/audio/status" || path == "/api/host/status" || path == "/api/stats")
+    val safeBytes = bytesSent.coerceAtLeast(0L)
+    val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+    _state.update { prev ->
+      val nextBytes = prev.bytesServed + safeBytes
+      if (isPolling) {
+        prev.copy(bytesServed = nextBytes)
+      } else {
+        val summary = "$method $path"
+        val entry =
+          RequestLogEntry(
+            time = stamp,
+            method = method,
+            path = path,
+            statusCode = statusCode,
+            bytes = safeBytes,
+          )
+        val updatedLog =
+          (listOf(entry) + prev.recentRequests).take(MAX_REQUEST_LOG)
+        prev.copy(
+          requestsHandled = prev.requestsHandled + 1L,
+          bytesServed = nextBytes,
+          lastActivity = summary,
+          recentRequests = updatedLog,
+        )
+      }
+    }
   }
 }
 
@@ -53,6 +110,7 @@ data class ServerSettings(
   val startOnBoot: Boolean = true,
   val keepCpuAwake: Boolean = true,
   val keepWifiHighPerf: Boolean = true,
+  val keepScreenAwake: Boolean = false,
 )
 
 class ServerPreferences(context: Context) {
@@ -67,6 +125,7 @@ class ServerPreferences(context: Context) {
       startOnBoot = isStartOnBootEnabled(),
       keepCpuAwake = isKeepCpuAwakeEnabled(),
       keepWifiHighPerf = isKeepWifiHighPerfEnabled(),
+      keepScreenAwake = isKeepScreenAwakeEnabled(),
     )
   }
 
@@ -133,6 +192,12 @@ class ServerPreferences(context: Context) {
     prefs.edit().putBoolean(KEY_KEEP_WIFI_HIGH_PERF, enabled).commit()
   }
 
+  fun isKeepScreenAwakeEnabled(): Boolean = prefs.getBoolean(KEY_KEEP_SCREEN_AWAKE, false)
+
+  fun setKeepScreenAwakeEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_KEEP_SCREEN_AWAKE, enabled).commit()
+  }
+
   companion object {
     private const val PREFS_NAME = "lan_filebox_prefs"
     private const val LEGACY_KEY_PORT = "server_port"
@@ -143,6 +208,7 @@ class ServerPreferences(context: Context) {
     private const val KEY_START_ON_BOOT = "start_on_boot"
     private const val KEY_WAKE_LOCK_ENABLED = "wake_lock_enabled"
     private const val KEY_KEEP_WIFI_HIGH_PERF = "keep_wifi_high_perf"
+    private const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
 
     const val DEFAULT_PORT = 8080
     const val MIN_PORT = 1024

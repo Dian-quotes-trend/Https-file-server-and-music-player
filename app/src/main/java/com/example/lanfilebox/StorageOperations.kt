@@ -26,6 +26,8 @@ object StorageOperations {
     val isDirectory: Boolean,
     val size: Long,
     val modified: String,
+    val kind: String = if (isDirectory) "folder" else classifyKind(name, false),
+    val hasThumb: Boolean = !isDirectory && (kind == "image" || kind == "video" || kind == "audio"),
   )
 
   fun toRelativeWebPath(rootDir: File, target: File): String {
@@ -201,6 +203,80 @@ object StorageOperations {
     } else {
       403 to """{"ok":false,"error":"Rename denied. Grant All Files Access in LAN FileBox."}"""
     }
+  }
+
+  private data class SubtitleCandidate(
+    val name: String,
+    val path: String,
+    val ext: String,
+    val matched: Boolean,
+    val score: Int,
+  )
+
+  fun findSubtitlesPayloadJson(rootDir: File, videoFile: File?): String {
+    if (videoFile == null || !videoFile.exists() || !videoFile.isFile) {
+      return """{"ok":false,"error":"Video not found","autoMatch":"","autoMatchName":"","candidates":[]}"""
+    }
+    val parentDir = videoFile.parentFile ?: rootDir
+    val videoWebPath = toRelativeWebPath(rootDir, videoFile)
+    val videoStem = videoFile.name.substringBeforeLast('.').lowercase(Locale.US)
+    val children = parentDir.listFiles() ?: emptyArray()
+    val candidates = ArrayList<SubtitleCandidate>()
+
+    for (child in children) {
+      if (!child.isFile) continue
+      val ext = child.name.substringAfterLast('.', "").lowercase(Locale.US)
+      if (ext != "srt" && ext != "vtt") continue
+      val subStem = child.name.substringBeforeLast('.').lowercase(Locale.US)
+      val exactMatch = videoStem.isNotEmpty() && subStem == videoStem
+      val langMatch =
+        !exactMatch &&
+          videoStem.isNotEmpty() &&
+          subStem.startsWith(videoStem) &&
+          subStem.length > videoStem.length &&
+          (subStem[videoStem.length] == '.' ||
+            subStem[videoStem.length] == '_' ||
+            subStem[videoStem.length] == '-' ||
+            subStem[videoStem.length] == ' ')
+      val score =
+        when {
+          exactMatch -> 100 + if (ext == "vtt") 5 else 0
+          langMatch -> 60 + if (ext == "vtt") 5 else 0
+          else -> 10
+        }
+      candidates.add(
+        SubtitleCandidate(
+          name = child.name,
+          path = toRelativeWebPath(rootDir, child),
+          ext = ext,
+          matched = (exactMatch || langMatch),
+          score = score,
+        )
+      )
+    }
+
+    candidates.sortWith(
+      Comparator { a, b ->
+        if (a.score != b.score) {
+          b.score.compareTo(a.score)
+        } else {
+          a.name.lowercase(Locale.US).compareTo(b.name.lowercase(Locale.US))
+        }
+      }
+    )
+
+    val best = candidates.firstOrNull { it.matched }
+    val sb = StringBuilder(256)
+    sb.append("""{"ok":true,"videoPath":"${escapeJson(videoWebPath)}"""")
+    sb.append(""","autoMatch":"${escapeJson(best?.path.orEmpty())}"""")
+    sb.append(""","autoMatchName":"${escapeJson(best?.name.orEmpty())}"""")
+    sb.append(""","candidates":[""")
+    candidates.forEachIndexed { idx, c ->
+      if (idx > 0) sb.append(',')
+      sb.append("""{"name":"${escapeJson(c.name)}","path":"${escapeJson(c.path)}","ext":"${escapeJson(c.ext)}","matched":${c.matched}}""")
+    }
+    sb.append("]}")
+    return sb.toString()
   }
 
   fun streamFolderAsZip(targetDir: File, out: OutputStream) {
@@ -403,8 +479,25 @@ object StorageOperations {
     }
   }
 
+  fun classifyKind(name: String, isDirectory: Boolean): String {
+    if (isDirectory) return "folder"
+    val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+    return when (ext) {
+      "jpg", "jpeg", "png", "gif", "bmp", "webp" -> "image"
+      "mp4", "m4v", "mov", "mkv", "webm", "3gp" -> "video"
+      "mp3", "m4a", "aac", "wav", "ogg", "flac", "opus" -> "audio"
+      "pdf" -> "pdf"
+      "zip", "rar", "7z", "tar", "gz" -> "archive"
+      "apk" -> "apk"
+      "txt", "log", "md", "csv", "json", "xml", "kt", "java", "py", "js", "html", "css", "yml",
+      "yaml", "srt", "vtt" -> "code"
+      "doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf" -> "doc"
+      else -> "file"
+    }
+  }
+
   private fun buildItemsJsonArray(items: List<FileEntry>): String {
-    val sb = StringBuilder(items.size * 96 + 4)
+    val sb = StringBuilder(items.size * 128 + 4)
     sb.append('[')
     items.forEachIndexed { idx, item ->
       if (idx > 0) sb.append(',')
@@ -412,7 +505,9 @@ object StorageOperations {
       sb.append(",\"path\":\"").append(escapeJson(item.path)).append('"')
       sb.append(",\"isDirectory\":").append(item.isDirectory)
       sb.append(",\"size\":").append(item.size)
-      sb.append(",\"modified\":\"").append(escapeJson(item.modified)).append("\"}")
+      sb.append(",\"modified\":\"").append(escapeJson(item.modified)).append('"')
+      sb.append(",\"kind\":\"").append(escapeJson(item.kind)).append('"')
+      sb.append(",\"hasThumb\":").append(item.hasThumb).append('}')
     }
     sb.append(']')
     return sb.toString()

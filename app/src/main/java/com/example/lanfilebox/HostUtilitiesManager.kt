@@ -2,11 +2,16 @@ package com.example.lanfilebox
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
+import android.media.AudioManager
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -28,7 +33,12 @@ import android.os.VibratorManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Size
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.example.HttpFileServerService
+import com.example.MainActivity
+import com.example.R
+import com.example.ServerPreferences
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -53,6 +63,15 @@ data class HostUtilitiesStatus(
   val lastSnapshotPath: String = "",
   val cameraAvailable: Boolean = false,
   val cameraPermissionGranted: Boolean = false,
+  val mediaVolumePercent: Int = 50,
+  val ringVolumePercent: Int = 50,
+  val alarmVolumePercent: Int = 50,
+  val ringerMode: String = "normal",
+  val dndPolicyGranted: Boolean = true,
+  val keepScreenAwake: Boolean = false,
+  val activeAlertTitle: String = "",
+  val activeAlertMessage: String = "",
+  val activeAlertTime: String = "",
   val lastMessage: String = "",
   val lastError: String = "",
 )
@@ -60,6 +79,8 @@ data class HostUtilitiesStatus(
 object HostUtilitiesManager {
 
   private const val RING_AUTO_STOP_MS = 30_000L
+  private const val ALERT_CHANNEL_ID = "lan_filebox_alerts_channel"
+  private const val ALERT_NOTIFICATION_ID = 4081
 
   private val lock = Any()
   private val cameraCaptureLock = Any()
@@ -85,6 +106,9 @@ object HostUtilitiesManager {
   private var clipboardNote: String = ""
   private var lastSnapshotName: String = ""
   private var lastSnapshotPath: String = ""
+  private var activeAlertTitle: String = ""
+  private var activeAlertMessage: String = ""
+  private var activeAlertTime: String = ""
   private var lastMessage: String = ""
   private var lastError: String = ""
 
@@ -437,6 +461,268 @@ object HostUtilitiesManager {
       ttsSpeaking = true
       lastError = ""
       lastMessage = "Initializing host speech engine…"
+      val st = buildStatusLocked(appCtx)
+      _statusState.value = st
+      return 200 to toJson(st, ok = true)
+    }
+  }
+
+  fun adjustStreamVolume(
+    context: Context,
+    streamName: String,
+    delta: Int? = null,
+    percent: Int? = null,
+  ): Pair<Int, String> {
+    init(context)
+    val appCtx = context.applicationContext
+    val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    if (am == null) {
+      synchronized(lock) {
+        lastError = "Audio service unavailable."
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        return 500 to toJson(st, ok = false)
+      }
+    }
+
+    val (streamType, displayLabel) =
+      when (streamName.trim().lowercase(Locale.US)) {
+        "ring", "ringtone" -> AudioManager.STREAM_RING to "Ringtone"
+        "alarm" -> AudioManager.STREAM_ALARM to "Alarm"
+        "media", "music", "" -> AudioManager.STREAM_MUSIC to "Media"
+        else -> {
+          synchronized(lock) {
+            lastError = "Unsupported volume stream '$streamName'."
+            val st = buildStatusLocked(appCtx)
+            _statusState.value = st
+            return 400 to toJson(st, ok = false)
+          }
+        }
+      }
+
+    if (am.isVolumeFixed) {
+      synchronized(lock) {
+        lastError = "Host device volume is fixed by hardware policy."
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        return 400 to toJson(st, ok = false)
+      }
+    }
+
+    val minVol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) am.getStreamMinVolume(streamType) else 0
+    val maxVol = am.getStreamMaxVolume(streamType).coerceAtLeast(1)
+    val current = am.getStreamVolume(streamType)
+    val target =
+      when {
+        percent != null -> {
+          val clampedPct = percent.coerceIn(0, 100)
+          minVol + Math.round(((maxVol - minVol) * clampedPct) / 100.0).toInt()
+        }
+        delta != null -> {
+          val step = if (delta > 0) 1 else if (delta < 0) -1 else 0
+          (current + step).coerceIn(minVol, maxVol)
+        }
+        else -> current
+      }
+
+    return try {
+      am.setStreamVolume(streamType, target, 0)
+      val pctNow = readStreamPercent(am, streamType)
+      synchronized(lock) {
+        lastError = ""
+        lastMessage = "$displayLabel volume set to $pctNow%"
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        200 to toJson(st, ok = true)
+      }
+    } catch (e: SecurityException) {
+      synchronized(lock) {
+        lastError = "Grant Do Not Disturb Access in LAN FileBox to modify $displayLabel volume."
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        403 to toJson(st, ok = false)
+      }
+    } catch (e: Exception) {
+      synchronized(lock) {
+        lastError = "Could not adjust $displayLabel volume: ${e.message ?: "error"}"
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        500 to toJson(st, ok = false)
+      }
+    }
+  }
+
+  fun setRingerMode(context: Context, mode: String): Pair<Int, String> {
+    init(context)
+    val appCtx = context.applicationContext
+    val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    if (am == null) {
+      synchronized(lock) {
+        lastError = "Audio service unavailable."
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        return 500 to toJson(st, ok = false)
+      }
+    }
+
+    val cleanMode = mode.trim().lowercase(Locale.US)
+    val targetMode =
+      when (cleanMode) {
+        "normal" -> AudioManager.RINGER_MODE_NORMAL
+        "vibrate" -> AudioManager.RINGER_MODE_VIBRATE
+        "silent" -> AudioManager.RINGER_MODE_SILENT
+        else -> {
+          synchronized(lock) {
+            lastError = "Unknown ringer mode '$mode'."
+            val st = buildStatusLocked(appCtx)
+            _statusState.value = st
+            return 400 to toJson(st, ok = false)
+          }
+        }
+      }
+
+    val dndGranted = isDndPolicyGranted(appCtx)
+    if (!dndGranted && targetMode == AudioManager.RINGER_MODE_SILENT) {
+      synchronized(lock) {
+        lastError = "Grant Do Not Disturb Access in LAN FileBox to switch Ringer Mode to Silent."
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        return 403 to toJson(st, ok = false)
+      }
+    }
+
+    return try {
+      am.ringerMode = targetMode
+      val label =
+        when (am.ringerMode) {
+          AudioManager.RINGER_MODE_SILENT -> "Silent"
+          AudioManager.RINGER_MODE_VIBRATE -> "Vibrate"
+          else -> "Normal"
+        }
+      synchronized(lock) {
+        lastError = ""
+        lastMessage = "Host ringer mode set to $label"
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        200 to toJson(st, ok = true)
+      }
+    } catch (_: SecurityException) {
+      synchronized(lock) {
+        lastError = "Grant Do Not Disturb Access in LAN FileBox to change Ringer Mode."
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        403 to toJson(st, ok = false)
+      }
+    } catch (e: Exception) {
+      synchronized(lock) {
+        lastError = "Unable to set ringer mode: ${e.message ?: "error"}"
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        500 to toJson(st, ok = false)
+      }
+    }
+  }
+
+  fun sendHostAlert(
+    context: Context,
+    title: String,
+    message: String,
+    clearOnly: Boolean = false,
+  ): Pair<Int, String> {
+    init(context)
+    val appCtx = context.applicationContext
+    val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    if (clearOnly) {
+      runCatching { nm?.cancel(ALERT_NOTIFICATION_ID) }
+      synchronized(lock) {
+        activeAlertTitle = ""
+        activeAlertMessage = ""
+        activeAlertTime = ""
+        lastError = ""
+        lastMessage = "Host alert dismissed"
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        return 200 to toJson(st, ok = true)
+      }
+    }
+
+    val cleanMessage = message.trim().take(300)
+    if (cleanMessage.isEmpty()) {
+      synchronized(lock) {
+        lastError = "Enter an alert message to send to the host screen."
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        return 400 to toJson(st, ok = false)
+      }
+    }
+
+    val cleanTitle = title.trim().ifBlank { "Remote Alert" }.take(80)
+    val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+
+    if (nm != null) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val channel =
+          NotificationChannel(
+            ALERT_CHANNEL_ID,
+            "Remote Host Alerts",
+            NotificationManager.IMPORTANCE_HIGH,
+          ).apply {
+            description = "Alerts sent from remote LAN browsers to the host screen"
+          }
+        runCatching { nm.createNotificationChannel(channel) }
+      }
+
+      val hasNotifPerm =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+          ContextCompat.checkSelfPermission(appCtx, Manifest.permission.POST_NOTIFICATIONS) ==
+          PackageManager.PERMISSION_GRANTED
+      if (hasNotifPerm) {
+        val openIntent =
+          Intent(appCtx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+          }
+        val pi =
+          PendingIntent.getActivity(
+            appCtx,
+            2,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+          )
+        val notification =
+          NotificationCompat.Builder(appCtx, ALERT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle(cleanTitle)
+            .setContentText(cleanMessage)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(cleanMessage))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching { nm.notify(ALERT_NOTIFICATION_ID, notification) }
+      }
+    }
+
+    synchronized(lock) {
+      activeAlertTitle = cleanTitle
+      activeAlertMessage = cleanMessage
+      activeAlertTime = stamp
+      lastError = ""
+      lastMessage = "Alert sent to host screen ($stamp)"
+      val st = buildStatusLocked(appCtx)
+      _statusState.value = st
+      return 200 to toJson(st, ok = true)
+    }
+  }
+
+  fun setKeepScreenAwake(context: Context, enabled: Boolean): Pair<Int, String> {
+    init(context)
+    val appCtx = context.applicationContext
+    ServerPreferences(appCtx).setKeepScreenAwakeEnabled(enabled)
+    runCatching { HttpFileServerService.syncLocks(appCtx) }
+    synchronized(lock) {
+      lastError = ""
+      lastMessage =
+        if (enabled) "Keep host screen awake enabled" else "Keep host screen awake disabled"
       val st = buildStatusLocked(appCtx)
       _statusState.value = st
       return 200 to toJson(st, ok = true)
@@ -838,6 +1124,30 @@ object HostUtilitiesManager {
     _statusState.value = buildStatusLocked(appCtx)
   }
 
+  fun refreshStatus(context: Context) {
+    init(context)
+    synchronized(lock) {
+      publishLocked(context.applicationContext)
+    }
+  }
+
+  private fun isDndPolicyGranted(appCtx: Context?): Boolean {
+    if (appCtx == null) return true
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return true
+    val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      ?: return true
+    return runCatching { nm.isNotificationPolicyAccessGranted }.getOrDefault(false)
+  }
+
+  private fun readStreamPercent(am: AudioManager?, streamType: Int): Int {
+    if (am == null) return 50
+    val minVol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) am.getStreamMinVolume(streamType) else 0
+    val maxVol = am.getStreamMaxVolume(streamType)
+    val span = (maxVol - minVol).coerceAtLeast(1)
+    val cur = am.getStreamVolume(streamType).coerceIn(minVol, maxVol.coerceAtLeast(minVol))
+    return (((cur - minVol) * 100f) / span.toFloat()).toInt().coerceIn(0, 100)
+  }
+
   private fun buildStatusLocked(appCtx: Context?): HostUtilitiesStatus {
     val camPerm =
       appCtx != null &&
@@ -849,6 +1159,15 @@ object HostUtilitiesManager {
           val cm = appCtx?.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
           (runCatching { cm?.cameraIdList?.isNotEmpty() }.getOrNull() == true)
         }
+    val am = appCtx?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    val ringerStr =
+      when (runCatching { am?.ringerMode }.getOrNull()) {
+        AudioManager.RINGER_MODE_SILENT -> "silent"
+        AudioManager.RINGER_MODE_VIBRATE -> "vibrate"
+        else -> "normal"
+      }
+    val screenAwake = appCtx?.let { ServerPreferences(it).isKeepScreenAwakeEnabled() } ?: false
+
     return HostUtilitiesStatus(
       torchSupported = torchSupported,
       torchOn = torchOn,
@@ -861,6 +1180,15 @@ object HostUtilitiesManager {
       lastSnapshotPath = lastSnapshotPath,
       cameraAvailable = hasCamHardware,
       cameraPermissionGranted = camPerm,
+      mediaVolumePercent = readStreamPercent(am, AudioManager.STREAM_MUSIC),
+      ringVolumePercent = readStreamPercent(am, AudioManager.STREAM_RING),
+      alarmVolumePercent = readStreamPercent(am, AudioManager.STREAM_ALARM),
+      ringerMode = ringerStr,
+      dndPolicyGranted = isDndPolicyGranted(appCtx),
+      keepScreenAwake = screenAwake,
+      activeAlertTitle = activeAlertTitle,
+      activeAlertMessage = activeAlertMessage,
+      activeAlertTime = activeAlertTime,
       lastMessage = lastMessage,
       lastError = lastError,
     )
@@ -880,6 +1208,15 @@ object HostUtilitiesManager {
       append(",\"lastSnapshotPath\":\"").append(escapeJson(status.lastSnapshotPath)).append('"')
       append(",\"cameraAvailable\":").append(status.cameraAvailable)
       append(",\"cameraPermissionGranted\":").append(status.cameraPermissionGranted)
+      append(",\"mediaVolumePercent\":").append(status.mediaVolumePercent)
+      append(",\"ringVolumePercent\":").append(status.ringVolumePercent)
+      append(",\"alarmVolumePercent\":").append(status.alarmVolumePercent)
+      append(",\"ringerMode\":\"").append(escapeJson(status.ringerMode)).append('"')
+      append(",\"dndPolicyGranted\":").append(status.dndPolicyGranted)
+      append(",\"keepScreenAwake\":").append(status.keepScreenAwake)
+      append(",\"activeAlertTitle\":\"").append(escapeJson(status.activeAlertTitle)).append('"')
+      append(",\"activeAlertMessage\":\"").append(escapeJson(status.activeAlertMessage)).append('"')
+      append(",\"activeAlertTime\":\"").append(escapeJson(status.activeAlertTime)).append('"')
       append(",\"message\":\"").append(escapeJson(status.lastMessage)).append('"')
       append(",\"error\":\"").append(escapeJson(status.lastError)).append('"')
       append('}')

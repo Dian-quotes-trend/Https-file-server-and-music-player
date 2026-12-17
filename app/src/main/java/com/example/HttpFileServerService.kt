@@ -18,16 +18,18 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.lanfilebox.FileServerEngine
 import com.example.lanfilebox.HostAudioManager
 import com.example.lanfilebox.HostUtilitiesManager
+import com.example.lanfilebox.ServerAddressAnnouncer
 import com.example.lanfilebox.StorageOperations
+import com.example.lanfilebox.ThumbnailManager
 import com.example.lanfilebox.WebUiTemplate
 import java.io.File
-import java.util.concurrent.atomic.AtomicLong
 
 class HttpFileServerService : Service() {
 
@@ -82,11 +84,12 @@ class HttpFileServerService : Service() {
 
   private lateinit var prefs: ServerPreferences
   private lateinit var statsProvider: DeviceStatsProvider
+  private lateinit var addressAnnouncer: ServerAddressAnnouncer
   private val mainHandler = Handler(Looper.getMainLooper())
   private var engine: FileServerEngine? = null
-  private val requestsHandled = AtomicLong(0L)
 
   private var wakeLock: PowerManager.WakeLock? = null
+  private var screenWakeLock: PowerManager.WakeLock? = null
   private var wifiLock: WifiManager.WifiLock? = null
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -94,6 +97,7 @@ class HttpFileServerService : Service() {
     super.onCreate()
     prefs = ServerPreferences(this)
     statsProvider = DeviceStatsProvider(this)
+    addressAnnouncer = ServerAddressAnnouncer(this)
     createNotificationChannel()
     HostUtilitiesManager.init(this)
   }
@@ -141,14 +145,17 @@ class HttpFileServerService : Service() {
   override fun onDestroy() {
     unregisterNetworkWatcher()
     stopEngine()
+    addressAnnouncer.release()
     HostAudioManager.release()
     HostUtilitiesManager.release()
     releaseLocks()
     ServerRuntimeBus.update {
       it.copy(
         status = ServerStatus.STOPPED,
+        startedAtElapsedMs = 0L,
         wakeLockHeld = false,
         wifiLockHeld = false,
+        screenWakeLockHeld = false,
       )
     }
     super.onDestroy()
@@ -157,6 +164,7 @@ class HttpFileServerService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
   private fun stopEngine() {
+    addressAnnouncer.stop()
     engine?.stop()
     engine = null
   }
@@ -213,8 +221,11 @@ class HttpFileServerService : Service() {
           }
         },
         onStatsJson = {
-          val stats = statsProvider.getStats(rootDir)
-          """{"batteryPercent":${stats.batteryPercent},"isCharging":${stats.isCharging},"usedBytes":${stats.usedBytes},"freeBytes":${stats.freeBytes},"totalBytes":${stats.totalBytes},"usedPercent":${stats.usedPercent}}"""
+          statsProvider.toStatsJson(
+            rootDir = rootDir,
+            runtime = ServerRuntimeBus.state.value,
+            thumbStats = ThumbnailManager.getCacheStats(cacheDir),
+          )
         },
         onDeletePost = { relPath ->
           val target = resolveSafeTarget(rootDir, relPath)
@@ -237,12 +248,15 @@ class HttpFileServerService : Service() {
           }
         },
         bindAddress = targetBindIp,
-        onRequestHandled = { summary ->
-          if (summary != "GET /api/audio/status" && summary != "GET /api/host/status") {
-            val count = requestsHandled.incrementAndGet()
-            ServerRuntimeBus.update {
-              it.copy(requestsHandled = count, lastActivity = summary)
-            }
+        onRequestCompleted = { method, path, statusCode, bytesSent ->
+          ServerRuntimeBus.recordRequest(method, path, statusCode, bytesSent)
+        },
+        onThumbnailGet = { relPath ->
+          val target = resolveSafeTarget(rootDir, relPath)
+          if (target != null && target.exists() && target.isFile) {
+            ThumbnailManager.getThumbnailBytes(target, cacheDir)
+          } else {
+            null
           }
         },
         onAudioApi = { method, path, queryParams, bodyParams ->
@@ -290,11 +304,13 @@ class HttpFileServerService : Service() {
         bindIp = effectiveBindIp,
         ipAddresses = ips,
         primaryIp = activePrimaryIp,
+        startedAtElapsedMs = SystemClock.elapsedRealtime(),
         lastStartTrigger = triggerLabel,
         errorMessage = null,
         stoppedByUser = false,
       )
     }
+    addressAnnouncer.start { ServerRuntimeBus.state.value.primaryUrl }
   }
 
   private fun handleStartFailure(
@@ -306,6 +322,7 @@ class HttpFileServerService : Service() {
     e: Exception,
   ) {
     engine = null
+    addressAnnouncer.stop()
     unregisterNetworkWatcher()
     Log.e(TAG, "Failed to bind $bindIp:$port", e)
     releaseLocks()
@@ -317,10 +334,12 @@ class HttpFileServerService : Service() {
         bindIp = bindIp,
         ipAddresses = ips,
         primaryIp = primaryIp,
+        startedAtElapsedMs = 0L,
         lastStartTrigger = triggerLabel,
         errorMessage = message,
         wakeLockHeld = false,
         wifiLockHeld = false,
+        screenWakeLockHeld = false,
       )
     }
     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -466,6 +485,40 @@ class HttpFileServerService : Service() {
         val useFlash = param("flash") == "1"
         HostUtilitiesManager.takeSnapshot(ctx, rootDir, targetDir, lens, useFlash)
       }
+      method == "POST" && path == "/api/host/volumes" -> {
+        val ringer = param("ringer").trim()
+        val stream = param("stream").trim()
+        if (ringer.isNotEmpty() && stream.isEmpty()) {
+          HostUtilitiesManager.setRingerMode(ctx, ringer)
+        } else {
+          HostUtilitiesManager.adjustStreamVolume(
+            ctx,
+            stream.ifBlank { "media" },
+            param("delta").toIntOrNull(),
+            param("percent").toIntOrNull(),
+          )
+        }
+      }
+      method == "POST" && path == "/api/host/ringer" -> {
+        HostUtilitiesManager.setRingerMode(ctx, param("mode"))
+      }
+      method == "POST" && path == "/api/host/alert" -> {
+        HostUtilitiesManager.sendHostAlert(
+          ctx,
+          param("title"),
+          param("message"),
+          param("clear") == "1",
+        )
+      }
+      method == "POST" && path == "/api/host/screen" -> {
+        val desired =
+          when (param("on").lowercase()) {
+            "1", "true" -> true
+            "0", "false" -> false
+            else -> !prefs.isKeepScreenAwakeEnabled()
+          }
+        HostUtilitiesManager.setKeepScreenAwake(ctx, desired)
+      }
       else -> {
         404 to """{"ok":false,"error":"Unknown host utility endpoint"}"""
       }
@@ -559,8 +612,10 @@ class HttpFileServerService : Service() {
     ServerRuntimeBus.update {
       it.copy(
         status = ServerStatus.STOPPED,
+        startedAtElapsedMs = 0L,
         wakeLockHeld = false,
         wifiLockHeld = false,
+        screenWakeLockHeld = false,
         errorMessage = null,
         stoppedByUser = userStopped,
       )
@@ -573,6 +628,7 @@ class HttpFileServerService : Service() {
   private fun applyPowerAndWifiLocks() {
     val wantWake = prefs.isKeepCpuAwakeEnabled()
     val wantWifi = prefs.isKeepWifiHighPerfEnabled()
+    val wantScreenAwake = prefs.isKeepScreenAwakeEnabled()
 
     try {
       if (wantWake) {
@@ -593,6 +649,28 @@ class HttpFileServerService : Service() {
       }
     } catch (e: Exception) {
       Log.w(TAG, "WakeLock update failed", e)
+    }
+
+    try {
+      if (wantScreenAwake) {
+        if (screenWakeLock == null) {
+          val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+          screenWakeLock =
+            pm.newWakeLock(
+              PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE,
+              "LANFileBox::ScreenAwakeLock",
+            ).apply { setReferenceCounted(false) }
+        }
+        if (screenWakeLock?.isHeld == false) {
+          screenWakeLock?.acquire()
+        }
+      } else {
+        if (screenWakeLock?.isHeld == true) {
+          screenWakeLock?.release()
+        }
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "ScreenWakeLock update failed", e)
     }
 
     try {
@@ -626,6 +704,7 @@ class HttpFileServerService : Service() {
       it.copy(
         wakeLockHeld = wakeLock?.isHeld == true,
         wifiLockHeld = wifiLock?.isHeld == true,
+        screenWakeLockHeld = screenWakeLock?.isHeld == true,
       )
     }
   }
@@ -637,6 +716,13 @@ class HttpFileServerService : Service() {
       }
     } catch (_: Exception) {}
     wakeLock = null
+
+    try {
+      if (screenWakeLock?.isHeld == true) {
+        screenWakeLock?.release()
+      }
+    } catch (_: Exception) {}
+    screenWakeLock = null
 
     try {
       if (wifiLock?.isHeld == true) {

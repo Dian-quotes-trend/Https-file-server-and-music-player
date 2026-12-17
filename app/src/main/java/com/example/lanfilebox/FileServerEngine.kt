@@ -32,6 +32,10 @@ class FileServerEngine(
     ) -> Pair<Int, String>,
   private val bindAddress: String = "0.0.0.0",
   private val onRequestHandled: ((String) -> Unit)? = null,
+  private val onRequestCompleted:
+    ((method: String, path: String, statusCode: Int, bytesSent: Long) -> Unit)? =
+    null,
+  private val onThumbnailGet: ((relPath: String) -> ByteArray?)? = null,
   private val onAudioApi:
     ((
       method: String,
@@ -135,50 +139,117 @@ class FileServerEngine(
         val queryParams = parseQuery(rawQuery)
         onRequestHandled?.invoke("$method $path")
 
+        fun finishMetric(code: Int, bytes: Long) {
+          onRequestCompleted?.invoke(method, path, code, bytes)
+        }
+
         when {
           method == "GET" && path == "/" -> {
             val reqPath = queryParams["path"] ?: "/"
             val html = onRootHtml(reqPath)
-            sendUtf8Response(out, 200, "OK", "text/html; charset=utf-8", html)
+            val sent = sendUtf8Response(out, 200, "OK", "text/html; charset=utf-8", html)
+            finishMetric(200, sent)
           }
           method == "GET" && path == "/api/list" -> {
             val reqPath = queryParams["path"] ?: "/"
             val q = queryParams["q"] ?: ""
             val json = onListJson(reqPath, q)
-            sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", json)
+            val sent = sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", json)
+            finishMetric(200, sent)
           }
           method == "GET" && path == "/api/stats" -> {
             val json = onStatsJson()
-            sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", json)
+            val sent = sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", json)
+            finishMetric(200, sent)
+          }
+          method == "GET" && path == "/api/subtitles" -> {
+            val fileParam = queryParams["path"] ?: ""
+            val targetFile = resolveSafeFile(fileParam)
+            if (targetFile == null) {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  403,
+                  "Forbidden",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"Path outside allowed root directory","autoMatch":"","autoMatchName":"","candidates":[]}""",
+                )
+              finishMetric(403, sent)
+            } else if (!targetFile.exists() || !targetFile.isFile) {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"Video not found","autoMatch":"","autoMatchName":"","candidates":[]}""",
+                )
+              finishMetric(404, sent)
+            } else {
+              val json = StorageOperations.findSubtitlesPayloadJson(rootDir, targetFile)
+              val sent = sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", json)
+              finishMetric(200, sent)
+            }
+          }
+          method == "GET" && path == "/thumb" -> {
+            val fileParam = queryParams["path"] ?: ""
+            val targetFile = resolveSafeFile(fileParam)
+            if (targetFile == null || !targetFile.exists() || !targetFile.isFile) {
+              val sent = sendUtf8Response(out, 404, "Not Found", "text/plain; charset=utf-8", "Not found")
+              finishMetric(404, sent)
+              return
+            }
+            val thumbBytes = onThumbnailGet?.invoke(fileParam)
+            if (thumbBytes == null || thumbBytes.isEmpty()) {
+              val sent = sendUtf8Response(out, 404, "Not Found", "text/plain; charset=utf-8", "No thumbnail")
+              finishMetric(404, sent)
+              return
+            }
+            val extra =
+              listOf(
+                "Content-Type: image/jpeg",
+                "Content-Length: ${thumbBytes.size}",
+                "Cache-Control: public, max-age=3600",
+                "Connection: close",
+              )
+            sendHeaderOnly(out, 200, "OK", extra)
+            out.write(thumbBytes)
+            out.flush()
+            finishMetric(200, thumbBytes.size.toLong())
           }
           method == "GET" && (path == "/preview" || path == "/stream" || path == "/download") -> {
             val fileParam = queryParams["path"] ?: ""
             val targetFile = resolveSafeFile(fileParam)
             if (targetFile == null || !targetFile.exists() || !targetFile.isFile) {
-              sendUtf8Response(
-                out,
-                404,
-                "Not Found",
-                "text/plain; charset=utf-8",
-                "File not found",
-              )
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "text/plain; charset=utf-8",
+                  "File not found",
+                )
+              finishMetric(404, sent)
               return
             }
             val forceDownload = (path == "/download")
             val rangeHeader = headers["range"]
-            streamFileWithRange(out, targetFile, rangeHeader, forceDownload)
+            val (code, sent) = streamFileWithRange(out, targetFile, rangeHeader, forceDownload)
+            finishMetric(code, sent)
           }
           method == "GET" && path == "/download-zip" -> {
             val dirParam = queryParams["path"] ?: "/"
             val targetDir = resolveSafeFile(dirParam)
             if (targetDir == null || !targetDir.exists() || !targetDir.isDirectory) {
-              sendUtf8Response(
-                out,
-                404,
-                "Not Found",
-                "text/plain; charset=utf-8",
-                "Folder not found",
-              )
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "text/plain; charset=utf-8",
+                  "Folder not found",
+                )
+              finishMetric(404, sent)
               return
             }
             val rawName =
@@ -193,8 +264,10 @@ class FileServerEngine(
                 "Connection: close",
               )
             sendHeaderOnly(out, 200, "OK", extraHeaders)
-            StorageOperations.streamFolderAsZip(targetDir, out)
+            val countingOut = CountingOutputStream(out)
+            StorageOperations.streamFolderAsZip(targetDir, countingOut)
             out.flush()
+            finishMetric(200, countingOut.bytesWritten)
           }
           method == "POST" && path == "/api/delete" -> {
             val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(1024 * 1024))
@@ -202,7 +275,8 @@ class FileServerEngine(
             val targetRel = bodyParams["path"] ?: queryParams["path"] ?: ""
             val (code, msg) = onDeletePost(targetRel)
             val statusText = if (code in 200..299) "OK" else "Error"
-            sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
+            val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
+            finishMetric(code, sent)
           }
           method == "POST" && path == "/api/mkdir" -> {
             val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(64 * 1024))
@@ -212,7 +286,8 @@ class FileServerEngine(
             val (code, msg) =
               StorageOperations.createFolder(rootDir, resolveSafeFile(parentRel), folderName)
             val statusText = if (code in 200..299) "OK" else "Error"
-            sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
+            val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
+            finishMetric(code, sent)
           }
           method == "POST" && path == "/api/rename" -> {
             val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(64 * 1024))
@@ -222,14 +297,16 @@ class FileServerEngine(
             val (code, msg) =
               StorageOperations.renameTarget(rootDir, resolveSafeFile(targetRel), newName)
             val statusText = if (code in 200..299) "OK" else "Error"
-            sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
+            val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
+            finishMetric(code, sent)
           }
           method == "POST" && path == "/api/upload" -> {
             val targetRel = queryParams["path"] ?: "/"
             val cType = headers["content-type"] ?: ""
             val (code, msg) = onUploadPost(targetRel, input, cType, contentLength)
             val statusText = if (code in 200..299) "OK" else "Error"
-            sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
+            val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
+            finishMetric(code, sent)
           }
           (method == "GET" || method == "POST") && path.startsWith("/api/audio/") -> {
             val bodyParams =
@@ -243,15 +320,18 @@ class FileServerEngine(
             if (result != null) {
               val (code, json) = result
               val statusText = if (code in 200..299) "OK" else "Error"
-              sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
             } else {
-              sendUtf8Response(
-                out,
-                404,
-                "Not Found",
-                "application/json; charset=utf-8",
-                """{"ok":false,"error":"Audio endpoint not configured"}""",
-              )
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"Audio endpoint not configured"}""",
+                )
+              finishMetric(404, sent)
             }
           }
           (method == "GET" || method == "POST") && path.startsWith("/api/host/") -> {
@@ -266,15 +346,18 @@ class FileServerEngine(
             if (result != null) {
               val (code, json) = result
               val statusText = if (code in 200..299) "OK" else "Error"
-              sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
             } else {
-              sendUtf8Response(
-                out,
-                404,
-                "Not Found",
-                "application/json; charset=utf-8",
-                """{"ok":false,"error":"Host utility endpoint not configured"}""",
-              )
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"Host utility endpoint not configured"}""",
+                )
+              finishMetric(404, sent)
             }
           }
           method == "HEAD" && (path == "/preview" || path == "/stream" || path == "/download") -> {
@@ -315,7 +398,7 @@ class FileServerEngine(
     file: File,
     rangeHeader: String?,
     forceDownload: Boolean,
-  ) {
+  ): Pair<Int, Long> {
     val fileLength = file.length()
     val mime = guessMimeType(file.name)
     val safeName = file.name.replace("\"", "_")
@@ -341,7 +424,6 @@ class FileServerEngine(
         val endStr = spec.substring(dashIdx + 1).trim()
         try {
           if (startStr.isEmpty() && endStr.isNotEmpty()) {
-            // Suffix range: bytes=-500 (last 500 bytes)
             val suffixLen = endStr.toLong()
             start = (fileLength - suffixLen).coerceAtLeast(0L)
             end = fileLength - 1
@@ -356,7 +438,7 @@ class FileServerEngine(
                 "Range Not Satisfiable",
                 listOf("Content-Range: bytes */$fileLength", "Connection: close"),
               )
-              return
+              return 416 to 0L
             }
             if (end >= fileLength) end = fileLength - 1
             isPartial = true
@@ -385,8 +467,9 @@ class FileServerEngine(
     sendHeaderOnly(out, statusCode, statusText, headers)
     if (contentLength <= 0L) {
       out.flush()
-      return
+      return statusCode to 0L
     }
+    var bytesSent = 0L
     FileInputStream(file).use { fis ->
       if (start > 0L) {
         var skipped = 0L
@@ -404,9 +487,11 @@ class FileServerEngine(
         if (read <= 0) break
         out.write(buffer, 0, read)
         remaining -= read
+        bytesSent += read
       }
       out.flush()
     }
+    return statusCode to bytesSent
   }
 
   fun resolveSafeFile(relPath: String): File? {
@@ -437,6 +522,8 @@ class FileServerEngine(
       lower.endsWith(".bmp") -> "image/bmp"
       lower.endsWith(".webp") -> "image/webp"
       lower.endsWith(".pdf") -> "application/pdf"
+      lower.endsWith(".vtt") -> "text/vtt; charset=utf-8"
+      lower.endsWith(".srt") -> "text/plain; charset=utf-8"
       lower.endsWith(".txt") || lower.endsWith(".log") || lower.endsWith(".md") ->
         "text/plain; charset=utf-8"
       lower.endsWith(".csv") -> "text/csv; charset=utf-8"
@@ -456,7 +543,7 @@ class FileServerEngine(
     statusText: String,
     contentType: String,
     body: String,
-  ) {
+  ): Long {
     val bytes = body.toByteArray(Charsets.UTF_8)
     val headers =
       listOf(
@@ -468,6 +555,26 @@ class FileServerEngine(
     sendHeaderOnly(out, code, statusText, headers)
     out.write(bytes)
     out.flush()
+    return bytes.size.toLong()
+  }
+
+  private class CountingOutputStream(private val target: OutputStream) : OutputStream() {
+    var bytesWritten: Long = 0L
+      private set
+
+    override fun write(b: Int) {
+      target.write(b)
+      bytesWritten++
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+      target.write(b, off, len)
+      bytesWritten += len
+    }
+
+    override fun flush() {
+      target.flush()
+    }
   }
 
   private fun sendHeaderOnly(

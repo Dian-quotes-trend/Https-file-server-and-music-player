@@ -132,7 +132,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     val currentSettings = prefs.load()
     val ips = NetworkUtils.getLocalIpv4Addresses(appContext)
     val stats = statsProvider.getStats(File(currentSettings.rootPath))
-    HostUtilitiesManager.init(appContext)
+    HostUtilitiesManager.refreshStatus(appContext)
     _uiState.update {
       it.copy(
         settings = currentSettings,
@@ -278,6 +278,24 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
   fun syncClipboardFromForeground() {
     HostUtilitiesManager.syncClipboardFromForeground(appContext)
   }
+
+  fun setKeepScreenAwake(enabled: Boolean) {
+    HostUtilitiesManager.setKeepScreenAwake(appContext, enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+  }
+
+  fun dismissHostAlert() {
+    HostUtilitiesManager.sendHostAlert(appContext, "", "", clearOnly = true)
+  }
+
+  fun adjustHostStreamVolume(stream: String, delta: Int) {
+    HostUtilitiesManager.adjustStreamVolume(appContext, stream, delta = delta)
+  }
+
+  fun setHostRingerMode(mode: String) {
+    HostUtilitiesManager.setRingerMode(appContext, mode)
+  }
+
 
   private fun checkStoragePermission(): Boolean {
     return ServerPreferences.hasSharedStorageWriteAccess(appContext)

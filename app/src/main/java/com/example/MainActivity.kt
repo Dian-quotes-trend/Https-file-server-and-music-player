@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -9,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -59,6 +61,7 @@ import com.example.ui.HostAudioPlayerCard
 import com.example.ui.HostUtilitiesCard
 import com.example.ui.PermissionsAndBatteryCard
 import com.example.ui.ReliabilityTogglesCard
+import com.example.ui.RemoteHostAlertBanner
 import com.example.ui.ServerConfigCard
 import com.example.ui.ServerHeroCard
 import com.example.ui.SetupInstructionsCard
@@ -100,6 +103,22 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
+
+  val keepWindowScreenOn =
+    (uiState.settings.keepScreenAwake || uiState.hostUtilities.keepScreenAwake) &&
+      uiState.runtime.status == ServerStatus.RUNNING
+  DisposableEffect(context, keepWindowScreenOn) {
+    val activityWindow = (context as? Activity)?.window
+    if (keepWindowScreenOn) {
+      activityWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    } else {
+      activityWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+    onDispose {
+      activityWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+  }
+
 
   val legacyStorageLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -201,6 +220,27 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
     }
   }
 
+  fun openDndPolicySettings() {
+    val intent =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+      } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+          data = Uri.parse("package:${context.packageName}")
+        }
+      }
+    val fallbackIntent =
+      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.parse("package:${context.packageName}")
+      }
+    runCatching { context.startActivity(intent) }.onFailure {
+      runCatching { context.startActivity(fallbackIntent) }.onFailure {
+        showToastMessage("Open system Do Not Disturb access settings for LAN FileBox.")
+      }
+    }
+  }
+
+
   fun copyUrl(url: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText("LAN FileBox URL", url))
@@ -266,6 +306,16 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
             StorageAccessBanner(onGrantAccess = ::requestStorageAccess)
           }
         }
+        if (uiState.hostUtilities.activeAlertMessage.isNotBlank()) {
+          item {
+            RemoteHostAlertBanner(
+              title = uiState.hostUtilities.activeAlertTitle,
+              message = uiState.hostUtilities.activeAlertMessage,
+              time = uiState.hostUtilities.activeAlertTime,
+              onDismiss = { viewModel.dismissHostAlert() },
+            )
+          }
+        }
         item {
           ServerHeroCard(
             uiState = uiState,
@@ -295,10 +345,12 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
             onToggleTorch = { viewModel.toggleTorch() },
             onToggleRing = { viewModel.toggleRing() },
             onVibrate = { viewModel.vibrateHost() },
+            onAdjustVolume = { stream, delta -> viewModel.adjustHostStreamVolume(stream, delta) },
+            onSetRingerMode = { mode -> viewModel.setHostRingerMode(mode) },
           )
         }
         item {
-          DeviceTelemetryCard(stats = uiState.deviceStats)
+          DeviceTelemetryCard(stats = uiState.deviceStats, runtime = uiState.runtime)
         }
         item {
           ServerConfigCard(
@@ -326,6 +378,7 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
             onBootToggle = { viewModel.setStartOnBoot(it) },
             onWakeLockToggle = { viewModel.setKeepCpuAwake(it) },
             onWifiLockToggle = { viewModel.setKeepWifiHighPerf(it) },
+            onScreenAwakeToggle = { viewModel.setKeepScreenAwake(it) },
           )
         }
         item {
@@ -342,6 +395,7 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
             onRequestNotifications = ::requestNotificationAccess,
             onRequestCamera = ::requestCameraAccess,
             onOpenBatterySettings = ::openBatteryOptimizationSettings,
+            onOpenDndSettings = ::openDndPolicySettings,
           )
         }
         item {

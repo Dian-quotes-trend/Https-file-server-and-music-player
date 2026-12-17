@@ -3,14 +3,19 @@ package com.example
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
 import com.example.lanfilebox.FileServerEngine
 import com.example.lanfilebox.HostAudioManager
 import com.example.lanfilebox.HostUtilitiesManager
+import com.example.lanfilebox.ServerAddressAnnouncer
 import com.example.lanfilebox.StorageOperations
+import com.example.lanfilebox.ThumbnailManager
 import com.example.lanfilebox.WebUiTemplate
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.URL
@@ -106,8 +111,7 @@ class FileServerEngineTest {
           }
         },
         onStatsJson = {
-          val stats = statsProvider.getStats(tempRoot)
-          """{"batteryPercent":${stats.batteryPercent},"isCharging":${stats.isCharging},"usedBytes":${stats.usedBytes},"freeBytes":${stats.freeBytes},"totalBytes":${stats.totalBytes},"usedPercent":${stats.usedPercent}}"""
+          statsProvider.toStatsJson(rootDir = tempRoot)
         },
         onDeletePost = { relPath ->
           val target = resolveSafe(relPath)
@@ -130,6 +134,17 @@ class FileServerEngineTest {
           }
         },
         bindAddress = "127.0.0.1",
+        onRequestCompleted = { method, path, statusCode, bytesSent ->
+          ServerRuntimeBus.recordRequest(method, path, statusCode, bytesSent)
+        },
+        onThumbnailGet = { relPath ->
+          val target = resolveSafe(relPath)
+          if (target != null && target.exists() && target.isFile) {
+            ThumbnailManager.getThumbnailBytes(target, context.cacheDir)
+          } else {
+            null
+          }
+        },
         onAudioApi = { method, path, queryParams, bodyParams ->
           fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
           when {
@@ -185,10 +200,37 @@ class FileServerEngineTest {
                 param("lens").ifBlank { "back" },
                 param("flash") == "1",
               )
+            method == "POST" && path == "/api/host/volumes" ->
+              HostUtilitiesManager.adjustStreamVolume(
+                context,
+                param("stream").ifBlank { "media" },
+                param("delta").toIntOrNull(),
+                param("percent").toIntOrNull(),
+              )
+            method == "POST" && path == "/api/host/ringer" ->
+              HostUtilitiesManager.setRingerMode(context, param("mode"))
+            method == "POST" && path == "/api/host/alert" ->
+              HostUtilitiesManager.sendHostAlert(
+                context,
+                param("title"),
+                param("message"),
+                param("clear") == "1",
+              )
+            method == "POST" && path == "/api/host/screen" -> {
+              val prefs = ServerPreferences(context)
+              val desired =
+                when (param("on").lowercase()) {
+                  "1", "true" -> true
+                  "0", "false" -> false
+                  else -> !prefs.isKeepScreenAwakeEnabled()
+                }
+              HostUtilitiesManager.setKeepScreenAwake(context, desired)
+            }
             else -> 404 to """{"ok":false,"error":"Unknown host endpoint"}"""
           }
         },
       )
+    ThumbnailManager.clearCache(context.cacheDir)
     engine.start()
   }
 
@@ -224,12 +266,19 @@ class FileServerEngineTest {
     assertTrue("Should include viewerModal", html.contains("viewerModal"))
     assertTrue("Should include viewerDownloadBtn", html.contains("viewerDownloadBtn"))
     assertTrue("Should include viewerDeleteBtn", html.contains("viewerDeleteBtn"))
+    assertTrue("Should include viewerCloseBtn", html.contains("viewerCloseBtn"))
+    assertTrue("Should include addSubtitleBtn and viewerMaxBtn", html.contains("addSubtitleBtn") && html.contains("viewerMaxBtn"))
+    assertTrue("Should include subtitle picker and overlay controls", html.contains("subtitlePickerBox") && html.contains("subLocalFileInput") && html.contains("subOverlay") && html.contains("parseSubtitles") && html.contains("modal-panel-max"))
+    assertFalse("Must not invoke native fullscreen", html.contains("webkitEnterFullscreen") || html.contains("requestFullscreen"))
     assertTrue("Should include home-screen Play Music button", html.contains("playMusicBtn"))
     assertTrue("Should include host playback controls", html.contains("audioPrevBtn") && html.contains("audioNextBtn") && html.contains("audioBackBtn") && html.contains("audioFwdBtn") && html.contains("audioToggleBtn"))
     assertTrue("Should include audio queue, shuffle, and repeat controls", html.contains("audioShuffleBtn") && html.contains("audioRepeatBtn") && html.contains("audioQueueToggleBtn"))
     assertTrue("Should include remote host utility controls", html.contains("torchBtn") && html.contains("ringBtn") && html.contains("vibrateBtn") && html.contains("pushClipBtn") && html.contains("ttsSpeakBtn") && html.contains("snapBtn"))
+    assertTrue("Should include list/grid gallery view toggle and thumbnail container", html.contains("viewListBtn") && html.contains("viewGridBtn") && html.contains("fileGridWrap"))
+    assertTrue("Should include extended telemetry and stream/ringer/alert/screen controls", html.contains("telemetryCard") && html.contains("mediaVolUpBtn") && html.contains("ringerSilentBtn") && html.contains("sendAlertBtn") && html.contains("screenAwakeBtn"))
     assertTrue("Should include new folder and ZIP folder tools", html.contains("newFolderBtn") && html.contains("downloadCurrentZipBtn"))
     assertFalse("Web UI should control host rather than playing audio locally", html.contains("<audio"))
+    assertFalse("Spoken server URL announcer must have no UI", html.contains("announceUrl") || html.contains("Announce URL"))
     assertTrue("Should include diansybextech branding", html.contains("Created by diansybextech"))
     assertTrue("Should pre-render notes.txt", html.contains("notes.txt"))
   }
@@ -521,5 +570,201 @@ class FileServerEngineTest {
     assertEquals(403, snapConn.responseCode)
     val snapErr = snapConn.errorStream.bufferedReader().readText()
     assertTrue(snapErr.contains("Camera permission required"))
+  }
+
+  @Test
+  fun `thumbnail endpoint generates cached jpeg for image rejects text and blocks traversal`() {
+    val imgFile = File(tempRoot, "sample_photo.png")
+    val bmp = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888).apply {
+      eraseColor(Color.CYAN)
+    }
+    FileOutputStream(imgFile).use { fos ->
+      bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+    }
+    bmp.recycle()
+
+    val listConn =
+      URL("http://127.0.0.1:$port/api/list?path=%2F").openConnection() as HttpURLConnection
+    assertEquals(200, listConn.responseCode)
+    val listJson = listConn.inputStream.bufferedReader().readText()
+    assertTrue(listJson.contains("\"kind\":\"image\""))
+    assertTrue(listJson.contains("\"hasThumb\":true"))
+    assertTrue(listJson.contains("\"kind\":\"folder\""))
+    assertTrue(listJson.contains("\"kind\":\"code\""))
+
+    val thumbConn =
+      URL("http://127.0.0.1:$port/thumb?path=%2Fsample_photo.png")
+        .openConnection() as HttpURLConnection
+    assertEquals(200, thumbConn.responseCode)
+    assertEquals("image/jpeg", thumbConn.getHeaderField("Content-Type"))
+    val jpegBytes = thumbConn.inputStream.readBytes()
+    assertTrue(jpegBytes.size > 32)
+    assertEquals(0xFF, jpegBytes[0].toInt() and 0xFF)
+    assertEquals(0xD8, jpegBytes[1].toInt() and 0xFF)
+    assertTrue(ThumbnailManager.getCacheStats(context.cacheDir).fileCount >= 1)
+
+    val textThumbConn =
+      URL("http://127.0.0.1:$port/thumb?path=%2Fnotes.txt").openConnection() as HttpURLConnection
+    assertEquals(404, textThumbConn.responseCode)
+
+    val travThumbConn =
+      URL("http://127.0.0.1:$port/thumb?path=%2F..%2Fsecret.png")
+        .openConnection() as HttpURLConnection
+    assertEquals(404, travThumbConn.responseCode)
+  }
+
+  @Test
+  fun `spoken server address formats slowly and schedules exactly four announcements`() {
+    val spokenText = ServerAddressAnnouncer.formatSpokenAddress("http://10.25.6.78:8080")
+    assertTrue(spokenText.contains("H T T P"))
+    assertTrue(spokenText.contains("1, 0, dot, 2, 5, dot, 6, dot, 7, 8"))
+    assertTrue(spokenText.contains("colon, 8, 0, 8, 0"))
+
+    val recordedDelays = ArrayList<Long>()
+    val pendingTasks = ArrayList<Runnable>()
+    val spokenLines = ArrayList<String>()
+
+    val announcer =
+      ServerAddressAnnouncer(
+        context = null,
+        initialDelayMs = 30_000L,
+        repeatIntervalMs = 30_000L,
+        maxAnnouncements = 4,
+        scheduleCallback = { delayMs, runnable ->
+          recordedDelays.add(delayMs)
+          pendingTasks.add(runnable)
+        },
+        cancelCallbacks = { pendingTasks.clear() },
+        customSpeak = { text -> spokenLines.add(text) },
+      )
+
+    announcer.start { "http://10.25.6.78:8080" }
+    while (pendingTasks.isNotEmpty()) {
+      val next = pendingTasks.removeAt(0)
+      next.run()
+    }
+    assertEquals(listOf(30_000L, 30_000L, 30_000L, 30_000L), recordedDelays)
+    assertEquals(4, spokenLines.size)
+
+    spokenLines.clear()
+    recordedDelays.clear()
+    announcer.start { "http://10.25.6.78:8080" }
+    pendingTasks.removeAt(0).run()
+    assertEquals(1, spokenLines.size)
+    announcer.stop()
+    assertTrue(pendingTasks.isEmpty())
+    assertEquals(1, spokenLines.size)
+  }
+
+  @Test
+  fun `expanded stats telemetry and volume ringer alert screen endpoints work cleanly`() {
+    // Trigger a regular non-polling request first so recentRequests captures it
+    val listConn =
+      URL("http://127.0.0.1:$port/api/list?path=%2F").openConnection() as HttpURLConnection
+    assertEquals(200, listConn.responseCode)
+    listConn.inputStream.close()
+
+    val statsConn =
+      URL("http://127.0.0.1:$port/api/stats").openConnection() as HttpURLConnection
+    assertEquals(200, statsConn.responseCode)
+    val statsJson = statsConn.inputStream.bufferedReader().readText()
+    assertTrue(statsJson.contains("\"ramTotalBytes\":"))
+    assertTrue(statsJson.contains("\"batteryTempC\":"))
+    assertTrue(statsJson.contains("\"thermalStatus\":"))
+    assertTrue(statsJson.contains("\"wifiSignalDbm\":"))
+    assertTrue(statsJson.contains("\"bytesServed\":"))
+    assertTrue(statsJson.contains("\"recentRequests\":"))
+    assertTrue(statsJson.contains("/api/list"))
+
+    fun postForm(endpoint: String, body: String): Pair<Int, String> {
+      val conn =
+        (URL("http://127.0.0.1:$port$endpoint").openConnection() as HttpURLConnection).apply {
+          requestMethod = "POST"
+          doOutput = true
+          setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+          outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+        }
+      val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+      return conn.responseCode to stream?.bufferedReader()?.readText().orEmpty()
+    }
+
+    val (volCode, volJson) = postForm("/api/host/volumes", "stream=media&delta=1")
+    assertEquals(200, volCode)
+    assertTrue(volJson.contains("\"mediaVolumePercent\":"))
+
+    val (ringerCode, ringerJson) = postForm("/api/host/ringer", "mode=normal")
+    assertEquals(200, ringerCode)
+    assertTrue(ringerJson.contains("\"ringerMode\":\"normal\""))
+
+    val (alertCode, alertJson) =
+      postForm("/api/host/alert", "title=iPad+Notice&message=Check+host+screen")
+    assertEquals(200, alertCode)
+    assertTrue(alertJson.contains("Check host screen"))
+
+    val (clearCode, clearJson) = postForm("/api/host/alert", "clear=1")
+    assertEquals(200, clearCode)
+    assertTrue(clearJson.contains("\"activeAlertMessage\":\"\""))
+
+    val (screenOnCode, screenOnJson) = postForm("/api/host/screen", "on=1")
+    assertEquals(200, screenOnCode)
+    assertTrue(screenOnJson.contains("\"keepScreenAwake\":true"))
+    assertTrue(ServerPreferences(context).isKeepScreenAwakeEnabled())
+
+    val (screenOffCode, screenOffJson) = postForm("/api/host/screen", "on=0")
+    assertEquals(200, screenOffCode)
+    assertTrue(screenOffJson.contains("\"keepScreenAwake\":false"))
+    assertFalse(ServerPreferences(context).isKeepScreenAwakeEnabled())
+  }
+
+  @Test
+  fun `subtitles endpoint discovers sidecars prioritizes exact stem and serves vtt srt mime types`() {
+    val moviesDir = File(tempRoot, "Movies").apply { mkdirs() }
+    File(moviesDir, "clip.mp4").writeText("fake video")
+    File(moviesDir, "clip.en.srt").writeText("1\n00:00:01,000 --> 00:00:03,000\nHello world\n")
+    File(moviesDir, "other.vtt").writeText("WEBVTT\n\n00:00:00.500 --> 00:00:02.000\nOther line\n")
+    File(moviesDir, "film.mp4").writeText("fake film")
+    File(moviesDir, "film.srt").writeText("1\n00:00:01,000 --> 00:00:02,000\nSRT line\n")
+    File(moviesDir, "film.vtt").writeText("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nVTT line\n")
+
+    val clipSubConn =
+      URL("http://127.0.0.1:$port/api/subtitles?path=%2FMovies%2Fclip.mp4")
+        .openConnection() as HttpURLConnection
+    assertEquals(200, clipSubConn.responseCode)
+    val clipJson = clipSubConn.inputStream.bufferedReader().readText()
+    assertTrue(clipJson.contains("\"autoMatchName\":\"clip.en.srt\""))
+    assertTrue(clipJson.contains("\"autoMatch\":\"/Movies/clip.en.srt\""))
+    assertTrue(clipJson.contains("other.vtt"))
+
+    val filmSubConn =
+      URL("http://127.0.0.1:$port/api/subtitles?path=%2FMovies%2Ffilm.mp4")
+        .openConnection() as HttpURLConnection
+    assertEquals(200, filmSubConn.responseCode)
+    val filmJson = filmSubConn.inputStream.bufferedReader().readText()
+    assertTrue(filmJson.contains("\"autoMatchName\":\"film.vtt\""))
+    assertTrue(filmJson.contains("\"matched\":true"))
+
+    val badTravConn =
+      URL("http://127.0.0.1:$port/api/subtitles?path=%2F..%2Fbad.mp4")
+        .openConnection() as HttpURLConnection
+    assertEquals(403, badTravConn.responseCode)
+
+    val missingConn =
+      URL("http://127.0.0.1:$port/api/subtitles?path=%2FMovies%2Fmissing.mp4")
+        .openConnection() as HttpURLConnection
+    assertEquals(404, missingConn.responseCode)
+
+    val srtPreviewConn =
+      URL("http://127.0.0.1:$port/preview?path=%2FMovies%2Fclip.en.srt")
+        .openConnection() as HttpURLConnection
+    assertEquals(200, srtPreviewConn.responseCode)
+    assertTrue(srtPreviewConn.getHeaderField("Content-Type").startsWith("text/plain"))
+    assertTrue(srtPreviewConn.inputStream.bufferedReader().readText().contains("Hello world"))
+
+    val vttPreviewConn =
+      URL("http://127.0.0.1:$port/preview?path=%2FMovies%2Fother.vtt")
+        .openConnection() as HttpURLConnection
+    assertEquals(200, vttPreviewConn.responseCode)
+    assertTrue(vttPreviewConn.getHeaderField("Content-Type").startsWith("text/vtt"))
+    assertTrue(vttPreviewConn.inputStream.bufferedReader().readText().contains("WEBVTT"))
   }
 }

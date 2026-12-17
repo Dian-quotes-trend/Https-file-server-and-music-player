@@ -794,6 +794,230 @@ object WebUiTemplate {
     padding: 28px 16px;
     font-size: 14px;
   }
+  /* List Thumbnail & SVG File Icons */
+  .name-cell-wrap {
+    display: table;
+    width: 100%;
+  }
+  .name-thumb-cell {
+    display: table-cell;
+    width: 44px;
+    vertical-align: middle;
+    padding-right: 10px;
+  }
+  .name-text-cell {
+    display: table-cell;
+    vertical-align: middle;
+  }
+  .thumb-box-sm {
+    position: relative;
+    width: 40px;
+    height: 40px;
+    border-radius: 7px;
+    background-color: #0d1520;
+    border: 1px solid #26364b;
+    overflow: hidden;
+    text-align: center;
+  }
+  .thumb-svg-sm {
+    display: block;
+    width: 40px;
+    height: 40px;
+    padding: 8px;
+  }
+  .thumb-img-sm {
+    display: none;
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 40px;
+    height: 40px;
+    object-fit: cover;
+  }
+  /* Grid Gallery Layout (iPad 2 Safari safe inline-block cards, no CSS Grid) */
+  .grid-wrap {
+    display: none;
+    padding: 14px 12px 6px 12px;
+    font-size: 0;
+  }
+  .grid-card {
+    display: inline-block;
+    width: 23.5%;
+    margin: 0 0.75% 12px 0.75%;
+    vertical-align: top;
+    background-color: #101722;
+    border: 1px solid #263549;
+    border-radius: 9px;
+    overflow: hidden;
+    font-size: 13px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  }
+  .grid-card:hover {
+    border-color: #38bdf8;
+  }
+  .grid-media {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 124px;
+    background-color: #090e15;
+    border-bottom: 1px solid #1f2d3f;
+    text-align: center;
+    overflow: hidden;
+    cursor: pointer;
+  }
+  .grid-svg-box {
+    display: block;
+    width: 56px;
+    height: 56px;
+    margin: 34px auto 0 auto;
+  }
+  .grid-thumb-img {
+    display: none;
+    width: 100%;
+    height: 124px;
+    object-fit: cover;
+  }
+  .grid-kind-tag {
+    position: absolute;
+    top: 7px;
+    right: 7px;
+    background-color: rgba(11, 16, 24, 0.85);
+    border: 1px solid #324660;
+    color: #cbd5e1;
+    font-size: 10px;
+    font-weight: bold;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+  .grid-body {
+    padding: 9px 10px 10px 10px;
+  }
+  .grid-title {
+    font-size: 13px;
+    font-weight: bold;
+    color: #e6edf5;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-bottom: 3px;
+  }
+  .grid-title a {
+    color: #7dd3fc;
+  }
+  .grid-meta {
+    font-size: 11px;
+    color: #8ea3bc;
+    margin-bottom: 8px;
+  }
+  .grid-actions {
+    line-height: 1.7;
+  }
+  .grid-actions .btn {
+    padding: 4px 7px;
+    font-size: 11px;
+    margin-right: 4px;
+    margin-bottom: 4px;
+  }
+  /* System Telemetry & Live Request Log */
+  .tele-grid-row {
+    font-size: 0;
+    margin: 0 -5px;
+  }
+  .tele-box {
+    display: inline-block;
+    width: 23.8%;
+    margin: 0 0.6% 8px 0.6%;
+    vertical-align: top;
+    background-color: #0e141d;
+    border: 1px solid #223044;
+    border-radius: 7px;
+    padding: 9px 11px;
+    font-size: 12px;
+  }
+  .tele-val {
+    font-size: 14px;
+    font-weight: bold;
+    color: #f8fafc;
+    margin-bottom: 3px;
+  }
+  .tele-sub {
+    font-size: 11px;
+    color: #8ea3bc;
+    word-break: break-word;
+  }
+  .wifi-bars {
+    display: inline-block;
+    vertical-align: middle;
+    margin-left: 6px;
+  }
+  .wifi-b {
+    display: inline-block;
+    width: 4px;
+    margin-right: 2px;
+    background-color: #263549;
+    vertical-align: bottom;
+    border-radius: 1px;
+  }
+  .wifi-b.on {
+    background-color: #22c55e;
+  }
+  .req-log-box {
+    background-color: #090e15;
+    border: 1px solid #1f2d3f;
+    border-radius: 6px;
+    padding: 8px 10px;
+    max-height: 150px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 11px;
+    color: #cbd5e1;
+  }
+  .req-row {
+    padding: 3px 0;
+    border-bottom: 1px solid #141e2b;
+    word-break: break-all;
+  }
+  .req-row:last-child {
+    border-bottom: none;
+  }
+  .stream-row {
+    display: table;
+    width: 100%;
+    margin-bottom: 6px;
+  }
+  .stream-name {
+    display: table-cell;
+    width: 62px;
+    font-size: 12px;
+    font-weight: bold;
+    color: #cbd5e1;
+    vertical-align: middle;
+  }
+  .stream-bar-cell {
+    display: table-cell;
+    vertical-align: middle;
+    padding: 0 8px;
+  }
+  .stream-act-cell {
+    display: table-cell;
+    width: 116px;
+    text-align: right;
+    white-space: nowrap;
+    vertical-align: middle;
+  }
+  .stream-bar-bg {
+    width: 100%;
+    height: 8px;
+    background-color: #1f2b3c;
+    border-radius: 4px;
+    overflow: hidden;
+  }
+  .stream-bar-fill {
+    height: 8px;
+    background-color: #38bdf8;
+  }
   .footer-brand {
     text-align: center;
     color: #6b7f98;
@@ -812,22 +1036,31 @@ object WebUiTemplate {
     bottom: 0;
     background-color: rgba(5, 8, 14, 0.90);
     z-index: 1000;
-    padding: 14px;
+    padding: 12px;
     overflow: auto;
     -webkit-overflow-scrolling: touch;
   }
+  .modal-bg.modal-bg-max {
+    padding: 4px;
+  }
   .modal-panel {
-    max-width: 980px;
-    margin: 8px auto;
+    max-width: 1160px;
+    margin: 6px auto;
     background-color: #151e29;
     border: 1px solid #2d3e54;
     border-radius: 10px;
     padding: 14px;
     box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
   }
+  .modal-panel.modal-panel-max {
+    max-width: 99%;
+    width: 99%;
+    margin: 2px auto;
+    padding: 9px 11px;
+  }
   .modal-top {
-    padding-bottom: 10px;
-    margin-bottom: 12px;
+    padding-bottom: 8px;
+    margin-bottom: 10px;
     border-bottom: 1px solid #253345;
   }
   .modal-title {
@@ -835,22 +1068,25 @@ object WebUiTemplate {
     font-weight: bold;
     color: #f8fafc;
     word-break: break-all;
-    margin-bottom: 8px;
+    margin-bottom: 7px;
   }
   .modal-toolbar {
-    line-height: 1.8;
+    line-height: 1.9;
   }
   .modal-stage {
     text-align: center;
     background-color: #090d13;
     border: 1px solid #222e40;
     border-radius: 7px;
-    padding: 12px;
+    padding: 10px;
     min-height: 140px;
+  }
+  .modal-stage.stage-max {
+    padding: 6px;
   }
   .modal-stage img.viewer-img {
     max-width: 100%;
-    max-height: 68vh;
+    max-height: 70vh;
     height: auto;
     display: inline-block;
     border-radius: 4px;
@@ -859,18 +1095,87 @@ object WebUiTemplate {
     max-width: none;
     max-height: none;
   }
+  .video-stage-wrap {
+    position: relative;
+    display: block;
+    width: 100%;
+    background-color: #000000;
+    border-radius: 5px;
+    overflow: hidden;
+  }
   .modal-stage video.viewer-video {
     width: 100%;
-    max-width: 880px;
-    max-height: 66vh;
+    max-width: 100%;
+    max-height: 70vh;
     background-color: #000000;
     border-radius: 4px;
+    display: block;
+    margin: 0 auto;
+  }
+  .modal-stage.stage-max video.viewer-video {
+    width: 100%;
+    max-width: 100%;
+    height: 78vh;
+    max-height: 82vh;
+  }
+  .sub-overlay {
+    display: none;
+    position: absolute;
+    left: 4%;
+    right: 4%;
+    bottom: 48px;
+    text-align: center;
+    pointer-events: none;
+    z-index: 5;
+  }
+  .sub-cue-pill {
+    display: inline-block;
+    max-width: 94%;
+    background-color: rgba(6, 10, 16, 0.80);
+    color: #ffffff;
+    padding: 5px 12px;
+    border-radius: 6px;
+    font-weight: bold;
+    line-height: 1.35;
+    text-shadow: 0 1px 2px #000000;
+    word-wrap: break-word;
+  }
+  .sub-sz-sm { font-size: 14px; }
+  .sub-sz-md { font-size: 18px; }
+  .sub-sz-lg { font-size: 23px; }
+  .sub-bar {
+    margin-top: 8px;
+    padding: 7px 10px;
+    background-color: #0e141d;
+    border: 1px solid #223044;
+    border-radius: 6px;
+    text-align: left;
+    line-height: 1.9;
+  }
+  .sub-picker {
+    display: none;
+    margin-bottom: 10px;
+    padding: 9px 11px;
+    background-color: #0b111a;
+    border: 1px solid #2b3e56;
+    border-radius: 6px;
+    text-align: left;
+  }
+  .sub-cand-list {
+    margin-bottom: 6px;
+    line-height: 1.9;
+  }
+  .sub-status-text {
+    font-size: 12px;
+    color: #93c5fd;
+    margin-left: 6px;
+    vertical-align: middle;
   }
   .now-playing {
     color: #93c5fd;
     font-size: 13px;
     font-weight: bold;
-    margin-bottom: 10px;
+    margin-bottom: 8px;
   }
   .modal-stage pre.viewer-text {
     text-align: left;
@@ -884,12 +1189,12 @@ object WebUiTemplate {
     line-height: 1.5;
     white-space: pre-wrap;
     word-wrap: break-word;
-    max-height: 66vh;
+    max-height: 70vh;
     overflow: auto;
   }
   .modal-stage iframe.viewer-frame {
     width: 100%;
-    height: 66vh;
+    height: 70vh;
     border: none;
     border-radius: 4px;
     background-color: #ffffff;
@@ -927,6 +1232,23 @@ object WebUiTemplate {
     .data-table th.act-cell {
       text-align: left;
     }
+    .tele-box {
+      width: 48.5%;
+    }
+    .grid-card {
+      width: 48.2%;
+    }
+    .sub-sz-sm { font-size: 12px; }
+    .sub-sz-md { font-size: 15px; }
+    .sub-sz-lg { font-size: 19px; }
+  }
+  @media (max-width: 480px) {
+    .tele-box {
+      width: 98.8%;
+    }
+    .grid-card {
+      width: 98.5%;
+    }
   }
 </style>
 </head>
@@ -955,10 +1277,13 @@ object WebUiTemplate {
         <div class="topbar-right">
           <div class="stats-row">
             <span class="stat-chip" id="batteryChip">Battery: ${escapeHtml(batteryLabel)}</span>
+            <span class="stat-chip" id="ramHeaderChip">RAM: --</span>
+            <span class="stat-chip" id="wifiHeaderChip">Wi-Fi: --</span>
             <span class="stat-chip" id="storageChip">
               Storage: ${escapeHtml(usedText)} / ${escapeHtml(totalText)} (${escapeHtml(freeText)} free)
               <span class="bar-track"><span class="bar-fill" id="storageBarFill" style="width:${clampedPct}%;"></span></span>
             </span>
+            <button type="button" class="btn btn-sm btn-slate" id="telemetryToggleBtn">Telemetry</button>
             <button type="button" class="btn btn-sm btn-slate" id="refreshStatsBtn">Refresh Stats</button>
           </div>
         </div>
@@ -967,6 +1292,47 @@ object WebUiTemplate {
   </div>
 
   <div class="wrap">
+    <!-- Expandable Host System Telemetry & Live Request Log -->
+    <div class="util-card" id="telemetryCard" style="display:none;">
+      <div class="player-head-table">
+        <div class="player-head-left">
+          <span class="card-title">System &amp; Traffic Telemetry</span>
+          <span class="player-badge" id="thermalBadge">NOMINAL</span>
+          <span class="section-hint" id="serverUptimeHint">Server uptime: --</span>
+        </div>
+        <div class="player-head-right">
+          <span class="section-hint" id="thumbCacheHint">Thumb cache: --</span>
+        </div>
+      </div>
+      <div class="tele-grid-row">
+        <div class="tele-box">
+          <div class="util-label">Memory (RAM)</div>
+          <div class="tele-val" id="teleRamVal">--</div>
+          <div class="tele-sub" id="teleRamSub">--</div>
+          <div class="audio-prog-track" style="height:6px;margin-top:6px;">
+            <div class="audio-prog-fill" id="ramBarFill"></div>
+          </div>
+        </div>
+        <div class="tele-box">
+          <div class="util-label">Battery Diagnostics</div>
+          <div class="tele-val" id="teleBatVal">--</div>
+          <div class="tele-sub" id="teleBatSub">--</div>
+        </div>
+        <div class="tele-box">
+          <div class="util-label">Wi-Fi Link &amp; Signal</div>
+          <div class="tele-val" id="teleWifiVal">--<span class="wifi-bars" id="wifiBars"></span></div>
+          <div class="tele-sub" id="teleWifiSub">Uptime: --</div>
+        </div>
+        <div class="tele-box">
+          <div class="util-label">HTTP Server Traffic</div>
+          <div class="tele-val" id="teleTrafficVal">0 B</div>
+          <div class="tele-sub" id="teleTrafficSub">0 requests</div>
+        </div>
+      </div>
+      <div class="util-label" style="margin-top:6px;">Live Request Log</div>
+      <div class="req-log-box" id="reqLogBox">Waiting for HTTP traffic...</div>
+    </div>
+
     <!-- Host Device Audio Remote (Home Screen Play Music, Shuffle, Repeat & Queue) -->
     <div class="player-card" id="hostAudioCard">
       <div class="player-head-table">
@@ -1018,13 +1384,13 @@ object WebUiTemplate {
       </div>
     </div>
 
-    <!-- Host Utilities & Camera Snapshot Deck -->
+    <!-- Host Utilities, Volumes, Ringer, Alert & Camera Snapshot Deck -->
     <div class="util-card" id="hostUtilitiesCard">
       <div class="player-head-table" style="margin-bottom:0;">
         <div class="player-head-left">
           <span class="card-title">Remote Host Controls</span>
           <span class="player-badge" id="hostStatusBadge">READY</span>
-          <span class="section-hint">Find phone, clipboard, voice &amp; snapshot</span>
+          <span class="section-hint">Find phone, volumes, ringer, alerts, clipboard, voice &amp; snapshot</span>
         </div>
         <div class="player-head-right">
           <button type="button" class="btn btn-sm btn-slate" id="hostToolsToggleBtn">Hide Tools</button>
@@ -1035,10 +1401,47 @@ object WebUiTemplate {
         <div class="split-grid util-split">
           <div class="util-col-left">
             <div class="util-well">
-              <div class="util-label">Find Host Device</div>
+              <div class="util-label">Find Host &amp; Screen Wake</div>
               <button type="button" class="btn btn-sm btn-slate" id="torchBtn">Flashlight: OFF</button>
               <button type="button" class="btn btn-sm btn-amber" id="ringBtn">Ring Host</button>
               <button type="button" class="btn btn-sm btn-slate" id="vibrateBtn">Vibrate</button>
+              <button type="button" class="btn btn-sm btn-slate" id="screenAwakeBtn">Screen Awake: OFF</button>
+            </div>
+            <div class="util-well">
+              <div class="util-label">Volumes &amp; Ringer Mode</div>
+              <div class="stream-row">
+                <div class="stream-name">Media</div>
+                <div class="stream-bar-cell"><div class="stream-bar-bg"><div class="stream-bar-fill" id="mediaBarFill" style="width:50%;"></div></div></div>
+                <div class="stream-act-cell">
+                  <button type="button" class="btn btn-sm btn-slate" id="mediaVolDownBtn">-</button>
+                  <span class="vol-label" id="mediaVolPct" style="padding:0 3px;">--%</span>
+                  <button type="button" class="btn btn-sm btn-slate" id="mediaVolUpBtn">+</button>
+                </div>
+              </div>
+              <div class="stream-row">
+                <div class="stream-name">Ring</div>
+                <div class="stream-bar-cell"><div class="stream-bar-bg"><div class="stream-bar-fill" id="ringBarFill" style="width:50%;"></div></div></div>
+                <div class="stream-act-cell">
+                  <button type="button" class="btn btn-sm btn-slate" id="ringVolDownBtn">-</button>
+                  <span class="vol-label" id="ringVolPct" style="padding:0 3px;">--%</span>
+                  <button type="button" class="btn btn-sm btn-slate" id="ringVolUpBtn">+</button>
+                </div>
+              </div>
+              <div class="stream-row">
+                <div class="stream-name">Alarm</div>
+                <div class="stream-bar-cell"><div class="stream-bar-bg"><div class="stream-bar-fill" id="alarmBarFill" style="width:50%;"></div></div></div>
+                <div class="stream-act-cell">
+                  <button type="button" class="btn btn-sm btn-slate" id="alarmVolDownBtn">-</button>
+                  <span class="vol-label" id="alarmVolPct" style="padding:0 3px;">--%</span>
+                  <button type="button" class="btn btn-sm btn-slate" id="alarmVolUpBtn">+</button>
+                </div>
+              </div>
+              <div style="margin-top:6px;">
+                <button type="button" class="btn btn-sm btn-slate" id="ringerNormalBtn">Normal</button>
+                <button type="button" class="btn btn-sm btn-slate" id="ringerVibrateBtn">Vibrate</button>
+                <button type="button" class="btn btn-sm btn-slate" id="ringerSilentBtn">Silent</button>
+              </div>
+              <div class="util-note" id="ringerNoteLabel">Adjust individual audio streams or host ringer mode.</div>
             </div>
             <div class="util-well">
               <div class="util-label">Remote Camera Snapshot</div>
@@ -1076,6 +1479,26 @@ object WebUiTemplate {
                   </td>
                 </tr>
               </table>
+            </div>
+            <div class="util-well">
+              <div class="util-label">Send Alert Banner to Host Screen</div>
+              <table class="form-table">
+                <tr>
+                  <td>
+                    <input type="text" id="alertTitleInput" class="txt-input" placeholder="Alert title (optional)">
+                  </td>
+                </tr>
+                <tr>
+                  <td>
+                    <input type="text" id="alertMsgInput" class="txt-input" placeholder="Message to pop on host screen...">
+                  </td>
+                </tr>
+              </table>
+              <div style="margin-top:6px;">
+                <button type="button" class="btn btn-sm btn-amber" id="sendAlertBtn">Send Alert</button>
+                <button type="button" class="btn btn-sm btn-slate" id="clearAlertBtn">Dismiss Alert</button>
+              </div>
+              <div class="util-note" id="alertNoteLabel">Displays a heads-up notification and in-app banner on the host device.</div>
             </div>
           </div>
         </div>
@@ -1137,7 +1560,7 @@ object WebUiTemplate {
       </div>
     </div>
 
-    <!-- Files & Folders Table -->
+    <!-- Files & Folders Table + Grid Gallery -->
     <div class="card table-card">
       <div class="explorer-head">
         <div class="explorer-head-table">
@@ -1147,11 +1570,13 @@ object WebUiTemplate {
             <span class="section-hint">Tap folder to open &bull; Tap audio to play on host</span>
           </div>
           <div class="explorer-head-right">
+            <button type="button" class="btn btn-sm btn-active" id="viewListBtn">List</button>
+            <button type="button" class="btn btn-sm btn-slate" id="viewGridBtn">Grid</button>
             <a class="btn btn-sm btn-slate" id="downloadCurrentZipBtn" href="/download-zip?path=%2F">Download Folder ZIP</a>
           </div>
         </div>
       </div>
-      <div class="table-scroll">
+      <div class="table-scroll" id="fileTableWrap">
         <table class="data-table">
           <thead>
             <tr>
@@ -1164,21 +1589,32 @@ object WebUiTemplate {
           <tbody id="fileListBody"></tbody>
         </table>
       </div>
+      <div class="grid-wrap" id="fileGridWrap"></div>
     </div>
 
     <div class="footer-brand">LAN FileBox &bull; Created by diansybextech</div>
   </div>
 
-  <!-- Viewer Modal (Video, Image, Text/PDF) with Download & Delete -->
+  <!-- Viewer Modal (Video with Subtitles & Maximize, Image, Text/PDF) with Download & Delete -->
   <div class="modal-bg" id="viewerModal">
-    <div class="modal-panel">
+    <div class="modal-panel" id="viewerModalPanel">
       <div class="modal-top">
         <div class="modal-title" id="viewerTitle">Viewer</div>
         <div class="modal-toolbar">
+          <button type="button" class="btn btn-sm btn-slate" id="addSubtitleBtn" style="display:none;">Add Subtitle</button>
+          <button type="button" class="btn btn-sm btn-slate" id="viewerMaxBtn" style="display:none;">Maximize</button>
           <button type="button" class="btn btn-sm btn-slate" id="toggleZoomBtn" style="display:none;">Toggle Fit / Full</button>
           <a class="btn btn-sm" id="viewerDownloadBtn" href="#" download>Download</a>
           <button type="button" class="btn btn-sm btn-red" id="viewerDeleteBtn">Delete</button>
           <button type="button" class="btn btn-sm btn-slate" id="viewerCloseBtn">Close</button>
+        </div>
+      </div>
+      <div class="sub-picker" id="subtitlePickerBox">
+        <div class="util-label" style="margin-bottom:5px;">Load Subtitles (.srt / .vtt)</div>
+        <div class="sub-cand-list" id="subCandList"></div>
+        <div>
+          <input type="file" id="subLocalFileInput" accept=".srt,.vtt,text/vtt,text/plain" class="file-input" style="margin-bottom:4px;">
+          <button type="button" class="btn btn-sm btn-red" id="clearSubtitleBtn">Clear Subtitle</button>
         </div>
       </div>
       <div class="modal-stage" id="viewerStage"></div>
@@ -1238,6 +1674,22 @@ object WebUiTemplate {
     var gb = mb / 1024;
     return gb.toFixed(2) + " GB";
   }
+  var viewMode = "list";
+  var telemetryOpen = false;
+  var currentItemsCache = [];
+  try {
+    if (window.localStorage && window.localStorage.getItem("lanbox_view") === "grid") {
+      viewMode = "grid";
+    }
+  } catch (e) {}
+  function saveViewMode(mode) {
+    viewMode = mode;
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem("lanbox_view", mode);
+      }
+    } catch (e) {}
+  }
   function getExt(name) {
     if (!name) {
       return "";
@@ -1248,9 +1700,10 @@ object WebUiTemplate {
     }
     return name.substring(dot + 1).toLowerCase();
   }
-  function getMediaKind(name) {
+  function getMediaKind(name, itemKind) {
+    if (itemKind === "folder") { return "folder"; }
     var ext = getExt(name);
-    if (ext === "mp4" || ext === "m4v" || ext === "mov") {
+    if (ext === "mp4" || ext === "m4v" || ext === "mov" || ext === "mkv" || ext === "webm" || ext === "3gp") {
       return "video";
     }
     if (ext === "mp3" || ext === "m4a" || ext === "aac" || ext === "wav" ||
@@ -1263,30 +1716,67 @@ object WebUiTemplate {
     if (ext === "pdf") {
       return "pdf";
     }
+    if (ext === "zip" || ext === "rar" || ext === "7z" || ext === "tar" || ext === "gz") {
+      return "archive";
+    }
+    if (ext === "apk") {
+      return "apk";
+    }
     if (ext === "txt" || ext === "log" || ext === "md" || ext === "csv" || ext === "json" ||
         ext === "xml" || ext === "kt" || ext === "java" || ext === "py" || ext === "js" ||
-        ext === "html" || ext === "css") {
+        ext === "html" || ext === "css" || ext === "yml" || ext === "yaml" ||
+        ext === "srt" || ext === "vtt") {
       return "text";
+    }
+    if (ext === "doc" || ext === "docx" || ext === "xls" || ext === "xlsx" || ext === "ppt" || ext === "pptx" || ext === "rtf") {
+      return "doc";
     }
     return "none";
   }
-  function getFileTypeBadge(kind) {
-    if (kind === "audio") {
-      return '<span class="type-pill type-aud">AUD</span>';
+  function getKindTagText(kind, isDir) {
+    if (isDir || kind === "folder") { return "DIR"; }
+    if (kind === "audio") { return "AUD"; }
+    if (kind === "video") { return "VID"; }
+    if (kind === "image") { return "IMG"; }
+    if (kind === "pdf") { return "PDF"; }
+    if (kind === "archive") { return "ZIP"; }
+    if (kind === "apk") { return "APK"; }
+    if (kind === "text" || kind === "code" || kind === "doc") { return "DOC"; }
+    return "FILE";
+  }
+  function getFileSvgHtml(kind, sizePx) {
+    var sz = sizePx || 24;
+    if (kind === "up") {
+      return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none"><path d="M10 19l-7-7 7-7M3 12h18" stroke="#93c5fd" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
     }
-    if (kind === "video") {
-      return '<span class="type-pill type-vid">VID</span>';
+    if (kind === "folder") {
+      return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none"><path d="M3 6a2 2 0 012-2h4l2 2h8a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V6z" fill="#173a5e" stroke="#38bdf8" stroke-width="1.8"/></svg>';
     }
     if (kind === "image") {
-      return '<span class="type-pill type-img">IMG</span>';
+      return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="18" height="16" rx="2.5" fill="#2f1e0e" stroke="#fbbf24" stroke-width="1.8"/><circle cx="8.5" cy="9.5" r="1.5" fill="#fbbf24"/><path d="M4 17l5-5 4 4 3-3 4 4" stroke="#fde68a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    }
+    if (kind === "video") {
+      return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none"><rect x="3" y="5" width="18" height="14" rx="2.5" fill="#25163a" stroke="#c084fc" stroke-width="1.8"/><polygon points="10,9 16,12 10,15" fill="#e9d5ff"/></svg>';
+    }
+    if (kind === "audio") {
+      return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" fill="#0f2e1e" stroke="#4ade80" stroke-width="1.8"/><path d="M10 15V9l6-1.5V14" stroke="#bbf7d0" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8.5" cy="15.5" r="1.5" fill="#4ade80"/><circle cx="14.5" cy="14" r="1.5" fill="#4ade80"/></svg>';
     }
     if (kind === "pdf") {
-      return '<span class="type-pill type-pdf">PDF</span>';
+      return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none"><path d="M6 3h8l4 4v14H6V3z" fill="#32131a" stroke="#fb7185" stroke-width="1.8"/><path d="M9 12h6M9 16h4" stroke="#fecdd3" stroke-width="1.7" stroke-linecap="round"/></svg>';
     }
-    if (kind === "text") {
-      return '<span class="type-pill type-doc">DOC</span>';
+    if (kind === "archive") {
+      return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="2" fill="#2b2011" stroke="#f59e0b" stroke-width="1.8"/><path d="M12 4v16M9.5 8h5M9.5 12h5" stroke="#fde68a" stroke-width="1.6" stroke-linecap="round"/></svg>';
     }
-    return '<span class="type-pill">FILE</span>';
+    if (kind === "apk") {
+      return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none"><rect x="4" y="6" width="16" height="13" rx="3" fill="#123020" stroke="#22c55e" stroke-width="1.8"/><path d="M9 6l-1.5-2.5M15 6l1.5-2.5M9 12h6M12 9v6" stroke="#86efac" stroke-width="1.6" stroke-linecap="round"/></svg>';
+    }
+    if (kind === "text" || kind === "code" || kind === "doc") {
+      return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none"><path d="M6 3h8l4 4v14H6V3z" fill="#132536" stroke="#7dd3fc" stroke-width="1.8"/><path d="M9 11h6M9 15h6" stroke="#bae6fd" stroke-width="1.6" stroke-linecap="round"/></svg>';
+    }
+    return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none"><path d="M6 3h8l4 4v14H6V3z" fill="#192330" stroke="#64748b" stroke-width="1.8"/><path d="M14 3v4h4" stroke="#94a3b8" stroke-width="1.6"/></svg>';
+  }
+  function thumbUrl(filePath) {
+    return "/thumb?path=" + encodeURIComponent(filePath);
   }
   function streamUrl(filePath) {
     return "/stream?path=" + encodeURIComponent(filePath);
@@ -1299,6 +1789,45 @@ object WebUiTemplate {
   }
   function zipUrl(dirPath) {
     return "/download-zip?path=" + encodeURIComponent(dirPath);
+  }
+  function bindThumbImages(container) {
+    if (!container) { return; }
+    var imgs = container.getElementsByTagName("img");
+    var i;
+    function wireOne(imgEl) {
+      imgEl.onload = function() {
+        imgEl.style.display = "block";
+        if (imgEl.previousSibling && imgEl.previousSibling.style) {
+          imgEl.previousSibling.style.display = "none";
+        }
+      };
+      imgEl.onerror = function() {
+        imgEl.style.display = "none";
+        if (imgEl.previousSibling && imgEl.previousSibling.style) {
+          imgEl.previousSibling.style.display = "block";
+        }
+      };
+    }
+    for (i = 0; i < imgs.length; i++) {
+      wireOne(imgs[i]);
+    }
+  }
+  function updateViewButtons() {
+    var listBtn = el("viewListBtn");
+    var gridBtn = el("viewGridBtn");
+    var tableWrap = el("fileTableWrap");
+    var gridWrap = el("fileGridWrap");
+    if (viewMode === "grid") {
+      listBtn.className = "btn btn-sm btn-slate";
+      gridBtn.className = "btn btn-sm btn-active";
+      tableWrap.style.display = "none";
+      gridWrap.style.display = "block";
+    } else {
+      listBtn.className = "btn btn-sm btn-active";
+      gridBtn.className = "btn btn-sm btn-slate";
+      tableWrap.style.display = "block";
+      gridWrap.style.display = "none";
+    }
   }
   function renderBreadcrumbs(path) {
     var clean = path || "/";
@@ -1325,19 +1854,28 @@ object WebUiTemplate {
     el("downloadCurrentZipBtn").setAttribute("href", zipUrl(clean));
   }
   function renderRows(items) {
-    var tbody = el("fileListBody");
+    currentItemsCache = items || [];
+    updateViewButtons();
     var countBadge = el("itemCountBadge");
-    var count = items ? items.length : 0;
+    var count = currentItemsCache.length;
     if (countBadge) {
       countBadge.innerHTML = count + (count === 1 ? " item" : " items");
     }
+    if (viewMode === "grid") {
+      renderGridItems(currentItemsCache);
+    } else {
+      renderListItems(currentItemsCache);
+    }
+  }
+  function renderListItems(items) {
+    var tbody = el("fileListBody");
     var html = "";
-    var i, item, name, itemPath, isDir, sizeLabel, modLabel, kind, openLabel, actions;
+    var i, item, name, itemPath, isDir, sizeLabel, modLabel, kind, showThumb, openLabel, actions, thumbCell;
     if (currentPath && currentPath !== "/" && !currentQuery) {
       var slashIdx = currentPath.lastIndexOf("/");
       var parentPath = slashIdx > 0 ? currentPath.substring(0, slashIdx) : "/";
       html += '<tr>';
-      html += '<td><a href="#" class="dir-link" data-nav="' + escapeHtml(parentPath) + '"><span class="type-pill type-up">UP</span>.. (Parent Folder)</a></td>';
+      html += '<td><div class="name-cell-wrap"><div class="name-thumb-cell"><div class="thumb-box-sm"><span class="thumb-svg-sm">' + getFileSvgHtml("up", 22) + '</span></div></div><div class="name-text-cell"><a href="#" class="dir-link" data-nav="' + escapeHtml(parentPath) + '">.. (Parent Folder)</a></div></div></td>';
       html += '<td class="meta-cell">-</td>';
       html += '<td class="meta-cell">-</td>';
       html += '<td class="act-cell">-</td>';
@@ -1355,14 +1893,20 @@ object WebUiTemplate {
       isDir = !!item.isDirectory;
       sizeLabel = isDir ? "Folder" : formatBytes(item.size);
       modLabel = item.modified || "-";
-      kind = isDir ? "none" : getMediaKind(name);
+      kind = isDir ? "folder" : getMediaKind(name, item.kind);
+      showThumb = !isDir && (item.hasThumb || kind === "image" || kind === "video" || kind === "audio");
+      thumbCell = '<div class="thumb-box-sm"><span class="thumb-svg-sm">' + getFileSvgHtml(kind, 22) + '</span>';
+      if (showThumb) {
+        thumbCell += '<img class="thumb-img-sm" src="' + escapeHtml(thumbUrl(itemPath)) + '" alt="">';
+      }
+      thumbCell += '</div>';
       actions = "";
       if (isDir) {
         actions += '<a class="btn btn-sm btn-slate" href="' + escapeHtml(zipUrl(itemPath)) + '">ZIP</a>';
       } else {
         if (kind === "audio") {
           actions += '<button type="button" class="btn btn-sm btn-green" data-host-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Play on Host</button>';
-        } else if (kind !== "none") {
+        } else if (kind === "video" || kind === "image" || kind === "pdf" || kind === "text") {
           openLabel = (kind === "video") ? "Play" : "View";
           actions += '<button type="button" class="btn btn-sm btn-green" data-open="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + openLabel + '</button>';
         }
@@ -1372,9 +1916,9 @@ object WebUiTemplate {
       actions += '<button type="button" class="btn btn-sm btn-red" data-del="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Delete</button>';
       html += '<tr>';
       if (isDir) {
-        html += '<td><a href="#" class="dir-link" data-nav="' + escapeHtml(itemPath) + '"><span class="type-pill type-dir">DIR</span>' + escapeHtml(name) + '</a></td>';
+        html += '<td><div class="name-cell-wrap"><div class="name-thumb-cell">' + thumbCell + '</div><div class="name-text-cell"><a href="#" class="dir-link" data-nav="' + escapeHtml(itemPath) + '">' + escapeHtml(name) + '</a></div></div></td>';
       } else {
-        html += '<td>' + getFileTypeBadge(kind) + '<span class="file-name-text">' + escapeHtml(name) + '</span></td>';
+        html += '<td><div class="name-cell-wrap"><div class="name-thumb-cell">' + thumbCell + '</div><div class="name-text-cell"><span class="file-name-text">' + escapeHtml(name) + '</span></div></div></td>';
       }
       html += '<td class="meta-cell">' + escapeHtml(sizeLabel) + '</td>';
       html += '<td class="meta-cell">' + escapeHtml(modLabel) + '</td>';
@@ -1382,6 +1926,70 @@ object WebUiTemplate {
       html += '</tr>';
     }
     tbody.innerHTML = html;
+    bindThumbImages(tbody);
+  }
+  function renderGridItems(items) {
+    var grid = el("fileGridWrap");
+    var html = "";
+    var i, item, name, itemPath, isDir, sizeLabel, kind, showThumb, openLabel, actions, mediaAttr, mediaInner, titleHtml;
+    if (currentPath && currentPath !== "/" && !currentQuery) {
+      var slashIdx = currentPath.lastIndexOf("/");
+      var parentPath = slashIdx > 0 ? currentPath.substring(0, slashIdx) : "/";
+      html += '<div class="grid-card">';
+      html += '<div class="grid-media" data-nav="' + escapeHtml(parentPath) + '"><span class="grid-svg-box">' + getFileSvgHtml("up", 52) + '</span><span class="grid-kind-tag">UP</span></div>';
+      html += '<div class="grid-body"><div class="grid-title"><a href="#" data-nav="' + escapeHtml(parentPath) + '">.. (Parent Folder)</a></div><div class="grid-meta">Go Back</div></div>';
+      html += '</div>';
+    }
+    if (!items || items.length === 0) {
+      html += '<div class="empty-cell">No files or folders found in this view.</div>';
+      grid.innerHTML = html;
+      return;
+    }
+    for (i = 0; i < items.length; i++) {
+      item = items[i];
+      name = item.name || "";
+      itemPath = item.path || ((currentPath === "/" ? "" : currentPath) + "/" + name);
+      isDir = !!item.isDirectory;
+      sizeLabel = isDir ? "Folder" : formatBytes(item.size);
+      kind = isDir ? "folder" : getMediaKind(name, item.kind);
+      showThumb = !isDir && (item.hasThumb || kind === "image" || kind === "video" || kind === "audio");
+      mediaAttr = "";
+      if (isDir) {
+        mediaAttr = ' data-nav="' + escapeHtml(itemPath) + '"';
+      } else if (kind === "audio") {
+        mediaAttr = ' data-host-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '"';
+      } else if (kind === "video" || kind === "image" || kind === "pdf" || kind === "text") {
+        mediaAttr = ' data-open="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '"';
+      }
+      mediaInner = '<span class="grid-svg-box">' + getFileSvgHtml(kind, 52) + '</span>';
+      if (showThumb) {
+        mediaInner += '<img class="grid-thumb-img" src="' + escapeHtml(thumbUrl(itemPath)) + '" alt="">';
+      }
+      mediaInner += '<span class="grid-kind-tag">' + getKindTagText(kind, isDir) + '</span>';
+      actions = "";
+      if (isDir) {
+        actions += '<a class="btn btn-sm btn-slate" href="' + escapeHtml(zipUrl(itemPath)) + '">ZIP</a>';
+        titleHtml = '<a href="#" data-nav="' + escapeHtml(itemPath) + '">' + escapeHtml(name) + '</a>';
+      } else {
+        if (kind === "audio") {
+          actions += '<button type="button" class="btn btn-sm btn-green" data-host-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Play</button>';
+        } else if (kind === "video" || kind === "image" || kind === "pdf" || kind === "text") {
+          openLabel = (kind === "video") ? "Play" : "View";
+          actions += '<button type="button" class="btn btn-sm btn-green" data-open="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + openLabel + '</button>';
+        }
+        actions += '<a class="btn btn-sm" href="' + escapeHtml(downloadUrl(itemPath)) + '">DL</a>';
+        titleHtml = escapeHtml(name);
+      }
+      actions += '<button type="button" class="btn btn-sm btn-slate" data-rename="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Ren</button>';
+      actions += '<button type="button" class="btn btn-sm btn-red" data-del="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Del</button>';
+      html += '<div class="grid-card">';
+      html += '<div class="grid-media"' + mediaAttr + '>' + mediaInner + '</div>';
+      html += '<div class="grid-body"><div class="grid-title" title="' + escapeHtml(name) + '">' + titleHtml + '</div>';
+      html += '<div class="grid-meta">' + escapeHtml(sizeLabel) + '</div>';
+      html += '<div class="grid-actions">' + actions + '</div></div></div>';
+    }
+    grid.innerHTML = html;
+    bindThumbImages(grid);
   }
   function xhrRequest(method, url, bodyData, contentType, onDone, onFail) {
     var xhr = new XMLHttpRequest();
@@ -1436,6 +2044,16 @@ object WebUiTemplate {
       setStatus(extractErrorText(respText, "Directory load failed (HTTP " + code + ")."));
     });
   }
+  function renderWifiBarsHtml(level) {
+    var lvl = typeof level === "number" ? level : 0;
+    var h = [5, 8, 11, 14];
+    var out = "";
+    var idx;
+    for (idx = 0; idx < 4; idx++) {
+      out += '<span class="wifi-b' + (idx < lvl ? " on" : "") + '" style="height:' + h[idx] + 'px;"></span>';
+    }
+    return out;
+  }
   function refreshStats() {
     xhrRequest("GET", "/api/stats", null, null, function(text) {
       try {
@@ -1449,6 +2067,40 @@ object WebUiTemplate {
         el("storageChip").innerHTML =
           "Storage: " + escapeHtml(formatBytes(s.usedBytes) + " / " + formatBytes(s.totalBytes) + " (" + formatBytes(s.freeBytes) + " free)") +
           '<span class="bar-track"><span class="bar-fill" style="width:' + pct + '%;"></span></span>';
+        if (s.ramTotalBytes) {
+          el("ramHeaderChip").innerHTML = "RAM: " + escapeHtml((s.ramUsedPercent || 0) + "%");
+          el("teleRamVal").innerHTML = escapeHtml(formatBytes(s.ramUsedBytes) + " / " + formatBytes(s.ramTotalBytes));
+          el("teleRamSub").innerHTML = escapeHtml((s.ramUsedPercent || 0) + "% used • " + formatBytes(s.ramAvailBytes) + " free");
+          el("ramBarFill").style.width = (s.ramUsedPercent || 0) + "%";
+        }
+        el("wifiHeaderChip").innerHTML = s.wifiConnected ? ("Wi-Fi: " + (s.wifiLinkMbps ? (s.wifiLinkMbps + " Mbps") : "OK")) : "Wi-Fi: Off";
+        var tempLabel = (s.batteryTempC && s.batteryTempC > 0) ? (Number(s.batteryTempC).toFixed(1) + " C") : "-- C";
+        var voltLabel = (s.batteryVoltageMv && s.batteryVoltageMv > 0) ? ((s.batteryVoltageMv / 1000).toFixed(2) + "V") : "-- V";
+        el("teleBatVal").innerHTML = escapeHtml(bat + chg);
+        el("teleBatSub").innerHTML = escapeHtml(tempLabel + " • " + voltLabel + " • " + (s.batteryHealth || "Normal"));
+        var therm = (s.thermalStatus || "Nominal").toUpperCase();
+        var tBadge = el("thermalBadge");
+        tBadge.innerHTML = escapeHtml(therm);
+        tBadge.className = (therm === "HOT" || therm === "CRITICAL" || therm === "EMERGENCY") ? "player-badge alerting" : ((therm === "MODERATE" || therm === "WARM") ? "player-badge paused" : "player-badge playing");
+        el("teleWifiVal").innerHTML = escapeHtml(s.wifiConnected ? ((s.wifiSignalDbm > -120 ? (s.wifiSignalDbm + " dBm") : "Connected")) : "Offline") + '<span class="wifi-bars">' + renderWifiBarsHtml(s.wifiSignalLevel || 0) + '</span>';
+        el("teleWifiSub").innerHTML = escapeHtml((s.wifiSummary || "Wi-Fi") + " • Device Up: " + (s.deviceUptimeLabel || "--"));
+        el("serverUptimeHint").innerHTML = "Server uptime: " + escapeHtml(s.serverUptimeLabel || "--");
+        el("thumbCacheHint").innerHTML = "Thumb cache: " + escapeHtml((s.thumbCacheFiles || 0) + " items (" + formatBytes(s.thumbCacheBytes || 0) + ")");
+        el("teleTrafficVal").innerHTML = escapeHtml(formatBytes(s.bytesServed || 0));
+        el("teleTrafficSub").innerHTML = escapeHtml((s.requestsHandled || 0) + " requests served");
+        var logs = s.recentRequests || [];
+        var logBox = el("reqLogBox");
+        if (logs.length === 0) {
+          logBox.innerHTML = "No browser requests recorded yet.";
+        } else {
+          var lHtml = "";
+          var li, lr;
+          for (li = 0; li < logs.length; li++) {
+            lr = logs[li];
+            lHtml += '<div class="req-row">[' + escapeHtml(lr.time) + '] ' + escapeHtml(lr.method) + ' ' + escapeHtml(lr.path) + ' -> HTTP ' + lr.status + ' (' + formatBytes(lr.bytes) + ')</div>';
+          }
+          logBox.innerHTML = lHtml;
+        }
       } catch (e) {
         setStatus("Could not parse device stats.");
       }
@@ -1683,6 +2335,37 @@ object WebUiTemplate {
     if (h.clipboardNote) {
       el("clipboardNoteLabel").innerHTML = escapeHtml(h.clipboardNote);
     }
+    var scrBtn = el("screenAwakeBtn");
+    if (scrBtn) {
+      scrBtn.innerHTML = h.keepScreenAwake ? "Screen Awake: ON" : "Screen Awake: OFF";
+      scrBtn.className = h.keepScreenAwake ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+    }
+    if (typeof h.mediaVolumePercent === "number") {
+      el("mediaVolPct").innerHTML = h.mediaVolumePercent + "%";
+      el("mediaBarFill").style.width = h.mediaVolumePercent + "%";
+    }
+    if (typeof h.ringVolumePercent === "number") {
+      el("ringVolPct").innerHTML = h.ringVolumePercent + "%";
+      el("ringBarFill").style.width = h.ringVolumePercent + "%";
+    }
+    if (typeof h.alarmVolumePercent === "number") {
+      el("alarmVolPct").innerHTML = h.alarmVolumePercent + "%";
+      el("alarmBarFill").style.width = h.alarmVolumePercent + "%";
+    }
+    var rMode = (h.ringerMode || "normal").toLowerCase();
+    el("ringerNormalBtn").className = (rMode === "normal") ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+    el("ringerVibrateBtn").className = (rMode === "vibrate") ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+    el("ringerSilentBtn").className = (rMode === "silent") ? "btn btn-sm btn-amber" : "btn btn-sm btn-slate";
+    if (h.dndPolicyGranted === false) {
+      el("ringerNoteLabel").innerHTML = "DND Access needed in LAN FileBox app on host for Silent mode.";
+    } else {
+      el("ringerNoteLabel").innerHTML = "Ringer active: " + escapeHtml(rMode.toUpperCase());
+    }
+    if (h.activeAlertMessage) {
+      el("alertNoteLabel").innerHTML = "Active host alert (" + escapeHtml(h.activeAlertTime || "now") + "): " + escapeHtml(h.activeAlertMessage);
+    } else {
+      el("alertNoteLabel").innerHTML = "Displays a heads-up notification and in-app banner on the host device.";
+    }
     if (h.lastSnapshotPath && h.lastSnapshotName) {
       lastSnapPath = h.lastSnapshotPath;
       lastSnapName = h.lastSnapshotName;
@@ -1728,6 +2411,308 @@ object WebUiTemplate {
       hostPollBusy = false;
     });
   }
+  var activeSubCues = [];
+  var activeSubName = "";
+  var subEnabled = true;
+  var subOffsetSec = 0;
+  var subSize = "md";
+  var subPickerOpen = false;
+  var viewerMaximized = false;
+  try {
+    var savedSubSz = window.localStorage && window.localStorage.getItem("lanbox_sub_sz");
+    if (savedSubSz === "sm" || savedSubSz === "md" || savedSubSz === "lg") {
+      subSize = savedSubSz;
+    }
+  } catch (e) {}
+
+  function saveSubSize(sz) {
+    subSize = sz;
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem("lanbox_sub_sz", sz);
+      }
+    } catch (e) {}
+  }
+
+  function applyViewerMaximizeState() {
+    var bg = el("viewerModal");
+    var panel = el("viewerModalPanel");
+    var stage = el("viewerStage");
+    var maxBtn = el("viewerMaxBtn");
+    if (viewerMaximized) {
+      bg.className = "modal-bg modal-bg-max";
+      panel.className = "modal-panel modal-panel-max";
+      stage.className = "modal-stage stage-max";
+      maxBtn.innerHTML = "Restore";
+      maxBtn.className = "btn btn-sm btn-active";
+    } else {
+      bg.className = "modal-bg";
+      panel.className = "modal-panel";
+      stage.className = "modal-stage";
+      maxBtn.innerHTML = "Maximize";
+      maxBtn.className = "btn btn-sm btn-slate";
+    }
+  }
+
+  function resetSubtitleState() {
+    activeSubCues = [];
+    activeSubName = "";
+    subEnabled = true;
+    subOffsetSec = 0;
+    subPickerOpen = false;
+    el("subtitlePickerBox").style.display = "none";
+    el("subCandList").innerHTML = "";
+    el("subLocalFileInput").value = "";
+    el("addSubtitleBtn").className = "btn btn-sm btn-slate";
+  }
+
+  function parseSubTimestamp(raw) {
+    if (!raw) { return NaN; }
+    var firstTok = String(raw).replace(/^\s+|\s+$/g, "").split(/\s+/)[0] || "";
+    var normalized = firstTok.replace(",", ".");
+    var parts = normalized.split(":");
+    if (parts.length === 3) {
+      var h = parseFloat(parts[0]);
+      var m = parseFloat(parts[1]);
+      var s = parseFloat(parts[2]);
+      if (isNaN(h) || isNaN(m) || isNaN(s)) { return NaN; }
+      return (h * 3600) + (m * 60) + s;
+    }
+    if (parts.length === 2) {
+      var m2 = parseFloat(parts[0]);
+      var s2 = parseFloat(parts[1]);
+      if (isNaN(m2) || isNaN(s2)) { return NaN; }
+      return (m2 * 60) + s2;
+    }
+    return NaN;
+  }
+
+  function formatCueHtml(rawLines) {
+    var joined = rawLines.join("\n");
+    var withNewlines = joined.replace(/<br\s*\/?>/gi, "\n");
+    var stripped = withNewlines.replace(/<[^>]+>/g, "");
+    return escapeHtml(stripped).replace(/\n/g, "<br>");
+  }
+
+  function parseSubtitles(rawText) {
+    if (!rawText) { return []; }
+    var clean = String(rawText).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    var lines = clean.split("\n");
+    var cues = [];
+    var i = 0;
+    var n = lines.length;
+    while (i < n) {
+      var line = lines[i].replace(/^\s+|\s+$/g, "");
+      if (!line || line.indexOf("WEBVTT") === 0 || line.indexOf("NOTE") === 0 ||
+          line.indexOf("STYLE") === 0 || line.indexOf("REGION") === 0) {
+        if (line.indexOf("NOTE") === 0 || line.indexOf("STYLE") === 0 || line.indexOf("REGION") === 0) {
+          i++;
+          while (i < n && lines[i].replace(/^\s+|\s+$/g, "") !== "") { i++; }
+        }
+        i++;
+        continue;
+      }
+      var arrowIdx = line.indexOf("-->");
+      if (arrowIdx === -1) {
+        i++;
+        continue;
+      }
+      var leftPart = line.substring(0, arrowIdx);
+      var rightPart = line.substring(arrowIdx + 3);
+      var startSec = parseSubTimestamp(leftPart);
+      var endSec = parseSubTimestamp(rightPart);
+      i++;
+      var textLines = [];
+      while (i < n) {
+        var cur = lines[i];
+        if (cur.replace(/^\s+|\s+$/g, "") === "") {
+          break;
+        }
+        textLines.push(cur);
+        i++;
+      }
+      if (!isNaN(startSec) && !isNaN(endSec) && endSec > startSec && textLines.length > 0) {
+        cues.push({
+          startSec: startSec,
+          endSec: endSec,
+          html: formatCueHtml(textLines)
+        });
+      }
+      i++;
+    }
+    return cues;
+  }
+
+  function updateSubtitleControlsUi() {
+    var toggleBtn = el("subToggleBtn");
+    var sizeBtn = el("subSizeBtn");
+    var resetBtn = el("subDelayResetBtn");
+    var statusEl = el("subStatusLabel");
+    if (toggleBtn) {
+      toggleBtn.innerHTML = subEnabled ? "CC: ON" : "CC: OFF";
+      toggleBtn.className = (subEnabled && activeSubCues.length > 0) ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+    }
+    if (sizeBtn) {
+      sizeBtn.innerHTML = "Size: " + subSize.toUpperCase();
+    }
+    if (resetBtn) {
+      var offStr = (subOffsetSec > 0 ? "+" : "") + subOffsetSec.toFixed(1) + "s";
+      resetBtn.innerHTML = "Sync: " + offStr;
+    }
+    if (statusEl) {
+      if (activeSubCues.length > 0) {
+        statusEl.innerHTML = escapeHtml(activeSubName + " (" + activeSubCues.length + " cues)");
+      } else if (activeSubName) {
+        statusEl.innerHTML = escapeHtml("No cues parsed in " + activeSubName);
+      } else {
+        statusEl.innerHTML = "No subtitle loaded";
+      }
+    }
+  }
+
+  function updateSubtitleOverlay() {
+    var vid = el("activeVideoEl");
+    var overlay = el("subOverlay");
+    var pill = el("subCueText");
+    if (!vid || !overlay || !pill) {
+      return;
+    }
+    if (!subEnabled || activeSubCues.length === 0) {
+      overlay.style.display = "none";
+      pill.innerHTML = "";
+      return;
+    }
+    var t = (vid.currentTime || 0) - subOffsetSec;
+    var matches = [];
+    var idx, c;
+    for (idx = 0; idx < activeSubCues.length; idx++) {
+      c = activeSubCues[idx];
+      if (t >= c.startSec && t <= c.endSec) {
+        matches.push(c.html);
+      }
+    }
+    if (matches.length > 0) {
+      pill.className = "sub-cue-pill sub-sz-" + subSize;
+      pill.innerHTML = matches.join("<br>");
+      overlay.style.display = "block";
+    } else {
+      overlay.style.display = "none";
+      pill.innerHTML = "";
+    }
+  }
+
+  function applyParsedSubtitles(subName, rawContent) {
+    activeSubName = subName || "Subtitle";
+    activeSubCues = parseSubtitles(rawContent);
+    subEnabled = activeSubCues.length > 0;
+    updateSubtitleControlsUi();
+    updateSubtitleOverlay();
+  }
+
+  function loadHostSubtitleFile(subPath, subName) {
+    if (!subPath) { return; }
+    var statusEl = el("subStatusLabel");
+    if (statusEl) {
+      statusEl.innerHTML = "Loading " + escapeHtml(subName || "subtitle") + "...";
+    }
+    xhrRequest("GET", previewUrl(subPath), null, null, function(txt) {
+      applyParsedSubtitles(subName || subPath, txt);
+      setStatus("Loaded subtitle: " + (subName || subPath));
+    }, function() {
+      if (statusEl) {
+        statusEl.innerHTML = "Failed loading subtitle.";
+      }
+      setStatus("Could not load subtitle file.");
+    });
+  }
+
+  function renderSubtitleCandidates(candidates) {
+    var box = el("subCandList");
+    if (!box) { return; }
+    if (!candidates || candidates.length === 0) {
+      box.innerHTML = '<span class="util-note">No .srt or .vtt subtitle files found in this host folder. Pick a file from your device below.</span>';
+      return;
+    }
+    var html = "";
+    var i, c, cls;
+    for (i = 0; i < candidates.length; i++) {
+      c = candidates[i];
+      cls = c.matched ? "btn btn-sm btn-green" : "btn btn-sm btn-slate";
+      html += '<button type="button" class="' + cls + '" data-sub-path="' + escapeHtml(c.path) + '" data-sub-name="' + escapeHtml(c.name) + '">' +
+        escapeHtml(c.name) + (c.matched ? " (Match)" : "") + '</button>';
+    }
+    box.innerHTML = html;
+  }
+
+  function discoverSubtitlesForVideo(videoPath) {
+    xhrRequest("GET", "/api/subtitles?path=" + encodeURIComponent(videoPath), null, null, function(text) {
+      if (activeViewerPath !== videoPath) { return; }
+      try {
+        var parsed = JSON.parse(text);
+        renderSubtitleCandidates(parsed.candidates || []);
+        if (parsed.autoMatch) {
+          loadHostSubtitleFile(parsed.autoMatch, parsed.autoMatchName || parsed.autoMatch);
+        } else {
+          updateSubtitleControlsUi();
+        }
+      } catch (e) {
+        updateSubtitleControlsUi();
+      }
+    }, function() {
+      renderSubtitleCandidates([]);
+      updateSubtitleControlsUi();
+    });
+  }
+
+  function wireVideoSubtitleEvents() {
+    var vid = el("activeVideoEl");
+    if (vid) {
+      vid.ontimeupdate = updateSubtitleOverlay;
+      vid.onseeked = updateSubtitleOverlay;
+    }
+    var toggleBtn = el("subToggleBtn");
+    if (toggleBtn) {
+      toggleBtn.onclick = function() {
+        subEnabled = !subEnabled;
+        updateSubtitleControlsUi();
+        updateSubtitleOverlay();
+      };
+    }
+    var sizeBtn = el("subSizeBtn");
+    if (sizeBtn) {
+      sizeBtn.onclick = function() {
+        var next = (subSize === "sm") ? "md" : ((subSize === "md") ? "lg" : "sm");
+        saveSubSize(next);
+        updateSubtitleControlsUi();
+        updateSubtitleOverlay();
+      };
+    }
+    var backBtn = el("subDelayBackBtn");
+    if (backBtn) {
+      backBtn.onclick = function() {
+        subOffsetSec = Math.round((subOffsetSec - 0.5) * 10) / 10;
+        updateSubtitleControlsUi();
+        updateSubtitleOverlay();
+      };
+    }
+    var resetBtn = el("subDelayResetBtn");
+    if (resetBtn) {
+      resetBtn.onclick = function() {
+        subOffsetSec = 0;
+        updateSubtitleControlsUi();
+        updateSubtitleOverlay();
+      };
+    }
+    var fwdBtn = el("subDelayFwdBtn");
+    if (fwdBtn) {
+      fwdBtn.onclick = function() {
+        subOffsetSec = Math.round((subOffsetSec + 0.5) * 10) / 10;
+        updateSubtitleControlsUi();
+        updateSubtitleOverlay();
+      };
+    }
+  }
+
   function playHostTrack(filePath, fileName) {
     var body = "path=" + encodeURIComponent(filePath) + "&dir=" + encodeURIComponent(currentPath);
     sendAudioCommand("play", body, "Playing on host");
@@ -1740,16 +2725,38 @@ object WebUiTemplate {
     }
     var stage = el("viewerStage");
     var zoomBtn = el("toggleZoomBtn");
+    var addSubBtn = el("addSubtitleBtn");
+    var maxBtn = el("viewerMaxBtn");
     activeViewerPath = filePath;
     activeViewerName = fileName;
     stopMediaPlayback();
+    resetSubtitleState();
+    viewerMaximized = false;
+    applyViewerMaximizeState();
     zoomBtn.style.display = "none";
+    addSubBtn.style.display = "none";
+    maxBtn.style.display = "none";
     el("viewerTitle").innerHTML = escapeHtml(fileName);
     el("viewerDownloadBtn").setAttribute("href", downloadUrl(filePath));
     if (kind === "video") {
+      addSubBtn.style.display = "inline-block";
+      maxBtn.style.display = "inline-block";
       stage.innerHTML =
         '<div class="now-playing">Streaming Video: ' + escapeHtml(fileName) + '</div>' +
-        '<video id="activeVideoEl" class="viewer-video" controls="controls" playsinline="playsinline" webkit-playsinline="webkit-playsinline" preload="metadata" src="' + escapeHtml(streamUrl(filePath)) + '"></video>';
+        '<div class="video-stage-wrap">' +
+          '<video id="activeVideoEl" class="viewer-video" controls="controls" playsinline="playsinline" webkit-playsinline="webkit-playsinline" preload="metadata" src="' + escapeHtml(streamUrl(filePath)) + '"></video>' +
+          '<div class="sub-overlay" id="subOverlay"><span class="sub-cue-pill sub-sz-' + subSize + '" id="subCueText"></span></div>' +
+        '</div>' +
+        '<div class="sub-bar" id="subControlsBar">' +
+          '<button type="button" class="btn btn-sm btn-active" id="subToggleBtn">CC: ON</button>' +
+          '<button type="button" class="btn btn-sm btn-slate" id="subSizeBtn">Size: ' + subSize.toUpperCase() + '</button>' +
+          '<button type="button" class="btn btn-sm btn-slate" id="subDelayBackBtn">-0.5s</button>' +
+          '<button type="button" class="btn btn-sm btn-slate" id="subDelayResetBtn">Sync: 0.0s</button>' +
+          '<button type="button" class="btn btn-sm btn-slate" id="subDelayFwdBtn">+0.5s</button>' +
+          '<span class="sub-status-text" id="subStatusLabel">Checking subtitles...</span>' +
+        '</div>';
+      wireVideoSubtitleEvents();
+      discoverSubtitlesForVideo(filePath);
       var vid = el("activeVideoEl");
       if (vid && vid.play) {
         try { vid.play(); } catch (e) {}
@@ -1778,6 +2785,11 @@ object WebUiTemplate {
   }
   function closeViewer() {
     stopMediaPlayback();
+    resetSubtitleState();
+    viewerMaximized = false;
+    applyViewerMaximizeState();
+    el("addSubtitleBtn").style.display = "none";
+    el("viewerMaxBtn").style.display = "none";
     activeViewerPath = "";
     activeViewerName = "";
     el("viewerModal").style.display = "none";
@@ -1914,6 +2926,38 @@ object WebUiTemplate {
     el("hostUtilitiesBody").style.display = hostToolsOpen ? "block" : "none";
     el("hostToolsToggleBtn").innerHTML = hostToolsOpen ? "Hide Tools" : "Show Tools";
   };
+  el("telemetryToggleBtn").onclick = function() {
+    telemetryOpen = !telemetryOpen;
+    el("telemetryCard").style.display = telemetryOpen ? "block" : "none";
+    el("telemetryToggleBtn").className = telemetryOpen ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+    if (telemetryOpen) {
+      refreshStats();
+    }
+  };
+  el("screenAwakeBtn").onclick = function() {
+    sendHostCommand("POST", "screen", "");
+  };
+  el("mediaVolDownBtn").onclick = function() { sendHostCommand("POST", "volumes", "stream=media&delta=-1"); };
+  el("mediaVolUpBtn").onclick = function() { sendHostCommand("POST", "volumes", "stream=media&delta=1"); };
+  el("ringVolDownBtn").onclick = function() { sendHostCommand("POST", "volumes", "stream=ring&delta=-1"); };
+  el("ringVolUpBtn").onclick = function() { sendHostCommand("POST", "volumes", "stream=ring&delta=1"); };
+  el("alarmVolDownBtn").onclick = function() { sendHostCommand("POST", "volumes", "stream=alarm&delta=-1"); };
+  el("alarmVolUpBtn").onclick = function() { sendHostCommand("POST", "volumes", "stream=alarm&delta=1"); };
+  el("ringerNormalBtn").onclick = function() { sendHostCommand("POST", "ringer", "mode=normal"); };
+  el("ringerVibrateBtn").onclick = function() { sendHostCommand("POST", "ringer", "mode=vibrate"); };
+  el("ringerSilentBtn").onclick = function() { sendHostCommand("POST", "ringer", "mode=silent"); };
+  el("sendAlertBtn").onclick = function() {
+    var title = el("alertTitleInput").value || "";
+    var msg = el("alertMsgInput").value || "";
+    sendHostCommand("POST", "alert", "title=" + encodeURIComponent(title) + "&message=" + encodeURIComponent(msg), function(parsed) {
+      if (parsed.ok) {
+        el("alertMsgInput").value = "";
+      }
+    });
+  };
+  el("clearAlertBtn").onclick = function() {
+    sendHostCommand("POST", "alert", "clear=1");
+  };
   el("torchBtn").onclick = function() {
     sendHostCommand("POST", "torch", "");
   };
@@ -1969,6 +3013,14 @@ object WebUiTemplate {
       openViewer(lastSnapPath, lastSnapName);
     }
   };
+  el("viewListBtn").onclick = function() {
+    saveViewMode("list");
+    renderRows(currentItemsCache);
+  };
+  el("viewGridBtn").onclick = function() {
+    saveViewMode("grid");
+    renderRows(currentItemsCache);
+  };
   /* Wire File & Explorer Controls */
   el("refreshStatsBtn").onclick = function() {
     refreshStats();
@@ -2012,6 +3064,41 @@ object WebUiTemplate {
       btn.innerHTML = "Fit Screen";
     }
   };
+  el("addSubtitleBtn").onclick = function() {
+    subPickerOpen = !subPickerOpen;
+    el("subtitlePickerBox").style.display = subPickerOpen ? "block" : "none";
+    el("addSubtitleBtn").className = subPickerOpen ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+  };
+  el("viewerMaxBtn").onclick = function() {
+    viewerMaximized = !viewerMaximized;
+    applyViewerMaximizeState();
+  };
+  el("clearSubtitleBtn").onclick = function() {
+    activeSubCues = [];
+    activeSubName = "";
+    el("subLocalFileInput").value = "";
+    updateSubtitleControlsUi();
+    updateSubtitleOverlay();
+  };
+  el("subLocalFileInput").onchange = function() {
+    var fInput = el("subLocalFileInput");
+    if (!fInput.files || fInput.files.length === 0) { return; }
+    var file = fInput.files[0];
+    if (!window.FileReader) {
+      setStatus("This browser cannot read local subtitle files directly; upload it to the host folder first.");
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = function(ev) {
+      var res = ev && ev.target ? ev.target.result : "";
+      applyParsedSubtitles(file.name || "Local subtitle", res || "");
+      subPickerOpen = false;
+      el("subtitlePickerBox").style.display = "none";
+      el("addSubtitleBtn").className = "btn btn-sm btn-slate";
+      setStatus("Loaded subtitle: " + (file.name || "Local file"));
+    };
+    reader.readAsText(file);
+  };
   el("viewerDeleteBtn").onclick = function() {
     performDelete(activeViewerPath, activeViewerName, true);
   };
@@ -2023,6 +3110,15 @@ object WebUiTemplate {
     var node = e.target || e.srcElement;
     while (node && node !== document) {
       if (node.getAttribute) {
+        var subPath = node.getAttribute("data-sub-path");
+        if (subPath) {
+          var subName = node.getAttribute("data-sub-name") || subPath;
+          loadHostSubtitleFile(subPath, subName);
+          subPickerOpen = false;
+          el("subtitlePickerBox").style.display = "none";
+          el("addSubtitleBtn").className = "btn btn-sm btn-slate";
+          return;
+        }
         var navTarget = node.getAttribute("data-nav");
         if (navTarget) {
           if (e.preventDefault) { e.preventDefault(); }
@@ -2061,10 +3157,12 @@ object WebUiTemplate {
   } else {
     loadDirectory(currentPath, "");
   }
+  refreshStats();
   pollAudioStatus();
   pollHostStatus();
   window.setInterval(pollAudioStatus, 1500);
   window.setInterval(pollHostStatus, 3000);
+  window.setInterval(refreshStats, 5000);
 })();
 </script>
 </body>
