@@ -12,6 +12,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.lanfilebox.HostAudioManager
 import com.example.lanfilebox.HostAudioStatus
 import com.example.lanfilebox.HostPlaybackState
+import com.example.lanfilebox.HostUtilitiesManager
+import com.example.lanfilebox.HostUtilitiesStatus
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,11 +34,13 @@ data class MainUiState(
   val portError: String? = null,
   val storagePermissionGranted: Boolean = false,
   val notificationPermissionGranted: Boolean = true,
+  val cameraPermissionGranted: Boolean = false,
   val batteryOptimizationIgnored: Boolean = false,
   val showQrCode: Boolean = true,
   val showSetupGuide: Boolean = false,
   val rootPresets: List<RootPreset> = emptyList(),
   val hostAudio: HostAudioStatus = HostAudioStatus(),
+  val hostUtilities: HostUtilitiesStatus = HostUtilitiesStatus(),
 ) {
   val activeDisplayUrl: String
     get() {
@@ -71,6 +75,12 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch {
       HostAudioManager.statusState.collect { audio ->
         _uiState.update { it.copy(hostAudio = audio) }
+      }
+    }
+    HostUtilitiesManager.init(appContext)
+    viewModelScope.launch {
+      HostUtilitiesManager.statusState.collect { utils ->
+        _uiState.update { it.copy(hostUtilities = utils) }
       }
     }
     ensureAutoStartedOnLaunch()
@@ -112,6 +122,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
       portInput = settings.port.toString(),
       storagePermissionGranted = checkStoragePermission(),
       notificationPermissionGranted = checkNotificationPermission(),
+      cameraPermissionGranted = checkCameraPermission(),
       batteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
       rootPresets = buildRootPresets(),
     )
@@ -121,6 +132,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     val currentSettings = prefs.load()
     val ips = NetworkUtils.getLocalIpv4Addresses(appContext)
     val stats = statsProvider.getStats(File(currentSettings.rootPath))
+    HostUtilitiesManager.init(appContext)
     _uiState.update {
       it.copy(
         settings = currentSettings,
@@ -128,6 +140,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         discoveredIps = ips,
         storagePermissionGranted = checkStoragePermission(),
         notificationPermissionGranted = checkNotificationPermission(),
+        cameraPermissionGranted = checkCameraPermission(),
         batteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
       )
     }
@@ -242,6 +255,30 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     HostAudioManager.stop(appContext, clearQueue = false)
   }
 
+  fun toggleShuffle() {
+    HostAudioManager.toggleShuffle(appContext)
+  }
+
+  fun cycleRepeat() {
+    HostAudioManager.cycleRepeat(appContext)
+  }
+
+  fun toggleTorch() {
+    HostUtilitiesManager.toggleTorch(appContext)
+  }
+
+  fun toggleRing() {
+    HostUtilitiesManager.toggleRing(appContext)
+  }
+
+  fun vibrateHost() {
+    HostUtilitiesManager.vibrate(appContext)
+  }
+
+  fun syncClipboardFromForeground() {
+    HostUtilitiesManager.syncClipboardFromForeground(appContext)
+  }
+
   private fun checkStoragePermission(): Boolean {
     return ServerPreferences.hasSharedStorageWriteAccess(appContext)
   }
@@ -253,6 +290,11 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     } else {
       true
     }
+  }
+
+  private fun checkCameraPermission(): Boolean {
+    return ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA) ==
+      PackageManager.PERMISSION_GRANTED
   }
 
   private fun checkBatteryOptimizationIgnored(): Boolean {

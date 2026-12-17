@@ -19,6 +19,12 @@ enum class HostPlaybackState {
   PAUSED,
 }
 
+enum class RepeatMode {
+  OFF,
+  ALL,
+  ONE,
+}
+
 data class HostAudioStatus(
   val state: HostPlaybackState = HostPlaybackState.STOPPED,
   val trackName: String = "",
@@ -28,6 +34,8 @@ data class HostAudioStatus(
   val queueIndex: Int = -1,
   val queueCount: Int = 0,
   val volumePercent: Int = 70,
+  val shuffleEnabled: Boolean = false,
+  val repeatMode: RepeatMode = RepeatMode.OFF,
   val error: String = "",
 )
 
@@ -43,9 +51,12 @@ object HostAudioManager {
   private val lock = Any()
   private var mediaPlayer: MediaPlayer? = null
   private var activeRootDir: File? = null
+  private var orderedQueue: List<File> = emptyList()
   private var queue: List<File> = emptyList()
   private var queueIndex: Int = -1
   private var currentState: HostPlaybackState = HostPlaybackState.STOPPED
+  private var shuffleEnabled: Boolean = false
+  private var repeatMode: RepeatMode = RepeatMode.OFF
   private var currentError: String = ""
   private var cachedDurationMs: Int = 0
   private var appContextRef: Context? = null
@@ -128,9 +139,16 @@ object HostAudioManager {
         val folderQueue = scanFolderAudioFiles(targetFile.parentFile)
         val newQueue = if (folderQueue.isNotEmpty()) folderQueue else listOf(targetFile)
         val targetCanonical = targetFile.canonicalPath
-        val foundIdx = newQueue.indexOfFirst { it.canonicalPath == targetCanonical }
-        queue = newQueue
-        queueIndex = if (foundIdx >= 0) foundIdx else 0
+        orderedQueue = newQueue
+        if (shuffleEnabled) {
+          val others = newQueue.filter { it.canonicalPath != targetCanonical }.shuffled()
+          queue = listOf(targetFile) + others
+          queueIndex = 0
+        } else {
+          val foundIdx = newQueue.indexOfFirst { it.canonicalPath == targetCanonical }
+          queue = newQueue
+          queueIndex = if (foundIdx >= 0) foundIdx else 0
+        }
         return startQueueIndexLocked(appCtx, queueIndex)
       }
 
@@ -154,7 +172,8 @@ object HostAudioManager {
         return 404 to toJson(st, ok = false)
       }
 
-      queue = initialQueue
+      orderedQueue = initialQueue
+      queue = if (shuffleEnabled) initialQueue.shuffled() else initialQueue
       queueIndex = 0
       return startQueueIndexLocked(appCtx, 0)
     }
@@ -295,6 +314,104 @@ object HostAudioManager {
     }
   }
 
+  fun toggleShuffle(context: Context): Pair<Int, String> {
+    synchronized(lock) {
+      val appCtx = context.applicationContext
+      appContextRef = appCtx
+      shuffleEnabled = !shuffleEnabled
+      val currentTrack = queue.getOrNull(queueIndex)
+      if (orderedQueue.isNotEmpty()) {
+        if (shuffleEnabled) {
+          if (currentTrack != null) {
+            val currentCanonical = currentTrack.canonicalPath
+            val rest = orderedQueue.filter { it.canonicalPath != currentCanonical }.shuffled()
+            queue = listOf(currentTrack) + rest
+            queueIndex = 0
+          } else {
+            queue = orderedQueue.shuffled()
+            queueIndex = 0
+          }
+        } else {
+          queue = orderedQueue
+          queueIndex =
+            if (currentTrack != null) {
+              val currentCanonical = currentTrack.canonicalPath
+              queue.indexOfFirst { it.canonicalPath == currentCanonical }.coerceAtLeast(0)
+            } else {
+              0
+            }
+        }
+      }
+      currentError = ""
+      val st = buildStatusLocked(appCtx)
+      _statusState.value = st
+      return 200 to toJson(st, ok = true)
+    }
+  }
+
+  fun cycleRepeat(context: Context): Pair<Int, String> {
+    synchronized(lock) {
+      val appCtx = context.applicationContext
+      appContextRef = appCtx
+      repeatMode =
+        when (repeatMode) {
+          RepeatMode.OFF -> RepeatMode.ALL
+          RepeatMode.ALL -> RepeatMode.ONE
+          RepeatMode.ONE -> RepeatMode.OFF
+        }
+      currentError = ""
+      val st = buildStatusLocked(appCtx)
+      _statusState.value = st
+      return 200 to toJson(st, ok = true)
+    }
+  }
+
+  fun selectTrack(context: Context, index: Int): Pair<Int, String> {
+    synchronized(lock) {
+      val appCtx = context.applicationContext
+      appContextRef = appCtx
+      if (queue.isEmpty()) {
+        currentError = "Music queue is empty. Tap Play Music first."
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        return 404 to toJson(st, ok = false)
+      }
+      if (index !in queue.indices) {
+        currentError = "Track index out of range."
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        return 404 to toJson(st, ok = false)
+      }
+      return startQueueIndexLocked(appCtx, index)
+    }
+  }
+
+  fun getQueueJson(context: Context): String {
+    synchronized(lock) {
+      appContextRef = context.applicationContext
+      val root = activeRootDir
+      val sb = StringBuilder(queue.size * 80 + 64)
+      sb.append("{\"ok\":true")
+      sb.append(",\"shuffle\":").append(shuffleEnabled)
+      sb.append(",\"repeat\":\"").append(repeatToString(repeatMode)).append('"')
+      sb.append(",\"queueIndex\":").append(queueIndex)
+      sb.append(",\"items\":[")
+      queue.forEachIndexed { idx, file ->
+        if (idx > 0) sb.append(',')
+        val relPath =
+          if (root != null) runCatching { StorageOperations.toRelativeWebPath(root, file) }.getOrDefault("")
+          else ""
+        sb.append("{\"index\":").append(idx)
+        sb.append(",\"name\":\"").append(escapeJson(file.name)).append('"')
+        sb.append(",\"path\":\"").append(escapeJson(relPath)).append('"')
+        sb.append(",\"current\":").append(idx == queueIndex)
+        sb.append('}')
+      }
+      sb.append("]}")
+      return sb.toString()
+    }
+  }
+
   fun stop(context: Context? = null, clearQueue: Boolean = false): Pair<Int, String> {
     synchronized(lock) {
       val appCtx = context?.applicationContext ?: appContextRef
@@ -303,6 +420,7 @@ object HostAudioManager {
       currentError = ""
       cachedDurationMs = 0
       if (clearQueue) {
+        orderedQueue = emptyList()
         queue = emptyList()
         queueIndex = -1
       }
@@ -378,12 +496,21 @@ object HostAudioManager {
       player.setOnCompletionListener { completedPlayer ->
         synchronized(lock) {
           if (mediaPlayer !== completedPlayer) return@synchronized
-          if (queueIndex + 1 < queue.size) {
-            startQueueIndexLocked(appCtx, queueIndex + 1)
-          } else {
-            runCatching { completedPlayer.seekTo(0) }
-            currentState = HostPlaybackState.STOPPED
-            publishLocked(appCtx)
+          when {
+            repeatMode == RepeatMode.ONE -> {
+              startQueueIndexLocked(appCtx, queueIndex)
+            }
+            queueIndex + 1 < queue.size -> {
+              startQueueIndexLocked(appCtx, queueIndex + 1)
+            }
+            repeatMode == RepeatMode.ALL && queue.isNotEmpty() -> {
+              startQueueIndexLocked(appCtx, 0)
+            }
+            else -> {
+              runCatching { completedPlayer.seekTo(0) }
+              currentState = HostPlaybackState.STOPPED
+              publishLocked(appCtx)
+            }
           }
         }
       }
@@ -502,9 +629,18 @@ object HostAudioManager {
       queueIndex = queueIndex,
       queueCount = queue.size,
       volumePercent = volumePct,
+      shuffleEnabled = shuffleEnabled,
+      repeatMode = repeatMode,
       error = currentError,
     )
   }
+
+  private fun repeatToString(mode: RepeatMode): String =
+    when (mode) {
+      RepeatMode.OFF -> "off"
+      RepeatMode.ALL -> "all"
+      RepeatMode.ONE -> "one"
+    }
 
   private fun readVolumePercent(appCtx: Context?): Int {
     val ctx = appCtx ?: return 70
@@ -561,6 +697,8 @@ object HostAudioManager {
       append(",\"queueIndex\":").append(status.queueIndex)
       append(",\"queueCount\":").append(status.queueCount)
       append(",\"volumePercent\":").append(status.volumePercent)
+      append(",\"shuffle\":").append(status.shuffleEnabled)
+      append(",\"repeat\":\"").append(repeatToString(status.repeatMode)).append('"')
       append(",\"error\":\"").append(escapeJson(status.error)).append('"')
       append('}')
     }

@@ -246,6 +246,17 @@ object WebUiTemplate {
     background-color: #14532d;
     background-image: none;
   }
+  .btn-amber {
+    background-color: #d97706;
+    background-image: -webkit-linear-gradient(top, #f59e0b 0%, #b45309 100%);
+    background-image: linear-gradient(to bottom, #f59e0b 0%, #b45309 100%);
+    border-color: #92400e;
+    color: #ffffff;
+  }
+  .btn-amber:active {
+    background-color: #78350f;
+    background-image: none;
+  }
   .btn-red {
     background-color: #dc2626;
     background-image: -webkit-linear-gradient(top, #ef4444 0%, #b91c1c 100%);
@@ -259,6 +270,13 @@ object WebUiTemplate {
   .btn-red:active {
     background-color: #7f1d1d;
     background-image: none;
+  }
+  .btn-active {
+    background-color: #0369a1;
+    background-image: -webkit-linear-gradient(top, #0284c7 0%, #0369a1 100%);
+    background-image: linear-gradient(to bottom, #0284c7 0%, #0369a1 100%);
+    border-color: #38bdf8;
+    color: #ffffff;
   }
   /* Host Device Audio Console */
   .player-card {
@@ -309,6 +327,11 @@ object WebUiTemplate {
     border-color: #f59e0b;
     color: #fde68a;
   }
+  .player-badge.alerting {
+    background-color: #7f1d1d;
+    border-color: #ef4444;
+    color: #fecaca;
+  }
   .vol-group {
     display: inline-block;
     background-color: #0e141d;
@@ -358,10 +381,6 @@ object WebUiTemplate {
     color: #f8fafc;
     word-break: break-word;
   }
-  .player-meta {
-    font-size: 12px;
-    color: #8fa3bc;
-  }
   .player-time {
     font-family: "Courier New", Courier, monospace;
     font-size: 13px;
@@ -395,6 +414,85 @@ object WebUiTemplate {
     margin: 0 7px 0 3px;
     vertical-align: middle;
   }
+  .queue-drawer {
+    display: none;
+    margin-top: 10px;
+    background-color: #0d131c;
+    border: 1px solid #243347;
+    border-radius: 7px;
+    max-height: 210px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .queue-row {
+    display: block;
+    padding: 8px 12px;
+    border-bottom: 1px solid #1b2636;
+    color: #cbd5e1;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .queue-row:hover {
+    background-color: #182332;
+  }
+  .queue-row.current {
+    background-color: #133148;
+    color: #7dd3fc;
+    font-weight: bold;
+  }
+  .queue-empty {
+    padding: 12px;
+    color: #778ca6;
+    font-size: 12px;
+    text-align: center;
+  }
+  /* Host Utilities Deck */
+  .util-card {
+    background-color: #141d28;
+    border: 1px solid #28384d;
+    border-radius: 9px;
+    padding: 12px 16px;
+    margin-bottom: 14px;
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.24);
+  }
+  .util-body {
+    margin-top: 10px;
+  }
+  .util-well {
+    background-color: #0e141d;
+    border: 1px solid #223044;
+    border-radius: 7px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+  .util-well:last-child {
+    margin-bottom: 0;
+  }
+  .util-label {
+    font-size: 11px;
+    font-weight: bold;
+    color: #8fa3bc;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    margin-bottom: 7px;
+  }
+  .util-note {
+    font-size: 11px;
+    color: #7c92ad;
+    margin-top: 5px;
+    word-break: break-word;
+  }
+  .select-input {
+    background-color: #0c121a;
+    color: #f1f5f9;
+    border: 1px solid #2f4056;
+    border-radius: 6px;
+    padding: 6px 9px;
+    font-size: 12px;
+    vertical-align: middle;
+    margin-right: 5px;
+    margin-bottom: 4px;
+  }
   /* Two-Column Control Split (Safe Table Layout for iPad 2 Safari) */
   .split-grid {
     display: table;
@@ -420,6 +518,21 @@ object WebUiTemplate {
   .split-col-side .card {
     margin-bottom: 0;
     height: 100%;
+  }
+  .util-split {
+    margin-bottom: 0;
+  }
+  .util-col-left {
+    display: table-cell;
+    width: 48%;
+    vertical-align: top;
+    padding-right: 6px;
+  }
+  .util-col-right {
+    display: table-cell;
+    width: 52%;
+    vertical-align: top;
+    padding-left: 6px;
   }
   /* Breadcrumbs & Search */
   .crumbs {
@@ -466,6 +579,10 @@ object WebUiTemplate {
   .form-table {
     width: 100%;
     border-collapse: collapse;
+    margin-bottom: 6px;
+  }
+  .form-table:last-child {
+    margin-bottom: 0;
   }
   .form-table td {
     padding: 2px;
@@ -479,10 +596,15 @@ object WebUiTemplate {
     border-radius: 6px;
     padding: 8px 11px;
     font-size: 14px;
+    font-family: inherit;
   }
   .txt-input:focus {
     outline: none;
     border-color: #38bdf8;
+  }
+  textarea.txt-input {
+    resize: vertical;
+    min-height: 54px;
   }
   /* Upload Well */
   .upload-well {
@@ -534,6 +656,19 @@ object WebUiTemplate {
     padding: 11px 15px;
     background-color: #182230;
     border-bottom: 1px solid #263549;
+  }
+  .explorer-head-table {
+    display: table;
+    width: 100%;
+  }
+  .explorer-head-left {
+    display: table-cell;
+    vertical-align: middle;
+  }
+  .explorer-head-right {
+    display: table-cell;
+    vertical-align: middle;
+    text-align: right;
   }
   .count-pill {
     display: inline-block;
@@ -763,14 +898,16 @@ object WebUiTemplate {
   @media (max-width: 780px) {
     .topbar-table, .topbar-left, .topbar-right,
     .player-head-table, .player-head-left, .player-head-right,
-    .split-grid, .split-col-main, .split-col-side {
+    .explorer-head-table, .explorer-head-left, .explorer-head-right,
+    .split-grid, .split-col-main, .split-col-side,
+    .util-col-left, .util-col-right {
       display: block;
       width: 100%;
       text-align: left;
       padding-left: 0;
       padding-right: 0;
     }
-    .topbar-right {
+    .topbar-right, .explorer-head-right {
       margin-top: 10px;
     }
     .stat-chip {
@@ -780,7 +917,7 @@ object WebUiTemplate {
     .player-head-right {
       margin-top: 8px;
     }
-    .split-col-main {
+    .split-col-main, .util-col-left {
       margin-bottom: 12px;
     }
     .act-cell {
@@ -830,7 +967,7 @@ object WebUiTemplate {
   </div>
 
   <div class="wrap">
-    <!-- Host Device Audio Remote (Home Screen Play Music & Controls) -->
+    <!-- Host Device Audio Remote (Home Screen Play Music, Shuffle, Repeat & Queue) -->
     <div class="player-card" id="hostAudioCard">
       <div class="player-head-table">
         <div class="player-head-left">
@@ -870,6 +1007,78 @@ object WebUiTemplate {
         <button type="button" class="btn btn-sm btn-slate" id="audioFwdBtn">+15s</button>
         <button type="button" class="btn btn-sm btn-slate" id="audioNextBtn">Next &gt;&gt;</button>
         <button type="button" class="btn btn-sm btn-red" id="audioStopBtn">Stop</button>
+        <span class="ctrl-divider"></span>
+        <button type="button" class="btn btn-sm btn-slate" id="audioShuffleBtn">Shuffle: OFF</button>
+        <button type="button" class="btn btn-sm btn-slate" id="audioRepeatBtn">Repeat: OFF</button>
+        <button type="button" class="btn btn-sm btn-slate" id="audioQueueToggleBtn">Queue</button>
+      </div>
+
+      <div class="queue-drawer" id="audioQueueDrawer">
+        <div class="queue-empty">Loading queue...</div>
+      </div>
+    </div>
+
+    <!-- Host Utilities & Camera Snapshot Deck -->
+    <div class="util-card" id="hostUtilitiesCard">
+      <div class="player-head-table" style="margin-bottom:0;">
+        <div class="player-head-left">
+          <span class="card-title">Remote Host Controls</span>
+          <span class="player-badge" id="hostStatusBadge">READY</span>
+          <span class="section-hint">Find phone, clipboard, voice &amp; snapshot</span>
+        </div>
+        <div class="player-head-right">
+          <button type="button" class="btn btn-sm btn-slate" id="hostToolsToggleBtn">Hide Tools</button>
+        </div>
+      </div>
+
+      <div class="util-body" id="hostUtilitiesBody">
+        <div class="split-grid util-split">
+          <div class="util-col-left">
+            <div class="util-well">
+              <div class="util-label">Find Host Device</div>
+              <button type="button" class="btn btn-sm btn-slate" id="torchBtn">Flashlight: OFF</button>
+              <button type="button" class="btn btn-sm btn-amber" id="ringBtn">Ring Host</button>
+              <button type="button" class="btn btn-sm btn-slate" id="vibrateBtn">Vibrate</button>
+            </div>
+            <div class="util-well">
+              <div class="util-label">Remote Camera Snapshot</div>
+              <select id="snapLensSelect" class="select-input">
+                <option value="back">Back Camera</option>
+                <option value="front">Front Camera</option>
+              </select>
+              <button type="button" class="btn btn-sm btn-slate" id="snapFlashBtn">Flash: OFF</button>
+              <button type="button" class="btn btn-sm btn-green" id="snapBtn">Take Photo</button>
+              <button type="button" class="btn btn-sm" id="viewLastSnapBtn" style="display:none;">View Photo</button>
+              <div class="util-note" id="snapNoteLabel">Saves JPEG into current folder (host Camera permission needed).</div>
+            </div>
+          </div>
+
+          <div class="util-col-right">
+            <div class="util-well">
+              <div class="util-label">Shared Wi-Fi Clipboard Sync</div>
+              <textarea id="clipboardInput" class="txt-input" rows="2" placeholder="Paste or pull clipboard text between iPad and host..."></textarea>
+              <div style="margin-top:6px;">
+                <button type="button" class="btn btn-sm btn-slate" id="pullClipBtn">Pull from Host</button>
+                <button type="button" class="btn btn-sm" id="pushClipBtn">Push to Host</button>
+              </div>
+              <div class="util-note" id="clipboardNoteLabel">Sync snippets in either direction over Wi-Fi.</div>
+            </div>
+            <div class="util-well">
+              <div class="util-label">Speak Text Aloud on Host (TTS)</div>
+              <table class="form-table">
+                <tr>
+                  <td>
+                    <input type="text" id="ttsInput" class="txt-input" placeholder="Type announcement for host speaker...">
+                  </td>
+                  <td class="act-cell" style="padding-left:6px;">
+                    <button type="button" class="btn btn-sm btn-green" id="ttsSpeakBtn">Speak</button>
+                    <button type="button" class="btn btn-sm btn-red" id="ttsStopBtn">Silence</button>
+                  </td>
+                </tr>
+              </table>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -878,8 +1087,8 @@ object WebUiTemplate {
       <div class="split-col-main">
         <div class="card">
           <div class="section-head">
-            <span class="card-title">Browse &amp; Search</span>
-            <span class="section-hint">Navigate folders or filter by filename</span>
+            <span class="card-title">Browse, Create &amp; Search</span>
+            <span class="section-hint">Navigate folders, create directories, or search</span>
           </div>
           <div class="crumbs" id="breadcrumbBar"></div>
           <table class="form-table">
@@ -890,6 +1099,16 @@ object WebUiTemplate {
               <td class="act-cell" style="padding-left:6px;">
                 <button type="button" class="btn" id="searchBtn">Search</button>
                 <button type="button" class="btn btn-slate" id="resetBtn">Reset</button>
+              </td>
+            </tr>
+          </table>
+          <table class="form-table">
+            <tr>
+              <td>
+                <input type="text" id="newFolderInput" class="txt-input" placeholder="New folder name in current directory...">
+              </td>
+              <td class="act-cell" style="padding-left:6px;">
+                <button type="button" class="btn btn-green" id="newFolderBtn">New Folder</button>
               </td>
             </tr>
           </table>
@@ -921,9 +1140,16 @@ object WebUiTemplate {
     <!-- Files & Folders Table -->
     <div class="card table-card">
       <div class="explorer-head">
-        <span class="card-title">Files &amp; Folders</span>
-        <span class="count-pill" id="itemCountBadge">0 items</span>
-        <span class="section-hint">Tap folder to open &bull; Tap audio to play on host</span>
+        <div class="explorer-head-table">
+          <div class="explorer-head-left">
+            <span class="card-title">Files &amp; Folders</span>
+            <span class="count-pill" id="itemCountBadge">0 items</span>
+            <span class="section-hint">Tap folder to open &bull; Tap audio to play on host</span>
+          </div>
+          <div class="explorer-head-right">
+            <a class="btn btn-sm btn-slate" id="downloadCurrentZipBtn" href="/download-zip?path=%2F">Download Folder ZIP</a>
+          </div>
+        </div>
       </div>
       <div class="table-scroll">
         <table class="data-table">
@@ -965,6 +1191,12 @@ object WebUiTemplate {
   var currentQuery = "";
   var activeViewerPath = "";
   var activeViewerName = "";
+  var queueDrawerOpen = false;
+  var lastRenderedTrackPath = "";
+  var snapFlashOn = false;
+  var lastSnapPath = "";
+  var lastSnapName = "";
+  var hostToolsOpen = true;
   var initialItems = [];
   try {
     initialItems = JSON.parse('$safeItemsJson');
@@ -1065,6 +1297,9 @@ object WebUiTemplate {
   function downloadUrl(filePath) {
     return "/download?path=" + encodeURIComponent(filePath);
   }
+  function zipUrl(dirPath) {
+    return "/download-zip?path=" + encodeURIComponent(dirPath);
+  }
   function renderBreadcrumbs(path) {
     var clean = path || "/";
     if (clean.charAt(0) !== "/") {
@@ -1087,6 +1322,7 @@ object WebUiTemplate {
     }
     el("breadcrumbBar").innerHTML = html;
     el("hostLocationLabel").innerHTML = "Folder: " + escapeHtml(clean);
+    el("downloadCurrentZipBtn").setAttribute("href", zipUrl(clean));
   }
   function renderRows(items) {
     var tbody = el("fileListBody");
@@ -1121,7 +1357,9 @@ object WebUiTemplate {
       modLabel = item.modified || "-";
       kind = isDir ? "none" : getMediaKind(name);
       actions = "";
-      if (!isDir) {
+      if (isDir) {
+        actions += '<a class="btn btn-sm btn-slate" href="' + escapeHtml(zipUrl(itemPath)) + '">ZIP</a>';
+      } else {
         if (kind === "audio") {
           actions += '<button type="button" class="btn btn-sm btn-green" data-host-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Play on Host</button>';
         } else if (kind !== "none") {
@@ -1130,6 +1368,7 @@ object WebUiTemplate {
         }
         actions += '<a class="btn btn-sm" href="' + escapeHtml(downloadUrl(itemPath)) + '">Download</a>';
       }
+      actions += '<button type="button" class="btn btn-sm btn-slate" data-rename="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Rename</button>';
       actions += '<button type="button" class="btn btn-sm btn-red" data-del="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Delete</button>';
       html += '<tr>';
       if (isDir) {
@@ -1217,6 +1456,42 @@ object WebUiTemplate {
       setStatus("Stats refresh failed (HTTP " + code + ").");
     });
   }
+  function createFolderAction() {
+    var input = el("newFolderInput");
+    var folderName = (input.value || "").replace(/^\s+|\s+$/g, "");
+    if (!folderName) {
+      setStatus("Enter a folder name first.");
+      return;
+    }
+    var body = "path=" + encodeURIComponent(currentPath) + "&name=" + encodeURIComponent(folderName);
+    xhrRequest("POST", "/api/mkdir", body, "application/x-www-form-urlencoded", function() {
+      input.value = "";
+      setStatus('Created folder "' + folderName + '".');
+      loadDirectory(currentPath, currentQuery);
+    }, function(code, respText) {
+      setStatus(extractErrorText(respText, "Could not create folder (HTTP " + code + ")."));
+    });
+  }
+  function performRename(filePath, oldName) {
+    if (!filePath) {
+      return;
+    }
+    var nextName = window.prompt('Rename "' + oldName + '" to:', oldName);
+    if (nextName === null) {
+      return;
+    }
+    nextName = nextName.replace(/^\s+|\s+$/g, "");
+    if (!nextName || nextName === oldName) {
+      return;
+    }
+    var body = "path=" + encodeURIComponent(filePath) + "&newName=" + encodeURIComponent(nextName);
+    xhrRequest("POST", "/api/rename", body, "application/x-www-form-urlencoded", function() {
+      setStatus('Renamed "' + oldName + '" to "' + nextName + '".');
+      loadDirectory(currentPath, currentQuery);
+    }, function(code, respText) {
+      setStatus(extractErrorText(respText, "Rename failed (HTTP " + code + ")."));
+    });
+  }
   function stopMediaPlayback() {
     var stage = el("viewerStage");
     var videos = stage.getElementsByTagName("video");
@@ -1237,6 +1512,7 @@ object WebUiTemplate {
   }
   var activeAudioDurationMs = 0;
   var audioPollBusy = false;
+  var hostPollBusy = false;
   function formatTimeMs(ms) {
     if (typeof ms !== "number" || isNaN(ms) || ms < 0) {
       return "00:00";
@@ -1245,6 +1521,33 @@ object WebUiTemplate {
     var min = Math.floor(totalSec / 60);
     var sec = totalSec % 60;
     return (min < 10 ? "0" : "") + min + ":" + (sec < 10 ? "0" : "") + sec;
+  }
+  function loadAudioQueue() {
+    if (!queueDrawerOpen) {
+      return;
+    }
+    xhrRequest("GET", "/api/audio/queue", null, null, function(text) {
+      try {
+        var parsed = JSON.parse(text);
+        var items = parsed.items || [];
+        var drawer = el("audioQueueDrawer");
+        if (items.length === 0) {
+          drawer.innerHTML = '<div class="queue-empty">Queue is empty. Tap Play Music to load tracks from current folder.</div>';
+          return;
+        }
+        var html = "";
+        var i, qItem, cls;
+        for (i = 0; i < items.length; i++) {
+          qItem = items[i];
+          cls = qItem.current ? "queue-row current" : "queue-row";
+          html += '<div class="' + cls + '" data-queue-idx="' + qItem.index + '">' +
+            (qItem.index + 1) + '. ' + escapeHtml(qItem.name) +
+            (qItem.current ? ' (Now Playing)' : '') +
+            '</div>';
+        }
+        drawer.innerHTML = html;
+      } catch (e) {}
+    }, function() {});
   }
   function renderAudioStatus(s) {
     if (!s) {
@@ -1279,10 +1582,26 @@ object WebUiTemplate {
     if (typeof s.volumePercent === "number") {
       el("audioVolLabel").innerHTML = "Vol: " + s.volumePercent + "%";
     }
+    var shufBtn = el("audioShuffleBtn");
+    if (shufBtn) {
+      shufBtn.innerHTML = s.shuffle ? "Shuffle: ON" : "Shuffle: OFF";
+      shufBtn.className = s.shuffle ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+    }
+    var repBtn = el("audioRepeatBtn");
+    if (repBtn) {
+      var rep = (s.repeat || "off").toUpperCase();
+      repBtn.innerHTML = "Repeat: " + rep;
+      repBtn.className = (rep !== "OFF") ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+    }
     var pct = dur > 0 ? Math.round((pos / dur) * 100) : 0;
     if (pct < 0) { pct = 0; }
     if (pct > 100) { pct = 100; }
     el("audioProgFill").style.width = pct + "%";
+    var trackKey = (s.trackPath || "") + "|" + (s.queueCount || 0) + "|" + (s.shuffle ? "1" : "0");
+    if (queueDrawerOpen && trackKey !== lastRenderedTrackPath) {
+      lastRenderedTrackPath = trackKey;
+      loadAudioQueue();
+    }
     if (s.error) {
       setStatus(s.error);
     }
@@ -1292,6 +1611,9 @@ object WebUiTemplate {
       try {
         var parsed = JSON.parse(text);
         renderAudioStatus(parsed);
+        if (queueDrawerOpen) {
+          loadAudioQueue();
+        }
         if (statusMsg && parsed.trackName) {
           setStatus(statusMsg + ": " + parsed.trackName);
         }
@@ -1319,6 +1641,91 @@ object WebUiTemplate {
       } catch (e) {}
     }, function() {
       audioPollBusy = false;
+    });
+  }
+  function renderHostStatus(h) {
+    if (!h) {
+      return;
+    }
+    var badge = el("hostStatusBadge");
+    if (h.ringing) {
+      badge.className = "player-badge alerting";
+      badge.innerHTML = "RINGING";
+    } else if (h.torchOn) {
+      badge.className = "player-badge paused";
+      badge.innerHTML = "TORCH ON";
+    } else if (h.ttsSpeaking) {
+      badge.className = "player-badge playing";
+      badge.innerHTML = "SPEAKING";
+    } else {
+      badge.className = "player-badge";
+      badge.innerHTML = "READY";
+    }
+    var torchBtn = el("torchBtn");
+    if (h.torchSupported === false) {
+      torchBtn.innerHTML = "No Flashlight";
+      torchBtn.className = "btn btn-sm btn-slate";
+    } else if (h.torchOn) {
+      torchBtn.innerHTML = "Flashlight: ON";
+      torchBtn.className = "btn btn-sm btn-amber";
+    } else {
+      torchBtn.innerHTML = "Flashlight: OFF";
+      torchBtn.className = "btn btn-sm btn-slate";
+    }
+    var ringBtn = el("ringBtn");
+    if (h.ringing) {
+      ringBtn.innerHTML = "Stop Ring";
+      ringBtn.className = "btn btn-sm btn-red";
+    } else {
+      ringBtn.innerHTML = "Ring Host";
+      ringBtn.className = "btn btn-sm btn-amber";
+    }
+    if (h.clipboardNote) {
+      el("clipboardNoteLabel").innerHTML = escapeHtml(h.clipboardNote);
+    }
+    if (h.lastSnapshotPath && h.lastSnapshotName) {
+      lastSnapPath = h.lastSnapshotPath;
+      lastSnapName = h.lastSnapshotName;
+      el("viewLastSnapBtn").style.display = "inline-block";
+      el("snapNoteLabel").innerHTML = "Last snapshot: " + escapeHtml(h.lastSnapshotName);
+    } else if (h.cameraAvailable && !h.cameraPermissionGranted) {
+      el("snapNoteLabel").innerHTML = "Grant Camera permission in LAN FileBox app on host to take remote photos.";
+    }
+  }
+  function sendHostCommand(method, endpoint, bodyStr, onParsed) {
+    xhrRequest(method, "/api/host/" + endpoint, bodyStr || "", method === "POST" ? "application/x-www-form-urlencoded" : null, function(text) {
+      try {
+        var parsed = JSON.parse(text);
+        renderHostStatus(parsed);
+        if (parsed.message) {
+          setStatus(parsed.message);
+        }
+        if (onParsed) {
+          onParsed(parsed);
+        }
+      } catch (e) {
+        setStatus("Host utility response error.");
+      }
+    }, function(code, respText) {
+      try {
+        var errObj = JSON.parse(respText);
+        renderHostStatus(errObj);
+      } catch (e) {}
+      setStatus(extractErrorText(respText, "Host command failed (HTTP " + code + ")."));
+    });
+  }
+  function pollHostStatus() {
+    if (hostPollBusy) {
+      return;
+    }
+    hostPollBusy = true;
+    xhrRequest("GET", "/api/host/status", null, null, function(text) {
+      hostPollBusy = false;
+      try {
+        renderHostStatus(JSON.parse(text));
+      } catch (e) {}
+    }, function() {
+      hostPollBusy = false;
     });
   }
   function playHostTrack(filePath, fileName) {
@@ -1445,7 +1852,7 @@ object WebUiTemplate {
     xhr.send(formData);
     return false;
   }
-  /* Wire controls */
+  /* Wire Audio Remote Controls */
   el("playMusicBtn").onclick = function() {
     sendAudioCommand("play", "dir=" + encodeURIComponent(currentPath), "Host playback started");
   };
@@ -1473,6 +1880,20 @@ object WebUiTemplate {
   el("audioVolUpBtn").onclick = function() {
     sendAudioCommand("volume", "delta=1", "");
   };
+  el("audioShuffleBtn").onclick = function() {
+    sendAudioCommand("shuffle", "", "");
+  };
+  el("audioRepeatBtn").onclick = function() {
+    sendAudioCommand("repeat", "", "");
+  };
+  el("audioQueueToggleBtn").onclick = function() {
+    queueDrawerOpen = !queueDrawerOpen;
+    el("audioQueueDrawer").style.display = queueDrawerOpen ? "block" : "none";
+    el("audioQueueToggleBtn").className = queueDrawerOpen ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+    if (queueDrawerOpen) {
+      loadAudioQueue();
+    }
+  };
   el("audioProgTrack").onclick = function(e) {
     e = e || window.event;
     if (activeAudioDurationMs <= 0) {
@@ -1487,6 +1908,68 @@ object WebUiTemplate {
     var targetMs = Math.round(ratio * activeAudioDurationMs);
     sendAudioCommand("seek", "ms=" + targetMs, "");
   };
+  /* Wire Host Device Utilities */
+  el("hostToolsToggleBtn").onclick = function() {
+    hostToolsOpen = !hostToolsOpen;
+    el("hostUtilitiesBody").style.display = hostToolsOpen ? "block" : "none";
+    el("hostToolsToggleBtn").innerHTML = hostToolsOpen ? "Hide Tools" : "Show Tools";
+  };
+  el("torchBtn").onclick = function() {
+    sendHostCommand("POST", "torch", "");
+  };
+  el("ringBtn").onclick = function() {
+    sendHostCommand("POST", "ring", "");
+  };
+  el("vibrateBtn").onclick = function() {
+    sendHostCommand("POST", "vibrate", "");
+  };
+  el("pullClipBtn").onclick = function() {
+    sendHostCommand("GET", "clipboard", null, function(parsed) {
+      el("clipboardInput").value = parsed.clipboardText || "";
+      setStatus(parsed.clipboardText ? "Pulled clipboard text from host." : (parsed.clipboardNote || "Host clipboard is empty."));
+    });
+  };
+  el("pushClipBtn").onclick = function() {
+    var txt = el("clipboardInput").value || "";
+    sendHostCommand("POST", "clipboard", "text=" + encodeURIComponent(txt));
+  };
+  el("ttsSpeakBtn").onclick = function() {
+    var txt = el("ttsInput").value || "";
+    sendHostCommand("POST", "tts", "text=" + encodeURIComponent(txt));
+  };
+  el("ttsInput").onkeydown = function(e) {
+    e = e || window.event;
+    if ((e.keyCode || e.which) === 13) {
+      if (e.preventDefault) { e.preventDefault(); }
+      sendHostCommand("POST", "tts", "text=" + encodeURIComponent(el("ttsInput").value || ""));
+    }
+  };
+  el("ttsStopBtn").onclick = function() {
+    sendHostCommand("POST", "tts", "stop=1");
+  };
+  el("snapFlashBtn").onclick = function() {
+    snapFlashOn = !snapFlashOn;
+    el("snapFlashBtn").innerHTML = snapFlashOn ? "Flash: ON" : "Flash: OFF";
+    el("snapFlashBtn").className = snapFlashOn ? "btn btn-sm btn-amber" : "btn btn-sm btn-slate";
+  };
+  el("snapBtn").onclick = function() {
+    var lens = el("snapLensSelect").value || "back";
+    var body = "dir=" + encodeURIComponent(currentPath) + "&lens=" + encodeURIComponent(lens) + "&flash=" + (snapFlashOn ? "1" : "0");
+    setStatus("Capturing snapshot on host...");
+    sendHostCommand("POST", "snapshot", body, function(parsed) {
+      loadDirectory(currentPath, currentQuery);
+      refreshStats();
+      if (parsed.lastSnapshotPath && parsed.lastSnapshotName) {
+        openViewer(parsed.lastSnapshotPath, parsed.lastSnapshotName);
+      }
+    });
+  };
+  el("viewLastSnapBtn").onclick = function() {
+    if (lastSnapPath && lastSnapName) {
+      openViewer(lastSnapPath, lastSnapName);
+    }
+  };
+  /* Wire File & Explorer Controls */
   el("refreshStatsBtn").onclick = function() {
     refreshStats();
   };
@@ -1503,6 +1986,16 @@ object WebUiTemplate {
   el("resetBtn").onclick = function() {
     el("searchInput").value = "";
     loadDirectory(currentPath, "");
+  };
+  el("newFolderBtn").onclick = function() {
+    createFolderAction();
+  };
+  el("newFolderInput").onkeydown = function(e) {
+    e = e || window.event;
+    if ((e.keyCode || e.which) === 13) {
+      if (e.preventDefault) { e.preventDefault(); }
+      createFolderAction();
+    }
   };
   el("uploadForm").onsubmit = handleUpload;
   el("toggleZoomBtn").onclick = function() {
@@ -1536,12 +2029,21 @@ object WebUiTemplate {
           loadDirectory(navTarget, "");
           return;
         }
+        var qIdx = node.getAttribute("data-queue-idx");
+        if (qIdx !== null && qIdx !== undefined && qIdx !== "") {
+          sendAudioCommand("select", "index=" + encodeURIComponent(qIdx), "Switched track");
+          return;
+        }
         if (node.getAttribute("data-host-play") === "1") {
           playHostTrack(node.getAttribute("data-path"), node.getAttribute("data-name"));
           return;
         }
         if (node.getAttribute("data-open") === "1") {
           openViewer(node.getAttribute("data-path"), node.getAttribute("data-name"));
+          return;
+        }
+        if (node.getAttribute("data-rename") === "1") {
+          performRename(node.getAttribute("data-path"), node.getAttribute("data-name"));
           return;
         }
         if (node.getAttribute("data-del") === "1") {
@@ -1560,7 +2062,9 @@ object WebUiTemplate {
     loadDirectory(currentPath, "");
   }
   pollAudioStatus();
+  pollHostStatus();
   window.setInterval(pollAudioStatus, 1500);
+  window.setInterval(pollHostStatus, 3000);
 })();
 </script>
 </body>

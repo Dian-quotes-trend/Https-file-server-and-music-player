@@ -131,6 +131,143 @@ object StorageOperations {
     }
   }
 
+  fun sanitizeEntryName(rawName: String): String {
+    val trimmed = rawName.trim().replace("\u0000", "")
+    if (
+      trimmed.isEmpty() ||
+        trimmed == "." ||
+        trimmed == ".." ||
+        trimmed.contains('/') ||
+        trimmed.contains('\\')
+    ) {
+      return ""
+    }
+    return trimmed
+  }
+
+  fun createFolder(rootDir: File, parentDir: File?, folderName: String): Pair<Int, String> {
+    if (parentDir == null) {
+      return 403 to """{"ok":false,"error":"Path outside allowed root directory"}"""
+    }
+    val cleanName = sanitizeEntryName(folderName)
+    if (cleanName.isEmpty()) {
+      return 400 to """{"ok":false,"error":"Enter a valid folder name without slashes."}"""
+    }
+    if (!parentDir.exists() && !parentDir.mkdirs()) {
+      return 403 to """{"ok":false,"error":"Cannot access parent folder. Grant All Files Access."}"""
+    }
+    if (!parentDir.isDirectory) {
+      return 400 to """{"ok":false,"error":"Target parent is not a folder."}"""
+    }
+    val newFolder = File(parentDir, cleanName)
+    if (newFolder.exists()) {
+      return 409 to """{"ok":false,"error":"A file or folder named '${escapeJson(cleanName)}' already exists."}"""
+    }
+    return if (newFolder.mkdir()) {
+      val webPath = toRelativeWebPath(rootDir, newFolder)
+      200 to """{"ok":true,"name":"${escapeJson(cleanName)}","path":"${escapeJson(webPath)}"}"""
+    } else {
+      403 to """{"ok":false,"error":"Permission denied creating folder. Grant All Files Access."}"""
+    }
+  }
+
+  fun renameTarget(rootDir: File, target: File?, newName: String): Pair<Int, String> {
+    if (target == null) {
+      return 403 to """{"ok":false,"error":"Path outside allowed root directory"}"""
+    }
+    if (target.canonicalFile == rootDir.canonicalFile) {
+      return 400 to """{"ok":false,"error":"Cannot rename root directory"}"""
+    }
+    if (!target.exists()) {
+      return 404 to """{"ok":false,"error":"File or folder not found"}"""
+    }
+    val cleanName = sanitizeEntryName(newName)
+    if (cleanName.isEmpty()) {
+      return 400 to """{"ok":false,"error":"Enter a valid name without slashes."}"""
+    }
+    val parent = target.parentFile
+      ?: return 400 to """{"ok":false,"error":"Invalid parent folder"}"""
+    val dest = File(parent, cleanName)
+    if (dest.canonicalFile == target.canonicalFile) {
+      val webPath = toRelativeWebPath(rootDir, dest)
+      return 200 to """{"ok":true,"name":"${escapeJson(cleanName)}","path":"${escapeJson(webPath)}"}"""
+    }
+    if (dest.exists()) {
+      return 409 to """{"ok":false,"error":"'${escapeJson(cleanName)}' already exists."}"""
+    }
+    return if (target.renameTo(dest)) {
+      val webPath = toRelativeWebPath(rootDir, dest)
+      200 to """{"ok":true,"name":"${escapeJson(cleanName)}","path":"${escapeJson(webPath)}"}"""
+    } else {
+      403 to """{"ok":false,"error":"Rename denied. Grant All Files Access in LAN FileBox."}"""
+    }
+  }
+
+  fun streamFolderAsZip(targetDir: File, out: OutputStream) {
+    val canonicalBase = targetDir.canonicalFile
+    val basePrefix =
+      if (canonicalBase.path.endsWith(File.separator)) canonicalBase.path
+      else canonicalBase.path + File.separator
+    val zos = java.util.zip.ZipOutputStream(out)
+    val buf = ByteArray(STREAM_BUFFER_SIZE)
+    var entriesAdded = 0
+    val maxEntries = 3000
+
+    fun walk(dir: File, depth: Int) {
+      if (depth > 16 || entriesAdded >= maxEntries) return
+      val children = dir.listFiles() ?: return
+      val sorted = children.sortedBy { it.name.lowercase(Locale.US) }
+      for (child in sorted) {
+        if (entriesAdded >= maxEntries) return
+        if (child.name == ".android_secure") continue
+        val canonicalChild = runCatching { child.canonicalFile }.getOrNull() ?: continue
+        if (
+          canonicalChild.path != canonicalBase.path &&
+            !canonicalChild.path.startsWith(basePrefix)
+        ) {
+          continue
+        }
+        val rel =
+          canonicalChild.path.removePrefix(basePrefix).replace(File.separatorChar, '/')
+        if (rel.isEmpty()) continue
+        if (child.isDirectory) {
+          val dirKids = child.listFiles()
+          if (dirKids == null || dirKids.isEmpty()) {
+            zos.putNextEntry(java.util.zip.ZipEntry("$rel/"))
+            zos.closeEntry()
+            entriesAdded++
+          } else {
+            walk(child, depth + 1)
+          }
+        } else if (child.isFile) {
+          val entry =
+            java.util.zip.ZipEntry(rel).apply {
+              time = child.lastModified().coerceAtLeast(0L)
+            }
+          zos.putNextEntry(entry)
+          java.io.FileInputStream(child).use { fis ->
+            while (true) {
+              val read = fis.read(buf)
+              if (read <= 0) break
+              zos.write(buf, 0, read)
+            }
+          }
+          zos.closeEntry()
+          entriesAdded++
+        }
+      }
+    }
+
+    walk(canonicalBase, 0)
+    if (entriesAdded == 0) {
+      val rootFolderName = canonicalBase.name.ifBlank { "folder" }
+      zos.putNextEntry(java.util.zip.ZipEntry("$rootFolderName/"))
+      zos.closeEntry()
+    }
+    zos.finish()
+    zos.flush()
+  }
+
   fun handleMultipartUpload(
     rootDir: File,
     initialTargetDir: File,

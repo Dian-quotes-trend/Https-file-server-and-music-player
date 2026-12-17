@@ -29,12 +29,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
+import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.FastRewind
+import androidx.compose.material.icons.outlined.FlashlightOff
+import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MusicNote
@@ -45,11 +48,16 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.SettingsEthernet
+import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.RepeatOne
 import androidx.compose.material.icons.outlined.SdStorage
+import androidx.compose.material.icons.outlined.SettingsEthernet
+import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Vibration
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
@@ -96,6 +104,8 @@ import com.example.RootPreset
 import com.example.ServerStatus
 import com.example.lanfilebox.HostAudioStatus
 import com.example.lanfilebox.HostPlaybackState
+import com.example.lanfilebox.HostUtilitiesStatus
+import com.example.lanfilebox.RepeatMode as AudioRepeatMode
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.EmeraldOnline
 import com.example.ui.theme.RoseError
@@ -744,6 +754,7 @@ fun PermissionsAndBatteryCard(
   uiState: MainUiState,
   onRequestStorage: () -> Unit,
   onRequestNotifications: () -> Unit,
+  onRequestCamera: () -> Unit,
   onOpenBatterySettings: () -> Unit,
 ) {
   ElevatedCard(
@@ -778,6 +789,17 @@ fun PermissionsAndBatteryCard(
         actionLabel = if (uiState.notificationPermissionGranted) "Allowed" else "Allow",
         onClick = onRequestNotifications,
         testTag = "notification_permission_button",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      PermissionActionRow(
+        icon = Icons.Outlined.CameraAlt,
+        title = stringResource(R.string.label_camera_access),
+        granted = uiState.cameraPermissionGranted,
+        actionLabel = if (uiState.cameraPermissionGranted) "Allowed" else "Grant",
+        onClick = onRequestCamera,
+        testTag = "camera_permission_button",
       )
 
       HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -1054,6 +1076,8 @@ fun HostAudioPlayerCard(
   onForward15: () -> Unit,
   onNext: () -> Unit,
   onStop: () -> Unit,
+  onToggleShuffle: () -> Unit,
+  onCycleRepeat: () -> Unit,
 ) {
   val isPlaying = audio.state == HostPlaybackState.PLAYING
   val isPaused = audio.state == HostPlaybackState.PAUSED
@@ -1173,6 +1197,158 @@ fun HostAudioPlayerCard(
         IconButton(onClick = onStop, modifier = Modifier.testTag("audio_stop_button")) {
           Icon(imageVector = Icons.Outlined.Stop, contentDescription = "Stop audio")
         }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        FilterChip(
+          selected = audio.shuffleEnabled,
+          onClick = onToggleShuffle,
+          label = { Text(if (audio.shuffleEnabled) "Shuffle ON" else "Shuffle OFF") },
+          leadingIcon = {
+            Icon(
+              imageVector = Icons.Outlined.Shuffle,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
+          modifier = Modifier.testTag("audio_shuffle_chip"),
+        )
+        FilterChip(
+          selected = audio.repeatMode != AudioRepeatMode.OFF,
+          onClick = onCycleRepeat,
+          label = {
+            Text(
+              when (audio.repeatMode) {
+                AudioRepeatMode.OFF -> "Repeat OFF"
+                AudioRepeatMode.ALL -> "Repeat ALL"
+                AudioRepeatMode.ONE -> "Repeat ONE"
+              }
+            )
+          },
+          leadingIcon = {
+            Icon(
+              imageVector =
+                if (audio.repeatMode == AudioRepeatMode.ONE) Icons.Outlined.RepeatOne
+                else Icons.Outlined.Repeat,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
+          modifier = Modifier.testTag("audio_repeat_chip"),
+        )
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun HostUtilitiesCard(
+  utilities: HostUtilitiesStatus,
+  onToggleTorch: () -> Unit,
+  onToggleRing: () -> Unit,
+  onVibrate: () -> Unit,
+) {
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth().testTag("host_utilities_card"),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = stringResource(R.string.section_host_utilities),
+          style = MaterialTheme.typography.titleMedium,
+        )
+        StatusMiniPill(
+          label =
+            when {
+              utilities.ringing -> "Ringing"
+              utilities.torchOn -> "Torch ON"
+              utilities.ttsSpeaking -> "Speaking"
+              else -> "Ready"
+            },
+          active = utilities.ringing || utilities.torchOn || utilities.ttsSpeaking,
+        )
+      }
+
+      Text(
+        text = "Control flashlight, ring/vibrate alerts, Wi-Fi clipboard sync, TTS announcements, and camera snapshots from your iPad browser.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedButton(
+          onClick = onToggleTorch,
+          enabled = utilities.torchSupported,
+          modifier = Modifier.testTag("host_torch_button"),
+        ) {
+          Icon(
+            imageVector =
+              if (utilities.torchOn) Icons.Outlined.FlashlightOn
+              else Icons.Outlined.FlashlightOff,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(
+            when {
+              !utilities.torchSupported -> "No Flash"
+              utilities.torchOn -> "Flashlight ON"
+              else -> "Flashlight OFF"
+            }
+          )
+        }
+
+        OutlinedButton(
+          onClick = onToggleRing,
+          modifier = Modifier.testTag("host_ring_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.VolumeUp,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(if (utilities.ringing) "Stop Ring" else "Test Ring")
+        }
+
+        OutlinedButton(
+          onClick = onVibrate,
+          modifier = Modifier.testTag("host_vibrate_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Vibration,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Vibrate")
+        }
+      }
+
+      if (utilities.lastMessage.isNotBlank() || utilities.lastError.isNotBlank()) {
+        Text(
+          text = utilities.lastError.ifBlank { utilities.lastMessage },
+          style = MaterialTheme.typography.labelMedium,
+          color =
+            if (utilities.lastError.isNotBlank()) RoseError
+            else MaterialTheme.colorScheme.primary,
+        )
       }
     }
   }

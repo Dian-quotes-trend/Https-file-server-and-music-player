@@ -32,4 +32,6 @@
     <string name="cd_server_icon">Server status indicator</string>
     <string name="cd_root_picker">Choose root directory</string>
     <string name="cd_setup_guide">Expand setup instructions</string>
+    <string name="label_camera_access">Camera Snapshot Access</string>
+    <string name="section_host_utilities">Remote Host Controls</string>
 </resources>

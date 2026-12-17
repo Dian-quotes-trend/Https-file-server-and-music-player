@@ -6,6 +6,7 @@ import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import com.example.lanfilebox.FileServerEngine
 import com.example.lanfilebox.HostAudioManager
+import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.WebUiTemplate
 import java.io.ByteArrayOutputStream
@@ -14,6 +15,7 @@ import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.util.zip.ZipInputStream
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -151,7 +153,39 @@ class FileServerEngineTest {
               HostAudioManager.seekBy(context, -(param("ms").toIntOrNull() ?: 15_000))
             method == "POST" && path == "/api/audio/stop" ->
               HostAudioManager.stop(context, clearQueue = false)
+            method == "GET" && path == "/api/audio/queue" ->
+              200 to HostAudioManager.getQueueJson(context)
+            method == "POST" && path == "/api/audio/shuffle" ->
+              HostAudioManager.toggleShuffle(context)
+            method == "POST" && path == "/api/audio/repeat" ->
+              HostAudioManager.cycleRepeat(context)
+            method == "POST" && path == "/api/audio/select" ->
+              HostAudioManager.selectTrack(context, param("index").toIntOrNull() ?: -1)
             else -> 404 to """{"ok":false,"error":"Unknown audio endpoint"}"""
+          }
+        },
+        onHostApi = { method, path, queryParams, bodyParams ->
+          fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+          when {
+            method == "GET" && path == "/api/host/status" ->
+              200 to HostUtilitiesManager.getStatusJson(context)
+            method == "POST" && path == "/api/host/vibrate" ->
+              HostUtilitiesManager.vibrate(context)
+            method == "GET" && path == "/api/host/clipboard" ->
+              HostUtilitiesManager.getClipboardJson(context)
+            method == "POST" && path == "/api/host/clipboard" ->
+              HostUtilitiesManager.setClipboard(context, param("text"))
+            method == "POST" && path == "/api/host/tts" ->
+              HostUtilitiesManager.speakText(context, param("text"), param("stop") == "1")
+            method == "POST" && path == "/api/host/snapshot" ->
+              HostUtilitiesManager.takeSnapshot(
+                context,
+                tempRoot,
+                tempRoot,
+                param("lens").ifBlank { "back" },
+                param("flash") == "1",
+              )
+            else -> 404 to """{"ok":false,"error":"Unknown host endpoint"}"""
           }
         },
       )
@@ -161,6 +195,7 @@ class FileServerEngineTest {
   @After
   fun tearDown() {
     HostAudioManager.release()
+    HostUtilitiesManager.release()
     engine.stop()
     tempRoot.deleteRecursively()
     stagingDir.deleteRecursively()
@@ -191,6 +226,9 @@ class FileServerEngineTest {
     assertTrue("Should include viewerDeleteBtn", html.contains("viewerDeleteBtn"))
     assertTrue("Should include home-screen Play Music button", html.contains("playMusicBtn"))
     assertTrue("Should include host playback controls", html.contains("audioPrevBtn") && html.contains("audioNextBtn") && html.contains("audioBackBtn") && html.contains("audioFwdBtn") && html.contains("audioToggleBtn"))
+    assertTrue("Should include audio queue, shuffle, and repeat controls", html.contains("audioShuffleBtn") && html.contains("audioRepeatBtn") && html.contains("audioQueueToggleBtn"))
+    assertTrue("Should include remote host utility controls", html.contains("torchBtn") && html.contains("ringBtn") && html.contains("vibrateBtn") && html.contains("pushClipBtn") && html.contains("ttsSpeakBtn") && html.contains("snapBtn"))
+    assertTrue("Should include new folder and ZIP folder tools", html.contains("newFolderBtn") && html.contains("downloadCurrentZipBtn"))
     assertFalse("Web UI should control host rather than playing audio locally", html.contains("<audio"))
     assertTrue("Should include diansybextech branding", html.contains("Created by diansybextech"))
     assertTrue("Should pre-render notes.txt", html.contains("notes.txt"))
@@ -239,6 +277,24 @@ class FileServerEngineTest {
     val (prevCode, prevJson) = postAudio("prev")
     assertEquals(200, prevCode)
     assertTrue(prevJson.contains("01_sunrise.mp3"))
+
+    val (shuffleCode, shuffleJson) = postAudio("shuffle")
+    assertEquals(200, shuffleCode)
+    assertTrue(shuffleJson.contains("\"shuffle\":true"))
+
+    val (repeatCode, repeatJson) = postAudio("repeat")
+    assertEquals(200, repeatCode)
+    assertTrue(repeatJson.contains("\"repeat\":\"all\""))
+
+    val queueConn =
+      URL("http://127.0.0.1:$port/api/audio/queue").openConnection() as HttpURLConnection
+    assertEquals(200, queueConn.responseCode)
+    val queueJson = queueConn.inputStream.bufferedReader().readText()
+    assertTrue(queueJson.contains("01_sunrise.mp3"))
+    assertTrue(queueJson.contains("02_sunset.mp3"))
+
+    val (selectCode, _) = postAudio("select", "index=1")
+    assertEquals(200, selectCode)
 
     val (stopCode, stopJson) = postAudio("stop")
     assertEquals(200, stopCode)
@@ -385,5 +441,85 @@ class FileServerEngineTest {
     assertEquals(qr.size, qr.modules.size)
     assertTrue(qr.modules[0][0])
     assertTrue(qr.modules[3][3])
+  }
+
+  @Test
+  fun `mkdir rename and folder zip download stream valid archive`() {
+    fun postForm(endpoint: String, body: String): Pair<Int, String> {
+      val conn =
+        (URL("http://127.0.0.1:$port$endpoint").openConnection() as HttpURLConnection).apply {
+          requestMethod = "POST"
+          doOutput = true
+          setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+          outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+        }
+      val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+      return conn.responseCode to stream?.bufferedReader()?.readText().orEmpty()
+    }
+
+    val (mkdirCode, _) = postForm("/api/mkdir", "path=%2F&name=MyProjects")
+    assertEquals(200, mkdirCode)
+    assertTrue(File(tempRoot, "MyProjects").isDirectory)
+
+    val (badMkdirCode, _) = postForm("/api/mkdir", "path=%2F&name=..%2Fbad")
+    assertEquals(400, badMkdirCode)
+
+    val (renameCode, _) = postForm("/api/rename", "path=%2Fnotes.txt&newName=readme.txt")
+    assertEquals(200, renameCode)
+    assertFalse(File(tempRoot, "notes.txt").exists())
+    assertTrue(File(tempRoot, "readme.txt").exists())
+
+    val zipConn =
+      URL("http://127.0.0.1:$port/download-zip?path=%2Fdocs").openConnection() as HttpURLConnection
+    assertEquals(200, zipConn.responseCode)
+    assertEquals("application/zip", zipConn.getHeaderField("Content-Type"))
+    val entryNames = ArrayList<String>()
+    ZipInputStream(zipConn.inputStream).use { zis ->
+      while (true) {
+        val entry = zis.nextEntry ?: break
+        entryNames.add(entry.name)
+        zis.closeEntry()
+      }
+    }
+    assertTrue(entryNames.contains("guide.md"))
+  }
+
+  @Test
+  fun `host utilities clipboard sync tts and camera permission check work cleanly`() {
+    val statusConn =
+      URL("http://127.0.0.1:$port/api/host/status").openConnection() as HttpURLConnection
+    assertEquals(200, statusConn.responseCode)
+    assertTrue(statusConn.inputStream.bufferedReader().readText().contains("\"ok\":true"))
+
+    val pushConn =
+      (URL("http://127.0.0.1:$port/api/host/clipboard").openConnection() as HttpURLConnection)
+        .apply {
+          requestMethod = "POST"
+          doOutput = true
+          setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+          outputStream.use {
+            it.write("text=Hello+from+iPad+Safari".toByteArray(StandardCharsets.UTF_8))
+          }
+        }
+    assertEquals(200, pushConn.responseCode)
+    val pushJson = pushConn.inputStream.bufferedReader().readText()
+    assertTrue(pushJson.contains("Hello from iPad Safari"))
+
+    val pullConn =
+      URL("http://127.0.0.1:$port/api/host/clipboard").openConnection() as HttpURLConnection
+    assertEquals(200, pullConn.responseCode)
+    assertTrue(pullConn.inputStream.bufferedReader().readText().contains("Hello from iPad Safari"))
+
+    val snapConn =
+      (URL("http://127.0.0.1:$port/api/host/snapshot").openConnection() as HttpURLConnection)
+        .apply {
+          requestMethod = "POST"
+          doOutput = true
+          setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+          outputStream.use { it.write("lens=back".toByteArray(StandardCharsets.UTF_8)) }
+        }
+    assertEquals(403, snapConn.responseCode)
+    val snapErr = snapConn.errorStream.bufferedReader().readText()
+    assertTrue(snapErr.contains("Camera permission required"))
   }
 }

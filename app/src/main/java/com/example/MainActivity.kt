@@ -56,6 +56,7 @@ import com.example.ui.BootDiagnosticsCard
 import com.example.ui.BrandFooter
 import com.example.ui.DeviceTelemetryCard
 import com.example.ui.HostAudioPlayerCard
+import com.example.ui.HostUtilitiesCard
 import com.example.ui.PermissionsAndBatteryCard
 import com.example.ui.ReliabilityTogglesCard
 import com.example.ui.ServerConfigCard
@@ -93,6 +94,7 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
         viewModel.refreshEnvironment()
+        viewModel.syncClipboardFromForeground()
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -131,6 +133,22 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
         openNotificationSettings()
       }
     }
+
+  val cameraLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      viewModel.refreshEnvironment()
+      if (!granted) {
+        showToastMessage("Camera permission can be enabled in App Settings for remote snapshots.")
+      }
+    }
+
+  fun requestCameraAccess() {
+    if (uiState.cameraPermissionGranted) {
+      showToastMessage("Camera Snapshot Access already granted.")
+    } else {
+      cameraLauncher.launch(Manifest.permission.CAMERA)
+    }
+  }
 
   fun requestStorageAccess() {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -267,6 +285,16 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
             onForward15 = { viewModel.forwardAudio15s() },
             onNext = { viewModel.nextAudio() },
             onStop = { viewModel.stopAudio() },
+            onToggleShuffle = { viewModel.toggleShuffle() },
+            onCycleRepeat = { viewModel.cycleRepeat() },
+          )
+        }
+        item {
+          HostUtilitiesCard(
+            utilities = uiState.hostUtilities,
+            onToggleTorch = { viewModel.toggleTorch() },
+            onToggleRing = { viewModel.toggleRing() },
+            onVibrate = { viewModel.vibrateHost() },
           )
         }
         item {
@@ -312,6 +340,7 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
             uiState = uiState,
             onRequestStorage = ::requestStorageAccess,
             onRequestNotifications = ::requestNotificationAccess,
+            onRequestCamera = ::requestCameraAccess,
             onOpenBatterySettings = ::openBatteryOptimizationSettings,
           )
         }

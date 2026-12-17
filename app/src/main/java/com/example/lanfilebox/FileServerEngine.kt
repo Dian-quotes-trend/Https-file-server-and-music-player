@@ -40,6 +40,14 @@ class FileServerEngine(
       bodyParams: Map<String, String>,
     ) -> Pair<Int, String>)? =
     null,
+  private val onHostApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      bodyParams: Map<String, String>,
+    ) -> Pair<Int, String>)? =
+    null,
 ) {
   private val isRunning = AtomicBoolean(false)
   private var serverSocket: ServerSocket? = null
@@ -160,11 +168,59 @@ class FileServerEngine(
             val rangeHeader = headers["range"]
             streamFileWithRange(out, targetFile, rangeHeader, forceDownload)
           }
+          method == "GET" && path == "/download-zip" -> {
+            val dirParam = queryParams["path"] ?: "/"
+            val targetDir = resolveSafeFile(dirParam)
+            if (targetDir == null || !targetDir.exists() || !targetDir.isDirectory) {
+              sendUtf8Response(
+                out,
+                404,
+                "Not Found",
+                "text/plain; charset=utf-8",
+                "Folder not found",
+              )
+              return
+            }
+            val rawName =
+              if (targetDir.canonicalFile == rootDir.canonicalFile) "LANFileBox_Root"
+              else targetDir.name
+            val safeZipName = rawName.replace("\"", "_").ifBlank { "folder" } + ".zip"
+            val extraHeaders =
+              listOf(
+                "Content-Type: application/zip",
+                "Content-Disposition: attachment; filename=\"$safeZipName\"",
+                "Cache-Control: no-store",
+                "Connection: close",
+              )
+            sendHeaderOnly(out, 200, "OK", extraHeaders)
+            StorageOperations.streamFolderAsZip(targetDir, out)
+            out.flush()
+          }
           method == "POST" && path == "/api/delete" -> {
             val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(1024 * 1024))
             val bodyParams = parseQuery(String(bodyBytes, Charsets.UTF_8))
             val targetRel = bodyParams["path"] ?: queryParams["path"] ?: ""
             val (code, msg) = onDeletePost(targetRel)
+            val statusText = if (code in 200..299) "OK" else "Error"
+            sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
+          }
+          method == "POST" && path == "/api/mkdir" -> {
+            val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(64 * 1024))
+            val bodyParams = parseQuery(String(bodyBytes, Charsets.UTF_8))
+            val parentRel = bodyParams["path"] ?: queryParams["path"] ?: "/"
+            val folderName = bodyParams["name"] ?: queryParams["name"] ?: ""
+            val (code, msg) =
+              StorageOperations.createFolder(rootDir, resolveSafeFile(parentRel), folderName)
+            val statusText = if (code in 200..299) "OK" else "Error"
+            sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
+          }
+          method == "POST" && path == "/api/rename" -> {
+            val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(64 * 1024))
+            val bodyParams = parseQuery(String(bodyBytes, Charsets.UTF_8))
+            val targetRel = bodyParams["path"] ?: queryParams["path"] ?: ""
+            val newName = bodyParams["newName"] ?: queryParams["newName"] ?: ""
+            val (code, msg) =
+              StorageOperations.renameTarget(rootDir, resolveSafeFile(targetRel), newName)
             val statusText = if (code in 200..299) "OK" else "Error"
             sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
           }
@@ -195,6 +251,29 @@ class FileServerEngine(
                 "Not Found",
                 "application/json; charset=utf-8",
                 """{"ok":false,"error":"Audio endpoint not configured"}""",
+              )
+            }
+          }
+          (method == "GET" || method == "POST") && path.startsWith("/api/host/") -> {
+            val bodyParams =
+              if (method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(128 * 1024))
+                parseQuery(String(bodyBytes, Charsets.UTF_8))
+              } else {
+                emptyMap()
+              }
+            val result = onHostApi?.invoke(method, path, queryParams, bodyParams)
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+            } else {
+              sendUtf8Response(
+                out,
+                404,
+                "Not Found",
+                "application/json; charset=utf-8",
+                """{"ok":false,"error":"Host utility endpoint not configured"}""",
               )
             }
           }

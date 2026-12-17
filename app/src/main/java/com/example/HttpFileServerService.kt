@@ -23,6 +23,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.lanfilebox.FileServerEngine
 import com.example.lanfilebox.HostAudioManager
+import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.WebUiTemplate
 import java.io.File
@@ -94,6 +95,7 @@ class HttpFileServerService : Service() {
     prefs = ServerPreferences(this)
     statsProvider = DeviceStatsProvider(this)
     createNotificationChannel()
+    HostUtilitiesManager.init(this)
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -140,6 +142,7 @@ class HttpFileServerService : Service() {
     unregisterNetworkWatcher()
     stopEngine()
     HostAudioManager.release()
+    HostUtilitiesManager.release()
     releaseLocks()
     ServerRuntimeBus.update {
       it.copy(
@@ -235,7 +238,7 @@ class HttpFileServerService : Service() {
         },
         bindAddress = targetBindIp,
         onRequestHandled = { summary ->
-          if (summary != "GET /api/audio/status") {
+          if (summary != "GET /api/audio/status" && summary != "GET /api/host/status") {
             val count = requestsHandled.incrementAndGet()
             ServerRuntimeBus.update {
               it.copy(requestsHandled = count, lastActivity = summary)
@@ -244,6 +247,9 @@ class HttpFileServerService : Service() {
         },
         onAudioApi = { method, path, queryParams, bodyParams ->
           handleAudioApi(rootDir, method, path, queryParams, bodyParams)
+        },
+        onHostApi = { method, path, queryParams, bodyParams ->
+          handleHostApi(rootDir, method, path, queryParams, bodyParams)
         },
       )
     }
@@ -389,8 +395,79 @@ class HttpFileServerService : Service() {
       method == "POST" && path == "/api/audio/stop" -> {
         HostAudioManager.stop(ctx, clearQueue = false)
       }
+      method == "GET" && path == "/api/audio/queue" -> {
+        200 to HostAudioManager.getQueueJson(ctx)
+      }
+      method == "POST" && path == "/api/audio/shuffle" -> {
+        HostAudioManager.toggleShuffle(ctx)
+      }
+      method == "POST" && path == "/api/audio/repeat" -> {
+        HostAudioManager.cycleRepeat(ctx)
+      }
+      method == "POST" && path == "/api/audio/select" -> {
+        val index = param("index").toIntOrNull() ?: -1
+        HostAudioManager.selectTrack(ctx, index)
+      }
       else -> {
         404 to """{"ok":false,"error":"Unknown audio endpoint"}"""
+      }
+    }
+  }
+
+  private fun handleHostApi(
+    rootDir: File,
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+    val ctx = applicationContext
+    return when {
+      method == "GET" && path == "/api/host/status" -> {
+        200 to HostUtilitiesManager.getStatusJson(ctx)
+      }
+      method == "POST" && path == "/api/host/torch" -> {
+        val desired =
+          when (param("on").lowercase()) {
+            "1", "true" -> true
+            "0", "false" -> false
+            else -> null
+          }
+        HostUtilitiesManager.toggleTorch(ctx, desired)
+      }
+      method == "POST" && path == "/api/host/ring" -> {
+        val desired =
+          when (param("on").lowercase()) {
+            "1", "true" -> true
+            "0", "false" -> false
+            else -> null
+          }
+        HostUtilitiesManager.toggleRing(ctx, desired)
+      }
+      method == "POST" && path == "/api/host/vibrate" -> {
+        HostUtilitiesManager.vibrate(ctx)
+      }
+      method == "GET" && path == "/api/host/clipboard" -> {
+        HostUtilitiesManager.getClipboardJson(ctx)
+      }
+      method == "POST" && path == "/api/host/clipboard" -> {
+        HostUtilitiesManager.setClipboard(ctx, param("text"))
+      }
+      method == "POST" && path == "/api/host/tts" -> {
+        val stopOnly = param("stop") == "1"
+        HostUtilitiesManager.speakText(ctx, param("text"), stopOnly)
+      }
+      method == "POST" && path == "/api/host/snapshot" -> {
+        val rawDir = param("dir").trim()
+        val targetDir =
+          if (rawDir.isNotEmpty()) resolveSafeTarget(rootDir, rawDir) else null
+        val lens = param("lens").ifBlank { "back" }
+        val useFlash = param("flash") == "1"
+        HostUtilitiesManager.takeSnapshot(ctx, rootDir, targetDir, lens, useFlash)
+      }
+      else -> {
+        404 to """{"ok":false,"error":"Unknown host utility endpoint"}"""
       }
     }
   }

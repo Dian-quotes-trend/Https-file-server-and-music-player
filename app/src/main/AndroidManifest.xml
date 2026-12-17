@@ -20,6 +20,13 @@
     <!-- Android 13+ notification permission for the foreground service status bar item -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Remote host find-device alert, flashlight torch, and optional camera snapshot -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.FLASHLIGHT" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
+
     <!-- Broad file management across shared storage (Android 11+) -->
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
