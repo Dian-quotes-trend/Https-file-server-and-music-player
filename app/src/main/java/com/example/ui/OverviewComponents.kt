@@ -12,11 +12,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -32,7 +33,6 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FlashlightOff
 import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -133,7 +133,7 @@ fun OverviewHeroCard(
   val isStarting = runtime.status == ServerStatus.STARTING
   val isError = runtime.status == ServerStatus.ERROR
   val displayUrl = uiState.activeDisplayUrl
-  val activeServiceCount = if (isRunning) 3 else 0
+  val activeServiceCount = if (isRunning) 4 else 0
 
   val infiniteTransition = rememberInfiniteTransition(label = "heroStatusPulse")
   val pulseAlpha by
@@ -226,14 +226,14 @@ fun OverviewHeroCard(
         ) {
           Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-              text = if (isRunning) "$activeServiceCount of 3 services" else "Services paused",
+              text = if (isRunning) "$activeServiceCount of 4 services" else "Services paused",
               style = MaterialTheme.typography.titleLarge,
               fontWeight = FontWeight.Bold,
             )
             Text(
               text =
                 if (isRunning) {
-                  "HTTP Server \u2022 Audio \u2022 Remote Tools"
+                  "HTTP Server \u2022 Audio \u2022 Phone & BT \u2022 Controls"
                 } else {
                   "Tap Start to open LAN portal"
                 },
@@ -433,85 +433,85 @@ fun VitalsGridSection(
       if (stats.wifiLinkMbps > 0) "\u2191 ${DeviceStats.formatRateBytes(stats.txBytesPerSec)} \u2022 ${stats.wifiLinkMbps}M"
       else "\u2191 ${DeviceStats.formatRateBytes(stats.txBytesPerSec)}"
 
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      VitalTileCard(
-        modifier = Modifier.weight(1f),
-        testTag = "vital_card_battery",
-        label = "Battery",
-        value = "${stats.batteryPercent}%",
-        subtitle = if (stats.isCharging) "Charging" else "On battery",
-        progress = (stats.batteryPercent / 100f).coerceIn(0.05f, 1f),
-        ringColor = if (stats.batteryPercent <= 20) RoseError else AmberAccent,
-        icon = if (stats.isCharging) Icons.Outlined.BatteryChargingFull else Icons.Outlined.BatteryStd,
+    val vitalTiles: List<@Composable (Modifier) -> Unit> =
+      listOf(
+        { tileModifier ->
+          VitalTileCard(
+            modifier = tileModifier,
+            testTag = "vital_card_battery",
+            label = "Battery",
+            value = "${stats.batteryPercent}%",
+            subtitle = if (stats.isCharging) "Charging" else "On battery",
+            progress = (stats.batteryPercent / 100f).coerceIn(0.05f, 1f),
+            ringColor = if (stats.batteryPercent <= 20) RoseError else AmberAccent,
+            icon = if (stats.isCharging) Icons.Outlined.BatteryChargingFull else Icons.Outlined.BatteryStd,
+          )
+        },
+        { tileModifier ->
+          VitalTileCard(
+            modifier = tileModifier,
+            testTag = "vital_card_temperature",
+            label = "Temperature",
+            value = tempValue,
+            subtitle = voltSub,
+            progress = tempRatio,
+            ringColor = if (stats.batteryTempC >= 42f) RoseError else AmberAccent,
+            icon = Icons.Outlined.Thermostat,
+          )
+        },
+        { tileModifier ->
+          VitalTileCard(
+            modifier = tileModifier,
+            testTag = "vital_card_cpu",
+            label = "CPU",
+            value = "${stats.cpuLoadPercent}%",
+            subtitle = "${stats.cpuCores} cores",
+            progress = (stats.cpuLoadPercent / 100f).coerceIn(0.06f, 1f),
+            ringColor = MaterialTheme.colorScheme.primary,
+            icon = Icons.Outlined.Speed,
+          )
+        },
+        { tileModifier ->
+          VitalTileCard(
+            modifier = tileModifier,
+            testTag = "vital_card_memory",
+            label = "Memory",
+            value = if (stats.ramTotalBytes > 0L) DeviceStats.formatBytes(stats.ramAvailBytes) else "--",
+            subtitle =
+              if (stats.ramTotalBytes > 0L) "free of ${DeviceStats.formatBytes(stats.ramTotalBytes)}"
+              else "Unavailable",
+            progress = (stats.ramUsedPercent / 100f).coerceIn(0.06f, 1f),
+            ringColor = MaterialTheme.colorScheme.secondary,
+            icon = Icons.Outlined.Memory,
+          )
+        },
+        { tileModifier ->
+          VitalTileCard(
+            modifier = tileModifier,
+            testTag = "vital_card_storage",
+            label = "Storage",
+            value = DeviceStats.formatBytes(stats.freeBytes),
+            subtitle = "free of ${DeviceStats.formatBytes(stats.totalBytes)}",
+            progress = (stats.usedPercent / 100f).coerceIn(0.06f, 1f),
+            ringColor = EmeraldOnline,
+            icon = Icons.Outlined.SdStorage,
+          )
+        },
+        { tileModifier ->
+          VitalTileCard(
+            modifier = tileModifier,
+            testTag = "vital_card_network",
+            label = "Network",
+            value = netRxText,
+            subtitle = netTxText,
+            progress = netRateRatio,
+            ringColor = MaterialTheme.colorScheme.primary,
+            icon = Icons.Outlined.SwapVert,
+          )
+        },
       )
-      VitalTileCard(
-        modifier = Modifier.weight(1f),
-        testTag = "vital_card_temperature",
-        label = "Temperature",
-        value = tempValue,
-        subtitle = voltSub,
-        progress = tempRatio,
-        ringColor = if (stats.batteryTempC >= 42f) RoseError else AmberAccent,
-        icon = Icons.Outlined.Thermostat,
-      )
-    }
 
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      VitalTileCard(
-        modifier = Modifier.weight(1f),
-        testTag = "vital_card_cpu",
-        label = "CPU",
-        value = "${stats.cpuLoadPercent}%",
-        subtitle = "${stats.cpuCores} cores",
-        progress = (stats.cpuLoadPercent / 100f).coerceIn(0.06f, 1f),
-        ringColor = MaterialTheme.colorScheme.primary,
-        icon = Icons.Outlined.Speed,
-      )
-      VitalTileCard(
-        modifier = Modifier.weight(1f),
-        testTag = "vital_card_memory",
-        label = "Memory",
-        value = if (stats.ramTotalBytes > 0L) DeviceStats.formatBytes(stats.ramAvailBytes) else "--",
-        subtitle =
-          if (stats.ramTotalBytes > 0L) "free of ${DeviceStats.formatBytes(stats.ramTotalBytes)}"
-          else "Unavailable",
-        progress = (stats.ramUsedPercent / 100f).coerceIn(0.06f, 1f),
-        ringColor = MaterialTheme.colorScheme.secondary,
-        icon = Icons.Outlined.Memory,
-      )
-    }
-
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      VitalTileCard(
-        modifier = Modifier.weight(1f),
-        testTag = "vital_card_storage",
-        label = "Storage",
-        value = DeviceStats.formatBytes(stats.freeBytes),
-        subtitle = "free of ${DeviceStats.formatBytes(stats.totalBytes)}",
-        progress = (stats.usedPercent / 100f).coerceIn(0.06f, 1f),
-        ringColor = EmeraldOnline,
-        icon = Icons.Outlined.SdStorage,
-      )
-      VitalTileCard(
-        modifier = Modifier.weight(1f),
-        testTag = "vital_card_network",
-        label = "Network",
-        value = netRxText,
-        subtitle = netTxText,
-        progress = netRateRatio,
-        ringColor = MaterialTheme.colorScheme.primary,
-        icon = Icons.Outlined.SwapVert,
-      )
-    }
+    ResponsiveTileGrid(tiles = vitalTiles, maxColumnsWide = 3)
 
     val uptimeLabel =
       if (runtime.status == ServerStatus.RUNNING) DeviceStats.formatDuration(runtime.currentUptimeMs())
@@ -524,6 +524,50 @@ fun VitalsGridSection(
       overflow = TextOverflow.Ellipsis,
       modifier = Modifier.padding(horizontal = 4.dp),
     )
+  }
+}
+
+@Composable
+private fun ResponsiveTileGrid(
+  tiles: List<@Composable (Modifier) -> Unit>,
+  maxColumnsWide: Int = 3,
+) {
+  BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    val columns =
+      when {
+        maxWidth >= 600.dp -> maxColumnsWide.coerceAtMost(tiles.size).coerceAtLeast(1)
+        maxWidth >= 280.dp -> 2.coerceAtMost(tiles.size).coerceAtLeast(1)
+        else -> 1
+      }
+    if (columns == 1) {
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        tiles.forEach { renderTile ->
+          renderTile(Modifier.fillMaxWidth())
+        }
+      }
+    } else {
+      Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        tiles.chunked(columns).forEach { rowTiles ->
+          Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            rowTiles.forEach { renderTile ->
+              renderTile(Modifier.weight(1f).fillMaxHeight())
+            }
+            repeat(columns - rowTiles.size) {
+              Spacer(modifier = Modifier.weight(1f))
+            }
+          }
+        }
+      }
+    }
   }
 }
 
@@ -634,39 +678,81 @@ fun ServicesStackSection(
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     SectionHeader(title = "Services")
 
-    ServiceStatusRowCard(
-      testTag = "service_http_card",
-      icon = Icons.Outlined.Dns,
-      iconTint = if (isRunning) EmeraldOnline else MaterialTheme.colorScheme.primary,
-      title = "HTTP File Server",
-      subtitle = "Browse, upload, ZIP & stream on port ${uiState.settings.port}",
-      statusText = if (isRunning) "Running" else "Stopped",
-      statusColor = if (isRunning) EmeraldOnline else MaterialTheme.colorScheme.onSurfaceVariant,
-      onClick = onOpenSettings,
-    )
-
-    ServiceStatusRowCard(
-      testTag = "service_audio_card",
-      icon = Icons.Outlined.MusicNote,
-      iconTint =
-        if (audio.state == HostPlaybackState.PLAYING) EmeraldOnline
-        else MaterialTheme.colorScheme.primary,
-      title = "Host Audio Player",
-      subtitle = audio.trackName.ifBlank { "Manage host music & playback queue" },
-      statusText =
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+      val audioStatusText =
         when (audio.state) {
           HostPlaybackState.PLAYING -> "Playing"
           HostPlaybackState.PAUSED -> "Paused"
           HostPlaybackState.STOPPED -> "Idle"
-        },
-      statusColor =
+        }
+      val audioStatusColor =
         when (audio.state) {
           HostPlaybackState.PLAYING -> EmeraldOnline
           HostPlaybackState.PAUSED -> AmberAccent
           HostPlaybackState.STOPPED -> MaterialTheme.colorScheme.onSurfaceVariant
-        },
-      onClick = onOpenControls,
-    )
+        }
+      val audioIconTint =
+        if (audio.state == HostPlaybackState.PLAYING) EmeraldOnline
+        else MaterialTheme.colorScheme.primary
+
+      if (maxWidth >= 600.dp) {
+        Row(
+          modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          ServiceStatusRowCard(
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+            testTag = "service_http_card",
+            icon = Icons.Outlined.Dns,
+            iconTint = if (isRunning) EmeraldOnline else MaterialTheme.colorScheme.primary,
+            title = "HTTP File Server",
+            subtitle = "Browse, upload, ZIP & stream on port ${uiState.settings.port}",
+            statusText = if (isRunning) "Running" else "Stopped",
+            statusColor = if (isRunning) EmeraldOnline else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = onOpenSettings,
+          )
+          ServiceStatusRowCard(
+            modifier = Modifier.weight(1f).fillMaxHeight(),
+            testTag = "service_audio_card",
+            icon = Icons.Outlined.MusicNote,
+            iconTint = audioIconTint,
+            title = "Host Audio Player",
+            subtitle = audio.trackName.ifBlank { "Manage host music & playback queue" },
+            statusText = audioStatusText,
+            statusColor = audioStatusColor,
+            onClick = onOpenControls,
+          )
+        }
+      } else {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          ServiceStatusRowCard(
+            modifier = Modifier.fillMaxWidth(),
+            testTag = "service_http_card",
+            icon = Icons.Outlined.Dns,
+            iconTint = if (isRunning) EmeraldOnline else MaterialTheme.colorScheme.primary,
+            title = "HTTP File Server",
+            subtitle = "Browse, upload, ZIP & stream on port ${uiState.settings.port}",
+            statusText = if (isRunning) "Running" else "Stopped",
+            statusColor = if (isRunning) EmeraldOnline else MaterialTheme.colorScheme.onSurfaceVariant,
+            onClick = onOpenSettings,
+          )
+          ServiceStatusRowCard(
+            modifier = Modifier.fillMaxWidth(),
+            testTag = "service_audio_card",
+            icon = Icons.Outlined.MusicNote,
+            iconTint = audioIconTint,
+            title = "Host Audio Player",
+            subtitle = audio.trackName.ifBlank { "Manage host music & playback queue" },
+            statusText = audioStatusText,
+            statusColor = audioStatusColor,
+            onClick = onOpenControls,
+          )
+        }
+      }
+    }
 
     ElevatedCard(
       modifier =
@@ -752,6 +838,7 @@ fun ServicesStackSection(
 
 @Composable
 private fun ServiceStatusRowCard(
+  modifier: Modifier = Modifier,
   testTag: String,
   icon: ImageVector,
   iconTint: Color,
@@ -763,7 +850,7 @@ private fun ServiceStatusRowCard(
 ) {
   ElevatedCard(
     modifier =
-      Modifier.fillMaxWidth()
+      modifier
         .clip(RoundedCornerShape(18.dp))
         .clickable(onClick = onClick)
         .testTag(testTag),
@@ -833,71 +920,71 @@ fun QuickActionsSection(
   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
     SectionHeader(title = "Quick actions")
 
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      QuickActionTile(
-        modifier = Modifier.weight(1f),
-        testTag = "quick_action_controls",
-        icon = Icons.Outlined.Tune,
-        title = "Remote deck",
-        subtitle = "Ring, volumes & torch",
-        onClick = onOpenControls,
+    val actionTiles: List<@Composable (Modifier) -> Unit> =
+      listOf(
+        { tileModifier ->
+          QuickActionTile(
+            modifier = tileModifier,
+            testTag = "quick_action_controls",
+            icon = Icons.Outlined.Tune,
+            title = "Remote deck",
+            subtitle = "Ring, volumes & torch",
+            onClick = onOpenControls,
+          )
+        },
+        { tileModifier ->
+          QuickActionTile(
+            modifier = tileModifier,
+            testTag = "quick_action_browser",
+            icon = Icons.Outlined.FolderOpen,
+            title = "Web browser",
+            subtitle = if (isRunning) "Open iPad portal" else "Preview portal",
+            onClick = onOpenLocalBrowser,
+          )
+        },
+        { tileModifier ->
+          QuickActionTile(
+            modifier = tileModifier,
+            testTag = "quick_action_audio",
+            icon = Icons.Outlined.MusicNote,
+            title = "Audio queue",
+            subtitle = "Host music player",
+            onClick = onOpenControls,
+          )
+        },
+        { tileModifier ->
+          QuickActionTile(
+            modifier = tileModifier,
+            testTag = "quick_action_config",
+            icon = Icons.Outlined.Settings,
+            title = "Port & folder",
+            subtitle = "Change bind & root",
+            onClick = onOpenSettings,
+          )
+        },
+        { tileModifier ->
+          QuickActionTile(
+            modifier = tileModifier,
+            testTag = "quick_action_permissions",
+            icon = Icons.Outlined.Security,
+            title = "Permissions",
+            subtitle = "Files, camera & DND",
+            onClick = onOpenSettings,
+          )
+        },
+        { tileModifier ->
+          QuickActionTile(
+            modifier = tileModifier,
+            testTag = "quick_action_guide",
+            icon = Icons.Outlined.HelpOutline,
+            title = "Setup guide",
+            subtitle = "iPad 2 Safari tips",
+            onClick = onOpenSettings,
+          )
+        },
       )
-      QuickActionTile(
-        modifier = Modifier.weight(1f),
-        testTag = "quick_action_browser",
-        icon = Icons.Outlined.FolderOpen,
-        title = "Web browser",
-        subtitle = if (isRunning) "Open iPad portal" else "Preview portal",
-        onClick = onOpenLocalBrowser,
-      )
-    }
 
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      QuickActionTile(
-        modifier = Modifier.weight(1f),
-        testTag = "quick_action_audio",
-        icon = Icons.Outlined.MusicNote,
-        title = "Audio queue",
-        subtitle = "Host music player",
-        onClick = onOpenControls,
-      )
-      QuickActionTile(
-        modifier = Modifier.weight(1f),
-        testTag = "quick_action_config",
-        icon = Icons.Outlined.Settings,
-        title = "Port & folder",
-        subtitle = "Change bind & root",
-        onClick = onOpenSettings,
-      )
-    }
-
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      QuickActionTile(
-        modifier = Modifier.weight(1f),
-        testTag = "quick_action_permissions",
-        icon = Icons.Outlined.Security,
-        title = "Permissions",
-        subtitle = "Files, camera & DND",
-        onClick = onOpenSettings,
-      )
-      QuickActionTile(
-        modifier = Modifier.weight(1f),
-        testTag = "quick_action_guide",
-        icon = Icons.Outlined.HelpOutline,
-        title = "Setup guide",
-        subtitle = "iPad 2 Safari tips",
-        onClick = onOpenSettings,
-      )
-    }
+    ResponsiveTileGrid(tiles = actionTiles, maxColumnsWide = 3)
 
     ElevatedCard(
       modifier = Modifier.fillMaxWidth().testTag("quick_screen_awake_card"),
@@ -1013,31 +1100,35 @@ fun OverviewToolsSection(
       subtitle = "Instant hardware controls on host",
     )
 
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      QuickActionTile(
-        modifier = Modifier.weight(1f),
-        testTag = "quick_tool_torch",
-        icon = if (utilities.torchOn) Icons.Outlined.FlashlightOn else Icons.Outlined.FlashlightOff,
-        title =
-          when {
-            !utilities.torchSupported -> "No Flash"
-            utilities.torchOn -> "Torch ON"
-            else -> "Flashlight"
-          },
-        subtitle = if (utilities.torchOn) "Tap to turn off" else "Tap to toggle",
-        onClick = onToggleTorch,
+    val toolTiles: List<@Composable (Modifier) -> Unit> =
+      listOf(
+        { tileModifier ->
+          QuickActionTile(
+            modifier = tileModifier,
+            testTag = "quick_tool_torch",
+            icon = if (utilities.torchOn) Icons.Outlined.FlashlightOn else Icons.Outlined.FlashlightOff,
+            title =
+              when {
+                !utilities.torchSupported -> "No Flash"
+                utilities.torchOn -> "Torch ON"
+                else -> "Flashlight"
+              },
+            subtitle = if (utilities.torchOn) "Tap to turn off" else "Tap to toggle",
+            onClick = onToggleTorch,
+          )
+        },
+        { tileModifier ->
+          QuickActionTile(
+            modifier = tileModifier,
+            testTag = "quick_tool_ring",
+            icon = Icons.Outlined.NotificationsActive,
+            title = if (utilities.ringing) "Stop Ring" else "Find Host",
+            subtitle = if (utilities.ringing) "Ringing now" else "Sound ring alert",
+            onClick = onToggleRing,
+          )
+        },
       )
-      QuickActionTile(
-        modifier = Modifier.weight(1f),
-        testTag = "quick_tool_ring",
-        icon = Icons.Outlined.NotificationsActive,
-        title = if (utilities.ringing) "Stop Ring" else "Find Host",
-        subtitle = if (utilities.ringing) "Ringing now" else "Sound ring alert",
-        onClick = onToggleRing,
-      )
-    }
+
+    ResponsiveTileGrid(tiles = toolTiles, maxColumnsWide = 2)
   }
 }

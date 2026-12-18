@@ -9,8 +9,13 @@ import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.net.Uri
 import com.example.lanfilebox.HostAudioManager
 import com.example.lanfilebox.HostAudioStatus
+import com.example.lanfilebox.HostBluetoothManager
+import com.example.lanfilebox.HostBluetoothStatus
+import com.example.lanfilebox.HostPhoneManager
+import com.example.lanfilebox.HostPhoneStatus
 import com.example.lanfilebox.HostPlaybackState
 import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.HostUtilitiesStatus
@@ -41,6 +46,8 @@ data class MainUiState(
   val rootPresets: List<RootPreset> = emptyList(),
   val hostAudio: HostAudioStatus = HostAudioStatus(),
   val hostUtilities: HostUtilitiesStatus = HostUtilitiesStatus(),
+  val hostPhone: HostPhoneStatus = HostPhoneStatus(),
+  val hostBluetooth: HostBluetoothStatus = HostBluetoothStatus(),
 ) {
   val activeDisplayUrl: String
     get() {
@@ -81,6 +88,18 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch {
       HostUtilitiesManager.statusState.collect { utils ->
         _uiState.update { it.copy(hostUtilities = utils) }
+      }
+    }
+    HostPhoneManager.init(appContext)
+    viewModelScope.launch {
+      HostPhoneManager.statusState.collect { phone ->
+        _uiState.update { it.copy(hostPhone = phone) }
+      }
+    }
+    HostBluetoothManager.init(appContext)
+    viewModelScope.launch {
+      HostBluetoothManager.statusState.collect { bt ->
+        _uiState.update { it.copy(hostBluetooth = bt) }
       }
     }
     ensureAutoStartedOnLaunch()
@@ -133,6 +152,8 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     val ips = NetworkUtils.getLocalIpv4Addresses(appContext)
     val stats = statsProvider.getStats(File(currentSettings.rootPath))
     HostUtilitiesManager.refreshStatus(appContext)
+    HostPhoneManager.refreshStatus(appContext)
+    HostBluetoothManager.refreshStatus(appContext)
     _uiState.update {
       it.copy(
         settings = currentSettings,
@@ -294,6 +315,47 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
 
   fun setHostRingerMode(mode: String) {
     HostUtilitiesManager.setRingerMode(appContext, mode)
+  }
+
+  fun selectSimSlot(simId: String) {
+    HostPhoneManager.selectSim(appContext, simId)
+  }
+
+  fun dialPhoneNumber(number: String, simId: String = "") {
+    HostPhoneManager.placeCall(appContext, number, simId)
+  }
+
+  fun addPhoneContact(name: String, number: String) {
+    HostPhoneManager.addContact(appContext, name, number)
+  }
+
+  fun deletePhoneContact(id: String) {
+    HostPhoneManager.deleteContact(appContext, id)
+  }
+
+  fun importPickedContact(uri: Uri): Pair<Boolean, String> {
+    return HostPhoneManager.importPickedPhoneContact(appContext, uri)
+  }
+
+  fun enableBluetooth() {
+    HostBluetoothManager.requestEnableBluetooth(appContext)
+  }
+
+  fun clearBluetoothEnablePrompt() {
+    HostBluetoothManager.clearPendingEnablePrompt(appContext)
+    HostBluetoothManager.refreshStatus(appContext)
+  }
+
+  fun toggleBluetoothScan(start: Boolean) {
+    HostBluetoothManager.toggleScan(appContext, start)
+  }
+
+  fun connectBluetoothDevice(address: String) {
+    HostBluetoothManager.connectOrPairDevice(appContext, address)
+  }
+
+  fun openBluetoothSettings() {
+    HostBluetoothManager.openBluetoothSettings(appContext)
   }
 
 

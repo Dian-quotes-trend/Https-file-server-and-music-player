@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.bluetooth.BluetoothAdapter
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -9,6 +10,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.ContactsContract
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -33,9 +35,11 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Settings
@@ -56,6 +60,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,9 +79,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.lanfilebox.HostBluetoothManager
 import com.example.ui.BootDiagnosticsCard
 import com.example.ui.BrandFooter
 import com.example.ui.HostAudioPlayerCard
+import com.example.ui.HostBluetoothCard
+import com.example.ui.HostContactsCard
+import com.example.ui.HostPhoneDialerCard
 import com.example.ui.HostUtilitiesCard
 import com.example.ui.OverviewHeroCard
 import com.example.ui.OverviewToolsSection
@@ -112,6 +121,13 @@ private enum class AppTab(
     selectedIcon = Icons.Filled.Tune,
     unselectedIcon = Icons.Outlined.Tune,
     testTag = "nav_tab_controls",
+  ),
+  PHONE_BT(
+    titleRes = R.string.title_phone_bt,
+    labelRes = R.string.nav_phone_bt,
+    selectedIcon = Icons.Filled.Call,
+    unselectedIcon = Icons.Outlined.Call,
+    testTag = "nav_tab_phone_bt",
   ),
   SETTINGS(
     titleRes = R.string.nav_settings,
@@ -217,6 +233,70 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
         showToastMessage("Camera permission can be enabled in App Settings for remote snapshots.")
       }
     }
+
+  val phonePermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+      viewModel.refreshEnvironment()
+    }
+
+  val btPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+      viewModel.refreshEnvironment()
+    }
+
+  val btEnableLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+      viewModel.clearBluetoothEnablePrompt()
+      viewModel.refreshEnvironment()
+    }
+
+  val pickContactLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+      val uri = result.data?.data
+      if (result.resultCode == Activity.RESULT_OK && uri != null) {
+        val (_, msg) = viewModel.importPickedContact(uri)
+        showToastMessage(msg)
+      }
+    }
+
+  LaunchedEffect(Unit) {
+    HostBluetoothManager.enablePromptEvents.collect {
+      runCatching {
+        btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+      }.onFailure {
+        viewModel.openBluetoothSettings()
+      }
+    }
+  }
+
+  fun requestPhonePermissions() {
+    phonePermissionLauncher.launch(
+      arrayOf(
+        Manifest.permission.CALL_PHONE,
+        Manifest.permission.READ_PHONE_STATE,
+      )
+    )
+  }
+
+  fun requestBtPermissions() {
+    val perms =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        arrayOf(
+          Manifest.permission.BLUETOOTH_CONNECT,
+          Manifest.permission.BLUETOOTH_SCAN,
+        )
+      } else {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+      }
+    btPermissionLauncher.launch(perms)
+  }
+
+  fun pickPhoneContact() {
+    val intent = Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI)
+    runCatching { pickContactLauncher.launch(intent) }.onFailure {
+      showToastMessage("No system Contacts picker found; add contacts manually.")
+    }
+  }
 
   fun requestCameraAccess() {
     if (uiState.cameraPermissionGranted) {
@@ -413,7 +493,7 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
           when (currentTab) {
             AppTab.OVERVIEW -> {
               LazyColumn(
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().testTag("overview_lazy_list"),
+                modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth().testTag("overview_lazy_list"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
               ) {
@@ -488,7 +568,7 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
 
             AppTab.CONTROLS -> {
               LazyColumn(
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().testTag("controls_lazy_list"),
+                modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth().testTag("controls_lazy_list"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
               ) {
@@ -533,9 +613,56 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
               }
             }
 
+            AppTab.PHONE_BT -> {
+              LazyColumn(
+                modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth().testTag("phone_bt_lazy_list"),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+              ) {
+                item {
+                  HostPhoneDialerCard(
+                    phone = uiState.hostPhone,
+                    onRequestPhonePermissions = ::requestPhonePermissions,
+                    onSelectSim = { simId -> viewModel.selectSimSlot(simId) },
+                    onDialNumber = { num, simId ->
+                      viewModel.dialPhoneNumber(num, simId)
+                    },
+                  )
+                }
+                item {
+                  HostContactsCard(
+                    contacts = uiState.hostPhone.contacts,
+                    selectedSimId = uiState.hostPhone.selectedSimId,
+                    onAddContact = { name, number ->
+                      viewModel.addPhoneContact(name, number)
+                      showToastMessage("Saved contact $name")
+                    },
+                    onDeleteContact = { id -> viewModel.deletePhoneContact(id) },
+                    onPickSystemContact = ::pickPhoneContact,
+                    onDialNumber = { num, simId ->
+                      viewModel.dialPhoneNumber(num, simId)
+                    },
+                  )
+                }
+                item {
+                  HostBluetoothCard(
+                    bt = uiState.hostBluetooth,
+                    onRequestBtPermissions = ::requestBtPermissions,
+                    onEnableBt = { viewModel.enableBluetooth() },
+                    onToggleScan = { start -> viewModel.toggleBluetoothScan(start) },
+                    onConnectDevice = { addr -> viewModel.connectBluetoothDevice(addr) },
+                    onOpenBtSettings = { viewModel.openBluetoothSettings() },
+                  )
+                }
+                item {
+                  BrandFooter()
+                }
+              }
+            }
+
             AppTab.SETTINGS -> {
               LazyColumn(
-                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().testTag("settings_lazy_list"),
+                modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth().testTag("settings_lazy_list"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
               ) {

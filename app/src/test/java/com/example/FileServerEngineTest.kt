@@ -6,8 +6,11 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
+import android.bluetooth.BluetoothClass
 import com.example.lanfilebox.FileServerEngine
 import com.example.lanfilebox.HostAudioManager
+import com.example.lanfilebox.HostBluetoothManager
+import com.example.lanfilebox.HostPhoneManager
 import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.ServerAddressAnnouncer
 import com.example.lanfilebox.StorageOperations
@@ -229,7 +232,40 @@ class FileServerEngineTest {
             else -> 404 to """{"ok":false,"error":"Unknown host endpoint"}"""
           }
         },
+        onPhoneApi = { method, path, queryParams, bodyParams ->
+          fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+          when {
+            method == "GET" && path == "/api/phone/status" ->
+              200 to HostPhoneManager.getStatusJson(context)
+            method == "POST" && path == "/api/phone/dial" ->
+              HostPhoneManager.placeCall(context, param("number"), param("simId"))
+            method == "POST" && path == "/api/phone/sim" ->
+              HostPhoneManager.selectSim(context, param("simId"))
+            method == "POST" && path == "/api/phone/contacts/add" ->
+              HostPhoneManager.addContact(context, param("name"), param("number"))
+            method == "POST" && path == "/api/phone/contacts/delete" ->
+              HostPhoneManager.deleteContact(context, param("id"))
+            else -> 404 to """{"ok":false,"error":"Unknown phone endpoint"}"""
+          }
+        },
+        onBluetoothApi = { method, path, queryParams, bodyParams ->
+          fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+          when {
+            method == "GET" && path == "/api/bt/status" ->
+              200 to HostBluetoothManager.getStatusJson(context)
+            method == "POST" && path == "/api/bt/enable" ->
+              HostBluetoothManager.requestEnableBluetooth(context)
+            method == "POST" && path == "/api/bt/scan" ->
+              HostBluetoothManager.toggleScan(context, param("start") != "0")
+            method == "POST" && path == "/api/bt/connect" ->
+              HostBluetoothManager.connectOrPairDevice(context, param("address"))
+            method == "POST" && path == "/api/bt/settings" ->
+              HostBluetoothManager.openBluetoothSettings(context)
+            else -> 404 to """{"ok":false,"error":"Unknown bluetooth endpoint"}"""
+          }
+        },
       )
+    HostPhoneManager.resetForTest(context)
     ThumbnailManager.clearCache(context.cacheDir)
     engine.start()
   }
@@ -238,6 +274,8 @@ class FileServerEngineTest {
   fun tearDown() {
     HostAudioManager.release()
     HostUtilitiesManager.release()
+    HostBluetoothManager.release()
+    HostPhoneManager.resetForTest(context)
     engine.stop()
     tempRoot.deleteRecursively()
     stagingDir.deleteRecursively()
@@ -774,5 +812,110 @@ class FileServerEngineTest {
     assertEquals(200, vttPreviewConn.responseCode)
     assertTrue(vttPreviewConn.getHeaderField("Content-Type").startsWith("text/vtt"))
     assertTrue(vttPreviewConn.inputStream.bufferedReader().readText().contains("WEBVTT"))
+  }
+
+  @Test
+  fun `phone ussd preservation contacts crud and phone bt http endpoints work cleanly`() {
+    // USSD/MMI sanitization must preserve *, #, and +
+    assertEquals("*100#", HostPhoneManager.sanitizeDialInput(" *100# "))
+    assertEquals("+256700123456", HostPhoneManager.sanitizeDialInput("+256 700-123-456"))
+    val telUri = HostPhoneManager.buildTelUri("*100#")
+    assertEquals("tel", telUri.scheme)
+    assertEquals("*100#", telUri.schemeSpecificPart)
+
+    fun postForm(endpoint: String, body: String): Pair<Int, String> {
+      val conn =
+        (URL("http://127.0.0.1:$port$endpoint").openConnection() as HttpURLConnection).apply {
+          requestMethod = "POST"
+          doOutput = true
+          setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+          outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+        }
+      val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+      return conn.responseCode to stream?.bufferedReader()?.readText().orEmpty()
+    }
+
+    val (addCode, addJson) =
+      postForm("/api/phone/contacts/add", "name=Balance+Check&number=%2A100%23")
+    assertEquals(200, addCode)
+    assertTrue(addJson.contains("Balance Check"))
+    assertTrue(addJson.contains("*100#"))
+
+    val saved = HostPhoneManager.statusState.value.contacts
+    assertEquals(1, saved.size)
+    val contactId = saved.first().id
+
+    val phoneStatusConn =
+      URL("http://127.0.0.1:$port/api/phone/status").openConnection() as HttpURLConnection
+    assertEquals(200, phoneStatusConn.responseCode)
+    val phoneStatusJson = phoneStatusConn.inputStream.bufferedReader().readText()
+    assertTrue(phoneStatusJson.contains("\"contacts\":["))
+    assertTrue(phoneStatusJson.contains("*100#"))
+
+    // Dial without CALL_PHONE permission should return explicit 403 error message
+    val (dialCode, dialJson) = postForm("/api/phone/dial", "number=%2A100%23")
+    assertEquals(403, dialCode)
+    assertTrue(dialJson.contains("permission"))
+
+    val (delCode, delJson) =
+      postForm("/api/phone/contacts/delete", "id=$contactId")
+    assertEquals(200, delCode)
+    assertTrue(delJson.contains("\"contacts\":[]"))
+    assertTrue(delJson.contains("Removed Balance Check"))
+
+    val btStatusConn =
+      URL("http://127.0.0.1:$port/api/bt/status").openConnection() as HttpURLConnection
+    assertEquals(200, btStatusConn.responseCode)
+    val btJson = btStatusConn.inputStream.bufferedReader().readText()
+    assertTrue(btJson.contains("\"pairedDevices\":["))
+    assertTrue(btJson.contains("\"discoveredDevices\":["))
+
+    assertEquals("other", HostBluetoothManager.classifyDeviceClass(null))
+  }
+
+  @Test
+  fun `web ui renders 4 tabs with icons ipad phone keypad sim selector bt panel and strict es5`() {
+    val htmlConn =
+      URL("http://127.0.0.1:$port/").openConnection() as HttpURLConnection
+    assertEquals(200, htmlConn.responseCode)
+    val html = htmlConn.inputStream.bufferedReader().readText()
+
+    assertTrue(html.contains("id=\"tabOverviewBtn\""))
+    assertTrue(html.contains("id=\"tabFilesBtn\""))
+    assertTrue(html.contains("id=\"tabControlsBtn\""))
+    assertTrue(html.contains("id=\"tabPhoneBtBtn\""))
+    assertTrue(html.contains("Phone &amp; BT"))
+    assertTrue(html.contains("id=\"simSelectorBar\""))
+    assertTrue(html.contains("id=\"phoneDialInput\""))
+    assertTrue(html.contains("*100#"))
+    assertTrue(html.contains("id=\"btPairedList\""))
+    assertTrue(html.contains("id=\"btNearbyList\""))
+    assertTrue(html.contains("Created by diansybextech"))
+
+    // Verify strict iPad 2 / iOS 9.3.5 ES5 compliance inside <script>...</script>
+    val scriptStart = html.indexOf("<script>")
+    val scriptEnd = html.lastIndexOf("</script>")
+    assertTrue(scriptStart > 0 && scriptEnd > scriptStart)
+    val script = html.substring(scriptStart, scriptEnd)
+    assertFalse(script.contains("const "))
+    assertFalse(script.contains("let "))
+    assertFalse(script.contains("=>"))
+    assertFalse(script.contains("fetch("))
+
+    // Guard against double-escaped HTML entities inside escapeHtml(...) calls
+    assertFalse("Must not pass &bull; inside escapeHtml()", script.contains("&bull;\")"))
+    assertFalse("Must not pass &bull; inside escapeHtml() args", Regex("escapeHtml\\([^)]*&bull;").containsMatchIn(script))
+
+    // Verify responsive iOS 9.3.5 float/clearfix card grid (1 2 / 3 4 & 1 2 3 / 4 5 6)
+    assertTrue(html.contains(".two-col-grid.three-col-wide"))
+    assertTrue(html.contains("two-col-grid tools-grid"))
+    assertTrue(html.contains("@media (min-width: 920px)"))
+    assertTrue(html.contains("id=\"qaLogsBtn\""))
+    val vitalTileCss = html.substringAfter(".vital-tile {").substringBefore("}")
+    val actionTileCss = html.substringAfter(".action-tile {").substringBefore("}")
+    assertTrue(vitalTileCss.contains("float: left"))
+    assertTrue(actionTileCss.contains("float: left"))
+    assertFalse("vital-tile must use float instead of inline-block on iOS 9.3.5 Safari", vitalTileCss.contains("inline-block"))
+    assertFalse("action-tile must use float instead of inline-block on iOS 9.3.5 Safari", actionTileCss.contains("inline-block"))
   }
 }

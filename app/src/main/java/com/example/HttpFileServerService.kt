@@ -24,6 +24,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.lanfilebox.FileServerEngine
 import com.example.lanfilebox.HostAudioManager
+import com.example.lanfilebox.HostBluetoothManager
+import com.example.lanfilebox.HostPhoneManager
 import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.ServerAddressAnnouncer
 import com.example.lanfilebox.StorageOperations
@@ -100,6 +102,8 @@ class HttpFileServerService : Service() {
     addressAnnouncer = ServerAddressAnnouncer(this)
     createNotificationChannel()
     HostUtilitiesManager.init(this)
+    HostPhoneManager.init(this)
+    HostBluetoothManager.init(this)
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -148,6 +152,7 @@ class HttpFileServerService : Service() {
     addressAnnouncer.release()
     HostAudioManager.release()
     HostUtilitiesManager.release()
+    HostBluetoothManager.release()
     releaseLocks()
     ServerRuntimeBus.update {
       it.copy(
@@ -265,6 +270,12 @@ class HttpFileServerService : Service() {
         },
         onHostApi = { method, path, queryParams, bodyParams ->
           handleHostApi(rootDir, method, path, queryParams, bodyParams)
+        },
+        onPhoneApi = { method, path, queryParams, bodyParams ->
+          handlePhoneApi(method, path, queryParams, bodyParams)
+        },
+        onBluetoothApi = { method, path, queryParams, bodyParams ->
+          handleBluetoothApi(method, path, queryParams, bodyParams)
         },
       )
     }
@@ -522,6 +533,67 @@ class HttpFileServerService : Service() {
       }
       else -> {
         404 to """{"ok":false,"error":"Unknown host utility endpoint"}"""
+      }
+    }
+  }
+
+  private fun handlePhoneApi(
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+    val ctx = applicationContext
+    return when {
+      method == "GET" && path == "/api/phone/status" -> {
+        200 to HostPhoneManager.getStatusJson(ctx)
+      }
+      method == "POST" && path == "/api/phone/dial" -> {
+        HostPhoneManager.placeCall(ctx, param("number"), param("simId"))
+      }
+      method == "POST" && path == "/api/phone/sim" -> {
+        HostPhoneManager.selectSim(ctx, param("simId"))
+      }
+      method == "POST" && path == "/api/phone/contacts/add" -> {
+        HostPhoneManager.addContact(ctx, param("name"), param("number"))
+      }
+      method == "POST" && path == "/api/phone/contacts/delete" -> {
+        HostPhoneManager.deleteContact(ctx, param("id"))
+      }
+      else -> {
+        404 to """{"ok":false,"error":"Unknown phone endpoint"}"""
+      }
+    }
+  }
+
+  private fun handleBluetoothApi(
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+    val ctx = applicationContext
+    return when {
+      method == "GET" && path == "/api/bt/status" -> {
+        200 to HostBluetoothManager.getStatusJson(ctx)
+      }
+      method == "POST" && path == "/api/bt/enable" -> {
+        HostBluetoothManager.requestEnableBluetooth(ctx)
+      }
+      method == "POST" && path == "/api/bt/scan" -> {
+        val start = param("start") != "0" && param("start") != "false"
+        HostBluetoothManager.toggleScan(ctx, start)
+      }
+      method == "POST" && path == "/api/bt/connect" -> {
+        HostBluetoothManager.connectOrPairDevice(ctx, param("address"))
+      }
+      method == "POST" && path == "/api/bt/settings" -> {
+        HostBluetoothManager.openBluetoothSettings(ctx)
+      }
+      else -> {
+        404 to """{"ok":false,"error":"Unknown Bluetooth endpoint"}"""
       }
     }
   }

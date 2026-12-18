@@ -52,6 +52,22 @@ class FileServerEngine(
       bodyParams: Map<String, String>,
     ) -> Pair<Int, String>)? =
     null,
+  private val onPhoneApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      bodyParams: Map<String, String>,
+    ) -> Pair<Int, String>)? =
+    null,
+  private val onBluetoothApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      bodyParams: Map<String, String>,
+    ) -> Pair<Int, String>)? =
+    null,
 ) {
   private val isRunning = AtomicBoolean(false)
   private var serverSocket: ServerSocket? = null
@@ -356,6 +372,58 @@ class FileServerEngine(
                   "Not Found",
                   "application/json; charset=utf-8",
                   """{"ok":false,"error":"Host utility endpoint not configured"}""",
+                )
+              finishMetric(404, sent)
+            }
+          }
+          (method == "GET" || method == "POST") && path.startsWith("/api/phone/") -> {
+            val bodyParams =
+              if (method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(64 * 1024))
+                parseQuery(String(bodyBytes, Charsets.UTF_8))
+              } else {
+                emptyMap()
+              }
+            val result = onPhoneApi?.invoke(method, path, queryParams, bodyParams)
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            } else {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"Phone endpoint not configured"}""",
+                )
+              finishMetric(404, sent)
+            }
+          }
+          (method == "GET" || method == "POST") && path.startsWith("/api/bt/") -> {
+            val bodyParams =
+              if (method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(64 * 1024))
+                parseQuery(String(bodyBytes, Charsets.UTF_8))
+              } else {
+                emptyMap()
+              }
+            val result = onBluetoothApi?.invoke(method, path, queryParams, bodyParams)
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            } else {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"Bluetooth endpoint not configured"}""",
                 )
               finishMetric(404, sent)
             }

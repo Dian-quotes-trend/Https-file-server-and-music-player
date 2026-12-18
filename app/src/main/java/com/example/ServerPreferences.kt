@@ -73,7 +73,11 @@ object ServerRuntimeBus {
   fun recordRequest(method: String, path: String, statusCode: Int, bytesSent: Long) {
     val isPolling =
       method == "GET" &&
-        (path == "/api/audio/status" || path == "/api/host/status" || path == "/api/stats")
+        (path == "/api/audio/status" ||
+          path == "/api/host/status" ||
+          path == "/api/phone/status" ||
+          path == "/api/bt/status" ||
+          path == "/api/stats")
     val safeBytes = bytesSent.coerceAtLeast(0L)
     val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
     _state.update { prev ->

@@ -369,16 +369,23 @@ object WebUiTemplate {
   .hero-foot-btn:hover {
     background-color: #162231;
   }
-  /* 2-Column Vitals Grid & Quick Actions Grid (iPad 2 Safari safe inline-block) */
+  /* Responsive Multi-Column Vitals & Quick Actions Grid (iPad 2 Safari safe float layout) */
   .two-col-grid {
-    font-size: 0;
-    margin: 0 -5px;
+    margin: 0;
+    overflow: hidden;
+    zoom: 1;
+  }
+  .two-col-grid:after {
+    content: "";
+    display: table;
+    clear: both;
   }
   .vital-tile {
-    display: inline-block;
-    width: 48.6%;
-    margin: 0 0.7% 10px 0.7%;
-    vertical-align: top;
+    display: block;
+    float: left;
+    width: 48.8%;
+    margin: 0 0 10px 0;
+    min-height: 102px;
     background-color: #151e29;
     border: 1px solid #253345;
     border-radius: 18px;
@@ -475,19 +482,33 @@ object WebUiTemplate {
   }
   /* Quick Action Tiles & Tools Tiles */
   .action-tile {
-    display: inline-block;
-    width: 48.6%;
-    margin: 0 0.7% 10px 0.7%;
-    vertical-align: top;
+    -webkit-appearance: none;
+    appearance: none;
+    display: block;
+    float: left;
+    width: 48.8%;
+    margin: 0 0 10px 0;
+    min-height: 112px;
     background-color: #151e29;
     border: 1px solid #253345;
     border-radius: 18px;
     padding: 14px;
     font-size: 13px;
+    font-family: inherit;
     cursor: pointer;
     text-align: left;
     color: #e6edf5;
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.20);
+  }
+  .two-col-grid > .vital-tile:nth-child(2n),
+  .two-col-grid > .action-tile:nth-child(2n) {
+    float: right;
+    clear: none;
+  }
+  .two-col-grid > .vital-tile:nth-child(2n+1),
+  .two-col-grid > .action-tile:nth-child(2n+1) {
+    float: left;
+    clear: left;
   }
   .action-tile:hover {
     border-color: #38bdf8;
@@ -498,11 +519,17 @@ object WebUiTemplate {
     font-weight: bold;
     color: #f8fafc;
     margin-top: 9px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .action-tile-sub {
     font-size: 12px;
     color: #8ea3bc;
     margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .toggle-pill-card {
     background-color: #151e29;
@@ -1088,23 +1115,35 @@ object WebUiTemplate {
     height: 40px;
     object-fit: cover;
   }
-  /* Grid Gallery Layout (iPad 2 Safari safe inline-block cards, no CSS Grid) */
+  /* Grid Gallery Layout (iPad 2 Safari safe float cards, no CSS Grid) */
   .grid-wrap {
     display: none;
     padding: 14px 12px 6px 12px;
-    font-size: 0;
+    overflow: hidden;
+    zoom: 1;
+  }
+  .grid-wrap:after {
+    content: "";
+    display: table;
+    clear: both;
   }
   .grid-card {
-    display: inline-block;
-    width: 23.5%;
-    margin: 0 0.75% 12px 0.75%;
-    vertical-align: top;
+    display: block;
+    float: left;
+    width: 23.65%;
+    margin: 0 1.8% 12px 0;
     background-color: #101722;
     border: 1px solid #263549;
     border-radius: 14px;
     overflow: hidden;
     font-size: 13px;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  }
+  .grid-wrap > .grid-card:nth-child(4n) {
+    margin-right: 0;
+  }
+  .grid-wrap > .grid-card:nth-child(4n+1) {
+    clear: left;
   }
   .grid-card:hover {
     border-color: #38bdf8;
@@ -1175,19 +1214,32 @@ object WebUiTemplate {
   }
   /* System Telemetry & Live Request Log */
   .tele-grid-row {
-    font-size: 0;
-    margin: 0 -5px;
+    margin: 0;
+    overflow: hidden;
+    zoom: 1;
+  }
+  .tele-grid-row:after {
+    content: "";
+    display: table;
+    clear: both;
   }
   .tele-box {
-    display: inline-block;
-    width: 23.8%;
-    margin: 0 0.6% 8px 0.6%;
-    vertical-align: top;
+    display: block;
+    float: left;
+    width: 23.65%;
+    margin: 0 1.8% 8px 0;
+    min-height: 78px;
     background-color: #0e141d;
     border: 1px solid #223044;
     border-radius: 12px;
     padding: 9px 11px;
     font-size: 12px;
+  }
+  .tele-grid-row > .tele-box:nth-child(4n) {
+    margin-right: 0;
+  }
+  .tele-grid-row > .tele-box:nth-child(4n+1) {
+    clear: left;
   }
   .tele-val {
     font-size: 14px;
@@ -1453,13 +1505,356 @@ object WebUiTemplate {
     border-radius: 6px;
     background-color: #ffffff;
   }
-  /* Responsive stacking for smaller screens & portrait tablets */
+  /* Nav Tab Icons + Phone & Bluetooth iPad Styles (strict ES5 / iOS 9.3.5 CSS3) */
+  .nav-ico {
+    display: inline-block;
+    vertical-align: middle;
+    margin-right: 6px;
+    margin-top: -2px;
+  }
+  .nav-lbl {
+    display: inline-block;
+    vertical-align: middle;
+  }
+  .phone-bt-split {
+    display: table;
+    width: 100%;
+    table-layout: fixed;
+  }
+  .phone-col {
+    display: table-cell;
+    width: 50%;
+    vertical-align: top;
+    padding-right: 7px;
+  }
+  .bt-col {
+    display: table-cell;
+    width: 50%;
+    vertical-align: top;
+    padding-left: 7px;
+  }
+  .phone-shell {
+    background-color: #131c28;
+    border: 1px solid #283a52;
+    border-radius: 22px;
+    padding: 15px 16px;
+    margin-bottom: 14px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.30);
+  }
+  .phone-audio-banner {
+    background-color: #0e2a1f;
+    border: 1px solid #1d6442;
+    color: #86efac;
+    border-radius: 10px;
+    padding: 7px 11px;
+    font-size: 12px;
+    font-weight: bold;
+    margin-bottom: 10px;
+  }
+  .sim-bar {
+    display: table;
+    width: 100%;
+    table-layout: fixed;
+    background-color: #0d141d;
+    border: 1px solid #233348;
+    border-radius: 12px;
+    padding: 4px;
+    margin-bottom: 10px;
+  }
+  .sim-cell {
+    display: table-cell;
+    padding: 2px;
+    vertical-align: middle;
+  }
+  .sim-btn {
+    display: block;
+    width: 100%;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 9px;
+    color: #93a8c1;
+    padding: 6px 8px;
+    cursor: pointer;
+    font-family: inherit;
+    text-align: center;
+  }
+  .sim-btn.active {
+    background-color: #0e3854;
+    border-color: #2478ac;
+    color: #e0f2fe;
+  }
+  .sim-btn-title {
+    display: block;
+    font-size: 12px;
+    font-weight: bold;
+  }
+  .sim-btn-sub {
+    display: block;
+    font-size: 10px;
+    color: #7f94ad;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sim-btn.active .sim-btn-sub {
+    color: #7dd3fc;
+  }
+  .phone-subbar {
+    display: table;
+    width: 100%;
+    table-layout: fixed;
+    background-color: #0d141d;
+    border: 1px solid #233348;
+    border-radius: 10px;
+    padding: 3px;
+    margin-bottom: 12px;
+  }
+  .phone-subcell {
+    display: table-cell;
+  }
+  .phone-subbtn {
+    display: block;
+    width: 100%;
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+    color: #8ea3bc;
+    font-size: 13px;
+    font-weight: bold;
+    padding: 7px 8px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .phone-subbtn.active {
+    background-color: #1c2d42;
+    color: #7dd3fc;
+  }
+  .dial-display-box {
+    background-color: #0b1119;
+    border: 1px solid #25364d;
+    border-radius: 14px;
+    padding: 8px 10px;
+    margin-bottom: 8px;
+  }
+  .dial-display-input {
+    width: 100%;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: #f8fafc;
+    font-size: 26px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    text-align: center;
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    padding: 4px 2px;
+  }
+  .dial-quick-row {
+    text-align: center;
+    margin-top: 2px;
+  }
+  .keypad-table {
+    width: 244px;
+    margin: 8px auto 10px auto;
+    border-collapse: separate;
+    border-spacing: 8px;
+  }
+  .keypad-table td {
+    text-align: center;
+    vertical-align: middle;
+  }
+  .kp-key {
+    width: 66px;
+    height: 66px;
+    border-radius: 33px;
+    background-color: #1c293a;
+    border: 1px solid #2f435e;
+    color: #f8fafc;
+    cursor: pointer;
+    display: inline-block;
+    text-align: center;
+    vertical-align: middle;
+    padding: 0;
+    font-family: inherit;
+  }
+  .kp-key:hover, .kp-key:active {
+    background-color: #273951;
+    border-color: #38bdf8;
+  }
+  .kp-main {
+    display: block;
+    font-size: 23px;
+    font-weight: normal;
+    line-height: 1.05;
+  }
+  .kp-sub {
+    display: block;
+    font-size: 9px;
+    letter-spacing: 1.1px;
+    color: #8ea3bc;
+    margin-top: 2px;
+  }
+  .kp-call-btn {
+    width: 66px;
+    height: 66px;
+    border-radius: 33px;
+    background-color: #16a34a;
+    border: 1px solid #22c55e;
+    color: #ffffff;
+    cursor: pointer;
+    display: inline-block;
+    vertical-align: middle;
+    padding: 0;
+  }
+  .kp-call-btn:hover, .kp-call-btn:active {
+    background-color: #15803d;
+  }
+  .kp-aux-btn {
+    width: 58px;
+    height: 44px;
+    border-radius: 22px;
+    background-color: #162130;
+    border: 1px solid #283a52;
+    color: #cbd5e1;
+    font-size: 12px;
+    font-weight: bold;
+    cursor: pointer;
+    display: inline-block;
+    vertical-align: middle;
+    font-family: inherit;
+  }
+  .kp-aux-btn:hover {
+    background-color: #213044;
+    color: #f8fafc;
+  }
+  .phone-status-note {
+    background-color: #0e151f;
+    border: 1px solid #233348;
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 12px;
+    color: #93c5fd;
+    margin-top: 8px;
+    word-wrap: break-word;
+  }
+  .phone-status-note.err {
+    background-color: #2b131b;
+    border-color: #882841;
+    color: #fda4af;
+  }
+  .contact-list-box {
+    max-height: 360px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .contact-row {
+    display: table;
+    width: 100%;
+    background-color: #0e151f;
+    border: 1px solid #223247;
+    border-radius: 12px;
+    padding: 8px 10px;
+    margin-bottom: 7px;
+  }
+  .contact-av-cell {
+    display: table-cell;
+    width: 42px;
+    vertical-align: middle;
+  }
+  .contact-av {
+    display: inline-block;
+    width: 34px;
+    height: 34px;
+    border-radius: 17px;
+    background-color: #16324a;
+    border: 1px solid #275880;
+    color: #7dd3fc;
+    font-size: 13px;
+    font-weight: bold;
+    line-height: 32px;
+    text-align: center;
+  }
+  .contact-info-cell {
+    display: table-cell;
+    vertical-align: middle;
+    padding-right: 6px;
+  }
+  .contact-name {
+    font-size: 14px;
+    font-weight: bold;
+    color: #f1f5f9;
+  }
+  .contact-num {
+    font-size: 12px;
+    color: #8ea3bc;
+    font-family: "Courier New", Courier, monospace;
+  }
+  .contact-act-cell {
+    display: table-cell;
+    vertical-align: middle;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .bt-dev-row {
+    display: table;
+    width: 100%;
+    background-color: #0e151f;
+    border: 1px solid #223247;
+    border-radius: 12px;
+    padding: 8px 10px;
+    margin-bottom: 7px;
+  }
+  .bt-ico-cell {
+    display: table-cell;
+    width: 40px;
+    vertical-align: middle;
+  }
+  .bt-info-cell {
+    display: table-cell;
+    vertical-align: middle;
+    padding-right: 6px;
+  }
+  .bt-name {
+    font-size: 13px;
+    font-weight: bold;
+    color: #f1f5f9;
+    word-break: break-word;
+  }
+  .bt-sub {
+    font-size: 11px;
+    color: #8ea3bc;
+  }
+  .bt-act-cell {
+    display: table-cell;
+    vertical-align: middle;
+    text-align: right;
+    white-space: nowrap;
+  }
+  /* Responsive adaptation based on screen width (3-col on wide landscape, 2-col 1 2 / 3 4 on tablet/phone, 1-col on narrow screens) */
+  @media (min-width: 920px) {
+    .two-col-grid.three-col-wide > .vital-tile:nth-child(n),
+    .two-col-grid.three-col-wide > .action-tile:nth-child(n) {
+      float: left;
+      clear: none;
+      width: 31.8%;
+      margin: 0 2.0% 10px 0;
+    }
+    .two-col-grid.three-col-wide > .vital-tile:nth-child(3n),
+    .two-col-grid.three-col-wide > .action-tile:nth-child(3n) {
+      margin-right: 0;
+    }
+    .two-col-grid.three-col-wide > .vital-tile:nth-child(3n+1),
+    .two-col-grid.three-col-wide > .action-tile:nth-child(3n+1) {
+      clear: left;
+    }
+  }
   @media (max-width: 780px) {
     .topbar-table, .topbar-left, .topbar-right,
     .player-head-table, .player-head-left, .player-head-right,
     .explorer-head-table, .explorer-head-left, .explorer-head-right,
     .split-grid, .split-col-main, .split-col-side,
     .util-col-left, .util-col-right,
+    .phone-bt-split, .phone-col, .bt-col,
     .hero-well-top, .hero-well-info, .hero-well-act {
       display: block;
       width: 100%;
@@ -1473,7 +1868,7 @@ object WebUiTemplate {
     .player-head-right {
       margin-top: 8px;
     }
-    .split-col-main, .util-col-left {
+    .split-col-main, .util-col-left, .phone-col {
       margin-bottom: 12px;
     }
     .act-cell {
@@ -1483,22 +1878,53 @@ object WebUiTemplate {
     .data-table th.act-cell {
       text-align: left;
     }
-    .tele-box {
-      width: 48.5%;
+    .tele-grid-row > .tele-box:nth-child(n) {
+      float: left;
+      clear: none;
+      width: 48.8%;
+      margin: 0 0 8px 0;
     }
-    .grid-card {
-      width: 48.2%;
+    .tele-grid-row > .tele-box:nth-child(2n) {
+      float: right;
+    }
+    .tele-grid-row > .tele-box:nth-child(2n+1) {
+      clear: left;
+    }
+    .grid-wrap > .grid-card:nth-child(n) {
+      float: left;
+      clear: none;
+      width: 48.6%;
+      margin: 0 0 12px 0;
+    }
+    .grid-wrap > .grid-card:nth-child(2n) {
+      float: right;
+    }
+    .grid-wrap > .grid-card:nth-child(2n+1) {
+      clear: left;
     }
     .sub-sz-sm { font-size: 12px; }
     .sub-sz-md { font-size: 15px; }
     .sub-sz-lg { font-size: 19px; }
   }
   @media (max-width: 520px) {
-    .vital-tile, .action-tile, .tele-box {
-      width: 98.8%;
+    .nav-btn {
+      font-size: 11px;
+      padding: 8px 4px;
     }
-    .grid-card {
-      width: 98.5%;
+    .nav-ico {
+      display: block;
+      margin: 0 auto 3px auto;
+    }
+  }
+  @media (max-width: 340px) {
+    .two-col-grid > .vital-tile:nth-child(n),
+    .two-col-grid > .action-tile:nth-child(n),
+    .tele-grid-row > .tele-box:nth-child(n),
+    .grid-wrap > .grid-card:nth-child(n) {
+      float: none;
+      clear: both;
+      width: 100%;
+      margin: 0 0 10px 0;
     }
   }
 </style>
@@ -1533,12 +1959,29 @@ object WebUiTemplate {
     </div>
   </div>
 
-  <!-- 3-Tab Segmented Navigation Matching Mobile Overview / Files / Controls -->
+  <!-- 4-Tab Segmented Navigation with Icons: Overview / Files / Controls / Phone & BT -->
   <div class="nav-shell">
     <div class="nav-bar">
-      <div class="nav-item"><button type="button" class="nav-btn active" id="tabOverviewBtn">Overview</button></div>
-      <div class="nav-item"><button type="button" class="nav-btn" id="tabFilesBtn">Files</button></div>
-      <div class="nav-item"><button type="button" class="nav-btn" id="tabControlsBtn">Controls</button></div>
+      <div class="nav-item">
+        <button type="button" class="nav-btn active" id="tabOverviewBtn">
+          <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="8" height="8" rx="2" stroke="currentColor" stroke-width="2"/><rect x="13" y="3" width="8" height="8" rx="2" stroke="currentColor" stroke-width="2"/><rect x="3" y="13" width="8" height="8" rx="2" stroke="currentColor" stroke-width="2"/><rect x="13" y="13" width="8" height="8" rx="2" stroke="currentColor" stroke-width="2"/></svg></span><span class="nav-lbl">Overview</span>
+        </button>
+      </div>
+      <div class="nav-item">
+        <button type="button" class="nav-btn" id="tabFilesBtn">
+          <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M3 6a2 2 0 012-2h4l2 2h8a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V6z" stroke="currentColor" stroke-width="2"/></svg></span><span class="nav-lbl">Files</span>
+        </button>
+      </div>
+      <div class="nav-item">
+        <button type="button" class="nav-btn" id="tabControlsBtn">
+          <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span><span class="nav-lbl">Controls</span>
+        </button>
+      </div>
+      <div class="nav-item">
+        <button type="button" class="nav-btn" id="tabPhoneBtBtn">
+          <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M6.6 10.8a15.1 15.1 0 006.6 6.6l2.2-2.2a1 1 0 011-.24c1.12.37 2.33.57 3.6.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.27.2 2.48.57 3.6a1 1 0 01-.25 1l-2.22 2.2z" stroke="currentColor" stroke-width="1.8"/></svg></span><span class="nav-lbl">Phone &amp; BT</span>
+        </button>
+      </div>
     </div>
   </div>
 
@@ -1556,8 +1999,8 @@ object WebUiTemplate {
         </div>
         <div class="hero-row-table" style="margin-bottom:14px;">
           <div class="hero-left">
-            <div class="hero-svc-title">3 of 3 services</div>
-            <div class="hero-svc-sub" id="heroReqCount">HTTP Server &bull; Audio &bull; Remote Utilities</div>
+            <div class="hero-svc-title">4 of 4 services</div>
+            <div class="hero-svc-sub" id="heroReqCount">HTTP Server &bull; Audio &bull; Phone &amp; BT &bull; Controls</div>
           </div>
           <div class="hero-right">
             <button type="button" class="btn btn-sm" id="heroOpenFilesBtn">Open Files</button>
@@ -1592,7 +2035,7 @@ object WebUiTemplate {
       </div>
 
       <div class="sec-heading">Vitals</div>
-      <div class="two-col-grid">
+      <div class="two-col-grid three-col-wide">
         <div class="vital-tile">
           <div class="vital-head">
             <div class="vital-ring-cell">
@@ -1784,7 +2227,7 @@ object WebUiTemplate {
       </div>
 
       <div class="sec-heading">Quick actions</div>
-      <div class="two-col-grid">
+      <div class="two-col-grid three-col-wide">
         <button type="button" class="action-tile" id="qaFilesBtn">
           <span class="svc-badge">
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M3 6a2 2 0 012-2h4l2 2h8a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V6z" stroke="#38bdf8" stroke-width="2"/></svg>
@@ -1816,6 +2259,22 @@ object WebUiTemplate {
           <div class="action-tile-title">Clipboard &amp; voice</div>
           <div class="action-tile-sub">Sync clipboard &amp; TTS alerts</div>
         </button>
+
+        <button type="button" class="action-tile" id="qaPhoneBtBtn">
+          <span class="svc-badge">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M6.6 10.8a15.1 15.1 0 006.6 6.6l2.2-2.2a1 1 0 011-.24c1.12.37 2.33.57 3.6.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.27.2 2.48.57 3.6a1 1 0 01-.25 1l-2.22 2.2z" stroke="#22c55e" stroke-width="1.9"/></svg>
+          </span>
+          <div class="action-tile-title">Phone &amp; Bluetooth</div>
+          <div class="action-tile-sub">Dual-SIM dialer, USSD &amp; BT scan</div>
+        </button>
+
+        <button type="button" class="action-tile" id="qaLogsBtn">
+          <span class="svc-badge">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M5 7h14M5 12h14M5 17h9" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/></svg>
+          </span>
+          <div class="action-tile-title">Service logs</div>
+          <div class="action-tile-sub">Live traffic &amp; telemetry</div>
+        </button>
       </div>
 
       <div class="toggle-pill-card">
@@ -1835,7 +2294,7 @@ object WebUiTemplate {
 
       <div class="sec-heading">Tools</div>
       <div class="sec-sub">Instant remote triggers on host hardware</div>
-      <div class="two-col-grid">
+      <div class="two-col-grid tools-grid">
         <button type="button" class="action-tile" id="quickTorchTile">
           <span class="svc-badge">
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M8 4h8l-1 5v11H9V9L8 4z" stroke="#fbbf24" stroke-width="2" stroke-linejoin="round"/></svg>
@@ -2115,6 +2574,146 @@ object WebUiTemplate {
       </div>
     </div>
 
+    <!-- TAB 4: PHONE & BLUETOOTH (iPad-Style Phone App with SIM 1/2 + USSD + Contacts + Bluetooth Controls) -->
+    <div id="tabPhoneBtPanel" style="display:none;">
+      <div class="phone-bt-split">
+        <!-- LEFT COLUMN: iPad Phone App -->
+        <div class="phone-col">
+          <div class="phone-shell">
+            <div class="player-head-table">
+              <div class="player-head-left">
+                <span class="card-title">Host Phone</span>
+                <span class="player-badge" id="phoneCallStateBadge">IDLE</span>
+              </div>
+              <div class="player-head-right">
+                <button type="button" class="btn btn-sm btn-slate" id="phoneRefreshBtn">Sync Phone</button>
+              </div>
+            </div>
+
+            <div class="phone-audio-banner">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" style="vertical-align:middle;margin-right:5px;"><path d="M6.6 10.8a15.1 15.1 0 006.6 6.6l2.2-2.2a1 1 0 011-.24c1.12.37 2.33.57 3.6.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.27.2 2.48.57 3.6a1 1 0 01-.25 1l-2.22 2.2z" stroke="#86efac" stroke-width="2"/></svg>
+              Call audio stays on host phone (not streamed to iPad)
+            </div>
+
+            <div class="sim-bar" id="simSelectorBar">
+              <div class="sim-cell"><button type="button" class="sim-btn active" id="simFallback1Btn"><span class="sim-btn-title">SIM 1</span><span class="sim-btn-sub">Default</span></button></div>
+              <div class="sim-cell"><button type="button" class="sim-btn" id="simFallback2Btn"><span class="sim-btn-title">SIM 2</span><span class="sim-btn-sub">Secondary</span></button></div>
+            </div>
+
+            <div class="phone-subbar">
+              <div class="phone-subcell"><button type="button" class="phone-subbtn active" id="phoneSubKeypadBtn">Keypad</button></div>
+              <div class="phone-subcell"><button type="button" class="phone-subbtn" id="phoneSubContactsBtn">Contacts (<span id="phoneContactCount">0</span>)</button></div>
+            </div>
+
+            <div id="phoneKeypadPane">
+              <div class="dial-display-box">
+                <input type="text" id="phoneDialInput" class="dial-display-input" placeholder="Enter number or *100#">
+                <div class="dial-quick-row">
+                  <button type="button" class="btn btn-sm btn-slate" id="phonePlusBtn">+ Prefix</button>
+                  <button type="button" class="btn btn-sm btn-slate" id="phoneUssdBtn">*100#</button>
+                  <button type="button" class="btn btn-sm btn-slate" id="phoneClearDialBtn">Clear</button>
+                </div>
+              </div>
+
+              <table class="keypad-table">
+                <tr>
+                  <td><button type="button" class="kp-key" data-kp="1"><span class="kp-main">1</span><span class="kp-sub">&nbsp;</span></button></td>
+                  <td><button type="button" class="kp-key" data-kp="2"><span class="kp-main">2</span><span class="kp-sub">ABC</span></button></td>
+                  <td><button type="button" class="kp-key" data-kp="3"><span class="kp-main">3</span><span class="kp-sub">DEF</span></button></td>
+                </tr>
+                <tr>
+                  <td><button type="button" class="kp-key" data-kp="4"><span class="kp-main">4</span><span class="kp-sub">GHI</span></button></td>
+                  <td><button type="button" class="kp-key" data-kp="5"><span class="kp-main">5</span><span class="kp-sub">JKL</span></button></td>
+                  <td><button type="button" class="kp-key" data-kp="6"><span class="kp-main">6</span><span class="kp-sub">MNO</span></button></td>
+                </tr>
+                <tr>
+                  <td><button type="button" class="kp-key" data-kp="7"><span class="kp-main">7</span><span class="kp-sub">PQRS</span></button></td>
+                  <td><button type="button" class="kp-key" data-kp="8"><span class="kp-main">8</span><span class="kp-sub">TUV</span></button></td>
+                  <td><button type="button" class="kp-key" data-kp="9"><span class="kp-main">9</span><span class="kp-sub">WXYZ</span></button></td>
+                </tr>
+                <tr>
+                  <td><button type="button" class="kp-key" data-kp="*"><span class="kp-main">*</span><span class="kp-sub">USSD</span></button></td>
+                  <td><button type="button" class="kp-key" data-kp="0"><span class="kp-main">0</span><span class="kp-sub">+</span></button></td>
+                  <td><button type="button" class="kp-key" data-kp="#"><span class="kp-main">#</span><span class="kp-sub">CODE</span></button></td>
+                </tr>
+                <tr>
+                  <td><button type="button" class="kp-aux-btn" id="phoneSaveQuickBtn">+ Save</button></td>
+                  <td>
+                    <button type="button" class="kp-call-btn" id="phoneCallBtn" title="Call on Host Phone">
+                      <svg width="26" height="26" viewBox="0 0 24 24" fill="none"><path d="M6.6 10.8a15.1 15.1 0 006.6 6.6l2.2-2.2a1 1 0 011-.24c1.12.37 2.33.57 3.6.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.27.2 2.48.57 3.6a1 1 0 01-.25 1l-2.22 2.2z" fill="#ffffff"/></svg>
+                    </button>
+                  </td>
+                  <td><button type="button" class="kp-aux-btn" id="phoneBackBtn">&larr;</button></td>
+                </tr>
+              </table>
+            </div>
+
+            <div id="phoneContactsPane" style="display:none;">
+              <table class="form-table">
+                <tr>
+                  <td><input type="text" id="contactSearchInput" class="txt-input" placeholder="Filter saved contacts..."></td>
+                  <td class="act-cell" style="padding-left:6px;"><button type="button" class="btn btn-sm btn-green" id="toggleAddContactBtn">+ Add</button></td>
+                </tr>
+              </table>
+              <div class="util-well" id="addContactFormBox" style="display:none;">
+                <div class="util-label">Add In-App Contact</div>
+                <table class="form-table">
+                  <tr><td><input type="text" id="newContactNameInput" class="txt-input" placeholder="Name (e.g. Home)"></td></tr>
+                  <tr><td><input type="text" id="newContactNumInput" class="txt-input" placeholder="Number or code (e.g. +256... or *100#)"></td></tr>
+                </table>
+                <div style="margin-top:6px;">
+                  <button type="button" class="btn btn-sm btn-green" id="saveContactBtn">Save Contact</button>
+                  <button type="button" class="btn btn-sm btn-slate" id="cancelContactBtn">Cancel</button>
+                </div>
+              </div>
+              <div class="contact-list-box" id="phoneContactsList">
+                <div class="queue-empty">No contacts saved yet.</div>
+              </div>
+            </div>
+
+            <div class="phone-status-note" id="phoneStatusNote">Ready to dial via host phone.</div>
+          </div>
+        </div>
+
+        <!-- RIGHT COLUMN: Host Bluetooth Manager -->
+        <div class="bt-col">
+          <div class="phone-shell">
+            <div class="player-head-table">
+              <div class="player-head-left">
+                <span class="card-title">Host Bluetooth</span>
+                <span class="player-badge" id="btPowerBadge">CHECKING</span>
+              </div>
+              <div class="player-head-right">
+                <button type="button" class="btn btn-sm btn-slate" id="btRefreshBtn">Refresh</button>
+              </div>
+            </div>
+
+            <div class="util-well">
+              <div class="util-label">Radio &amp; Discovery</div>
+              <button type="button" class="btn btn-sm btn-green" id="btEnableBtn">Turn BT ON</button>
+              <button type="button" class="btn btn-sm" id="btScanBtn">Scan Nearby</button>
+              <button type="button" class="btn btn-sm btn-slate" id="btSettingsBtn">Host BT Settings</button>
+              <div class="util-note" id="btNoteLabel">Manage paired devices or scan nearby hardware from the host phone.</div>
+            </div>
+
+            <div class="util-well">
+              <div class="util-label">Previously Paired Devices (<span id="btPairedCount">0</span>)</div>
+              <div id="btPairedList">
+                <div class="queue-empty">No paired devices loaded.</div>
+              </div>
+            </div>
+
+            <div class="util-well" style="margin-bottom:0;">
+              <div class="util-label">Available Nearby Devices (<span id="btNearbyCount">0</span>)</div>
+              <div id="btNearbyList">
+                <div class="queue-empty">Tap Scan Nearby to search for surrounding Bluetooth devices.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="footer-brand">LAN FileBox &bull; Created by diansybextech</div>
   </div>
 
@@ -2192,15 +2791,21 @@ object WebUiTemplate {
     ring.setAttribute("stroke-dashoffset", String(100 - p));
   }
   function switchTab(tabName) {
-    var t = (tabName === "files" || tabName === "controls") ? tabName : "overview";
+    var t = (tabName === "files" || tabName === "controls" || tabName === "phonebt") ? tabName : "overview";
     activeTab = t;
     el("tabOverviewPanel").style.display = (t === "overview") ? "block" : "none";
     el("tabFilesPanel").style.display = (t === "files") ? "block" : "none";
     el("tabControlsPanel").style.display = (t === "controls") ? "block" : "none";
+    el("tabPhoneBtPanel").style.display = (t === "phonebt") ? "block" : "none";
     el("tabOverviewBtn").className = (t === "overview") ? "nav-btn active" : "nav-btn";
     el("tabFilesBtn").className = (t === "files") ? "nav-btn active" : "nav-btn";
     el("tabControlsBtn").className = (t === "controls") ? "nav-btn active" : "nav-btn";
-    el("pageSectionTitle").innerHTML = (t === "overview") ? "Overview" : ((t === "files") ? "Files" : "Controls");
+    el("tabPhoneBtBtn").className = (t === "phonebt") ? "nav-btn active" : "nav-btn";
+    el("pageSectionTitle").innerHTML = (t === "overview") ? "Overview" : ((t === "files") ? "Files" : ((t === "controls") ? "Controls" : "Phone & BT"));
+    if (t === "phonebt") {
+      pollPhoneStatus();
+      pollBtStatus();
+    }
     try {
       if (window.localStorage) {
         window.localStorage.setItem("lanbox_tab", t);
@@ -2210,7 +2815,7 @@ object WebUiTemplate {
   try {
     if (window.localStorage) {
       var savedTab = window.localStorage.getItem("lanbox_tab");
-      if (savedTab === "files" || savedTab === "controls" || savedTab === "overview") {
+      if (savedTab === "files" || savedTab === "controls" || savedTab === "overview" || savedTab === "phonebt") {
         activeTab = savedTab;
       }
     }
@@ -2646,7 +3251,7 @@ object WebUiTemplate {
         if (s.ramTotalBytes) {
           el("ramHeaderChip").innerHTML = "RAM: " + escapeHtml((s.ramUsedPercent || 0) + "%");
           el("teleRamVal").innerHTML = escapeHtml(formatBytes(s.ramUsedBytes) + " / " + formatBytes(s.ramTotalBytes));
-          el("teleRamSub").innerHTML = escapeHtml((s.ramUsedPercent || 0) + "% used &bull; " + formatBytes(s.ramAvailBytes) + " free");
+          el("teleRamSub").innerHTML = escapeHtml((s.ramUsedPercent || 0) + "% used") + " &bull; " + escapeHtml(formatBytes(s.ramAvailBytes) + " free");
           el("ramBarFill").style.width = (s.ramUsedPercent || 0) + "%";
           el("vitalRamVal").innerHTML = escapeHtml(formatBytes(s.ramAvailBytes));
           el("vitalRamSub").innerHTML = "free of " + escapeHtml(formatBytes(s.ramTotalBytes));
@@ -2670,23 +3275,23 @@ object WebUiTemplate {
         var tempLabel = (s.batteryTempC && s.batteryTempC > 0) ? (Number(s.batteryTempC).toFixed(1) + " C") : "-- C";
         var voltLabel = (s.batteryVoltageMv && s.batteryVoltageMv > 0) ? ((s.batteryVoltageMv / 1000).toFixed(2) + "V") : "-- V";
         el("vitalTempVal").innerHTML = tempVal;
-        el("vitalTempSub").innerHTML = escapeHtml((s.thermalStatus || "Nominal") + " &bull; " + voltLabel);
+        el("vitalTempSub").innerHTML = escapeHtml(s.thermalStatus || "Nominal") + " &bull; " + escapeHtml(voltLabel);
         setRingPercent("vitalTempRing", (s.batteryTempC && s.batteryTempC > 0) ? Math.round((s.batteryTempC / 60) * 100) : 40);
 
         el("teleBatVal").innerHTML = escapeHtml(bat + chg);
-        el("teleBatSub").innerHTML = escapeHtml(tempLabel + " &bull; " + voltLabel + " &bull; " + (s.batteryHealth || "Normal"));
+        el("teleBatSub").innerHTML = escapeHtml(tempLabel) + " &bull; " + escapeHtml(voltLabel) + " &bull; " + escapeHtml(s.batteryHealth || "Normal");
         var therm = (s.thermalStatus || "Nominal").toUpperCase();
         var tBadge = el("thermalBadge");
         tBadge.innerHTML = escapeHtml(therm);
         tBadge.className = (therm === "HOT" || therm === "CRITICAL" || therm === "EMERGENCY") ? "player-badge alerting" : ((therm === "MODERATE" || therm === "WARM") ? "player-badge paused" : "player-badge playing");
         el("teleWifiVal").innerHTML = escapeHtml(s.wifiConnected ? ((s.wifiSignalDbm > -120 ? (s.wifiSignalDbm + " dBm") : "Connected")) : "Offline") + '<span class="wifi-bars">' + renderWifiBarsHtml(s.wifiSignalLevel || 0) + '</span>';
-        el("teleWifiSub").innerHTML = escapeHtml((s.wifiSummary || "Wi-Fi") + " &bull; Device Up: " + (s.deviceUptimeLabel || "--"));
+        el("teleWifiSub").innerHTML = escapeHtml(s.wifiSummary || "Wi-Fi") + " &bull; Device Up: " + escapeHtml(s.deviceUptimeLabel || "--");
         el("serverUptimeHint").innerHTML = "Server uptime: " + escapeHtml(s.serverUptimeLabel || "--");
         el("thumbCacheHint").innerHTML = "Thumb cache: " + escapeHtml((s.thumbCacheFiles || 0) + " items (" + formatBytes(s.thumbCacheBytes || 0) + ")");
         el("teleTrafficVal").innerHTML = escapeHtml(formatBytes(s.bytesServed || 0));
         el("teleTrafficSub").innerHTML = escapeHtml((s.requestsHandled || 0) + " requests served");
-        el("heroReqCount").innerHTML = escapeHtml((s.requestsHandled || 0) + " requests &bull; " + formatBytes(s.bytesServed || 0) + " served");
-        el("svcLogSummary").innerHTML = escapeHtml((s.requestsHandled || 0) + " requests &bull; Up " + (s.serverUptimeLabel || "--"));
+        el("heroReqCount").innerHTML = escapeHtml((s.requestsHandled || 0) + " requests") + " &bull; " + escapeHtml(formatBytes(s.bytesServed || 0) + " served");
+        el("svcLogSummary").innerHTML = escapeHtml((s.requestsHandled || 0) + " requests") + " &bull; Up " + escapeHtml(s.serverUptimeLabel || "--");
 
         var logs = s.recentRequests || [];
         var logBox = el("reqLogBox");
@@ -2758,6 +3363,11 @@ object WebUiTemplate {
   var activeAudioDurationMs = 0;
   var audioPollBusy = false;
   var hostPollBusy = false;
+  var phonePollBusy = false;
+  var btPollBusy = false;
+  var activePhoneContacts = [];
+  var selectedSimIdCache = "";
+  var btScanningCache = false;
   function formatTimeMs(ms) {
     if (typeof ms !== "number" || isNaN(ms) || ms < 0) {
       return "00:00";
@@ -2935,7 +3545,7 @@ object WebUiTemplate {
       ringBtn.innerHTML = "Stop Ring";
       ringBtn.className = "btn btn-sm btn-red";
       el("quickRingTitle").innerHTML = "Stop Ring";
-      el("quickRingSub").innerHTML = "Ringing now — tap to silence";
+      el("quickRingSub").innerHTML = "Ringing now &mdash; tap to silence";
     } else {
       ringBtn.innerHTML = "Ring Host";
       ringBtn.className = "btn btn-sm btn-amber";
@@ -3482,10 +4092,250 @@ object WebUiTemplate {
     return false;
   }
 
+  /* Phone & Bluetooth Controller Logic (Strict ES5) */
+  function setPhoneNote(msg, isErr) {
+    var note = el("phoneStatusNote");
+    if (!note) { return; }
+    note.className = isErr ? "phone-status-note err" : "phone-status-note";
+    note.innerHTML = escapeHtml(msg || "Ready to dial via host phone.");
+  }
+  function switchPhoneSubTab(mode) {
+    var isContacts = (mode === "contacts");
+    el("phoneKeypadPane").style.display = isContacts ? "none" : "block";
+    el("phoneContactsPane").style.display = isContacts ? "block" : "none";
+    el("phoneSubKeypadBtn").className = isContacts ? "phone-subbtn" : "phone-subbtn active";
+    el("phoneSubContactsBtn").className = isContacts ? "phone-subbtn active" : "phone-subbtn";
+  }
+  function renderContactsList() {
+    var listEl = el("phoneContactsList");
+    if (!listEl) { return; }
+    var filterTxt = (el("contactSearchInput").value || "").toLowerCase();
+    var filtered = [];
+    var i, c;
+    for (i = 0; i < activePhoneContacts.length; i++) {
+      c = activePhoneContacts[i];
+      if (!filterTxt ||
+          (c.name && c.name.toLowerCase().indexOf(filterTxt) !== -1) ||
+          (c.phoneNumber && c.phoneNumber.toLowerCase().indexOf(filterTxt) !== -1)) {
+        filtered.push(c);
+      }
+    }
+    if (filtered.length === 0) {
+      listEl.innerHTML = '<div class="queue-empty">' + (activePhoneContacts.length === 0 ? 'No contacts saved yet. Add one above or from the phone app.' : 'No contacts match search.') + '</div>';
+      return;
+    }
+    var html = "";
+    var initials;
+    for (i = 0; i < filtered.length; i++) {
+      c = filtered[i];
+      initials = (c.name || "?").substring(0, 1).toUpperCase();
+      html += '<div class="contact-row">' +
+        '<div class="contact-av-cell"><span class="contact-av">' + escapeHtml(initials) + '</span></div>' +
+        '<div class="contact-info-cell">' +
+          '<div class="contact-name">' + escapeHtml(c.name) + '</div>' +
+          '<div class="contact-num">' + escapeHtml(c.phoneNumber) + '</div>' +
+        '</div>' +
+        '<div class="contact-act-cell">' +
+          '<button type="button" class="btn btn-sm btn-green" data-dial-num="' + escapeHtml(c.phoneNumber) + '">Call</button> ' +
+          '<button type="button" class="btn btn-sm btn-red" data-del-contact="' + escapeHtml(c.id) + '">Del</button>' +
+        '</div>' +
+      '</div>';
+    }
+    listEl.innerHTML = html;
+  }
+  function renderPhoneStatus(p) {
+    if (!p) { return; }
+    var badge = el("phoneCallStateBadge");
+    if (badge) {
+      var st = p.callState || "Idle";
+      badge.innerHTML = escapeHtml(st.toUpperCase());
+      badge.className = (st.indexOf("In Call") !== -1 || st === "Ringing") ? "player-badge playing" : "player-badge";
+    }
+    selectedSimIdCache = p.selectedSimId || "";
+    var simBar = el("simSelectorBar");
+    var slots = p.simSlots || [];
+    if (simBar) {
+      var sHtml = "";
+      var si, sl, isAct;
+      if (slots.length > 0) {
+        for (si = 0; si < slots.length; si++) {
+          sl = slots[si];
+          isAct = (sl.id === selectedSimIdCache) || (!selectedSimIdCache && si === 0);
+          sHtml += '<div class="sim-cell"><button type="button" class="sim-btn' + (isAct ? ' active' : '') + '" data-sim-id="' + escapeHtml(sl.id) + '">' +
+            '<span class="sim-btn-title">' + escapeHtml(sl.label || ("SIM " + (si + 1))) + '</span>' +
+            '<span class="sim-btn-sub">' + escapeHtml(sl.carrierName || "Active") + '</span>' +
+          '</button></div>';
+        }
+      } else {
+        var hintTxt = p.readPhoneStateGranted === false ? "Grant Phone perm on host" : "Single / Default SIM";
+        sHtml = '<div class="sim-cell"><button type="button" class="sim-btn active" data-sim-id="sim_1"><span class="sim-btn-title">SIM 1</span><span class="sim-btn-sub">' + escapeHtml(hintTxt) + '</span></button></div>' +
+          '<div class="sim-cell"><button type="button" class="sim-btn" data-sim-id="sim_2"><span class="sim-btn-title">SIM 2</span><span class="sim-btn-sub">' + escapeHtml(hintTxt) + '</span></button></div>';
+      }
+      simBar.innerHTML = sHtml;
+    }
+    activePhoneContacts = p.contacts || [];
+    if (el("phoneContactCount")) {
+      el("phoneContactCount").innerHTML = String(activePhoneContacts.length);
+    }
+    renderContactsList();
+    if (p.lastError) {
+      setPhoneNote(p.lastError, true);
+    } else if (p.lastMessage) {
+      setPhoneNote(p.lastMessage, false);
+    } else if (p.callPermissionGranted === false) {
+      setPhoneNote("Phone call permission not granted yet in LAN FileBox app on host.", true);
+    } else if (p.lastDialed) {
+      setPhoneNote("Last call: " + p.lastDialed + (p.lastDialedSimLabel ? (" (" + p.lastDialedSimLabel + ")") : ""), false);
+    } else {
+      setPhoneNote("Ready to dial via host phone.", false);
+    }
+  }
+  function sendPhoneCommand(method, endpoint, bodyStr, onDone) {
+    xhrRequest(method, "/api/phone/" + endpoint, bodyStr || null, method === "POST" ? "application/x-www-form-urlencoded" : null, function(text) {
+      try {
+        var parsed = JSON.parse(text);
+        renderPhoneStatus(parsed);
+        if (onDone) { onDone(parsed); }
+      } catch (e) {
+        setPhoneNote("Phone response parse error.", true);
+      }
+    }, function(code, respText) {
+      try {
+        var errObj = JSON.parse(respText);
+        renderPhoneStatus(errObj);
+      } catch (e) {
+        setPhoneNote(extractErrorText(respText, "Phone command failed (HTTP " + code + ")."), true);
+      }
+    });
+  }
+  function dialHostPhoneNumber(num) {
+    var clean = (num || "").replace(/^\s+|\s+$/g, "");
+    if (!clean) {
+      setPhoneNote("Enter a number or USSD code like *100# first.", true);
+      return;
+    }
+    var body = "number=" + encodeURIComponent(clean) + (selectedSimIdCache ? ("&simId=" + encodeURIComponent(selectedSimIdCache)) : "");
+    sendPhoneCommand("POST", "dial", body);
+  }
+  function pollPhoneStatus() {
+    if (phonePollBusy) { return; }
+    phonePollBusy = true;
+    xhrRequest("GET", "/api/phone/status", null, null, function(text) {
+      phonePollBusy = false;
+      try { renderPhoneStatus(JSON.parse(text)); } catch (e) {}
+    }, function() {
+      phonePollBusy = false;
+    });
+  }
+  function btIconSvg(cat) {
+    if (cat === "audio") {
+      return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M4 14v-2a8 8 0 0116 0v2" stroke="#38bdf8" stroke-width="2"/><rect x="3" y="13" width="4" height="6" rx="2" stroke="#7dd3fc" stroke-width="1.8"/><rect x="17" y="13" width="4" height="6" rx="2" stroke="#7dd3fc" stroke-width="1.8"/></svg>';
+    }
+    if (cat === "phone") {
+      return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><rect x="7" y="3" width="10" height="18" rx="2" stroke="#38bdf8" stroke-width="2"/><circle cx="12" cy="18" r="1" fill="#7dd3fc"/></svg>';
+    }
+    if (cat === "computer") {
+      return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><rect x="4" y="5" width="16" height="11" rx="2" stroke="#38bdf8" stroke-width="2"/><path d="M2 19h20" stroke="#7dd3fc" stroke-width="2" stroke-linecap="round"/></svg>';
+    }
+    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M7 7l10 10-5 5V2l5 5-10 10" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  }
+  function renderBtDeviceRows(listEl, devices, isPairedList) {
+    if (!listEl) { return; }
+    if (!devices || devices.length === 0) {
+      listEl.innerHTML = '<div class="queue-empty">' + (isPairedList ? 'No paired devices found (or Bluetooth is OFF).' : 'No nearby devices discovered yet.') + '</div>';
+      return;
+    }
+    var html = "";
+    var i, d, subTxt, btnLabel;
+    for (i = 0; i < devices.length; i++) {
+      d = devices[i];
+      subTxt = escapeHtml(d.address) + (d.connected ? " &bull; Connected" : (d.rssi ? (" &bull; " + escapeHtml(d.rssi) + " dBm") : ""));
+      btnLabel = d.connected ? "Reconnect" : (d.paired ? "Connect" : "Pair / Connect");
+      html += '<div class="bt-dev-row">' +
+        '<div class="bt-ico-cell"><span class="svc-badge" style="width:32px;height:32px;">' + btIconSvg(d.category) + '</span></div>' +
+        '<div class="bt-info-cell">' +
+          '<div class="bt-name">' + escapeHtml(d.name || d.address) + '</div>' +
+          '<div class="bt-sub">' + subTxt + '</div>' +
+        '</div>' +
+        '<div class="bt-act-cell">' +
+          '<button type="button" class="btn btn-sm ' + (d.connected ? 'btn-active' : 'btn-slate') + '" data-bt-addr="' + escapeHtml(d.address) + '">' + btnLabel + '</button>' +
+        '</div>' +
+      '</div>';
+    }
+    listEl.innerHTML = html;
+  }
+  function renderBtStatus(b) {
+    if (!b) { return; }
+    var badge = el("btPowerBadge");
+    if (badge) {
+      if (!b.supported) {
+        badge.innerHTML = "UNSUPPORTED";
+        badge.className = "player-badge alerting";
+      } else if (b.scanning) {
+        badge.innerHTML = "SCANNING";
+        badge.className = "player-badge paused";
+      } else if (b.enabled) {
+        badge.innerHTML = "ON";
+        badge.className = "player-badge playing";
+      } else {
+        badge.innerHTML = "OFF";
+        badge.className = "player-badge";
+      }
+    }
+    btScanningCache = !!b.scanning;
+    var scanBtn = el("btScanBtn");
+    if (scanBtn) {
+      scanBtn.innerHTML = btScanningCache ? "Stop Scan" : "Scan Nearby";
+      scanBtn.className = btScanningCache ? "btn btn-sm btn-amber" : "btn btn-sm";
+    }
+    var enBtn = el("btEnableBtn");
+    if (enBtn) {
+      enBtn.innerHTML = b.enabled ? "Bluetooth: ON" : "Turn BT ON";
+      enBtn.className = b.enabled ? "btn btn-sm btn-active" : "btn btn-sm btn-green";
+    }
+    var paired = b.pairedDevices || [];
+    var nearby = b.discoveredDevices || [];
+    if (el("btPairedCount")) { el("btPairedCount").innerHTML = String(paired.length); }
+    if (el("btNearbyCount")) { el("btNearbyCount").innerHTML = String(nearby.length); }
+    renderBtDeviceRows(el("btPairedList"), paired, true);
+    renderBtDeviceRows(el("btNearbyList"), nearby, false);
+    if (b.lastError) {
+      el("btNoteLabel").innerHTML = escapeHtml(b.lastError);
+    } else if (b.lastMessage) {
+      el("btNoteLabel").innerHTML = escapeHtml(b.lastMessage);
+    } else if (b.permissionsGranted === false) {
+      el("btNoteLabel").innerHTML = "Grant Nearby Devices / Bluetooth permission in LAN FileBox app on host.";
+    } else {
+      el("btNoteLabel").innerHTML = b.enabled ? ("Adapter: " + escapeHtml(b.adapterName || "Host Bluetooth")) : "Host Bluetooth is OFF. Tap Turn BT ON.";
+    }
+  }
+  function sendBtCommand(endpoint, bodyStr) {
+    xhrRequest("POST", "/api/bt/" + endpoint, bodyStr || "", "application/x-www-form-urlencoded", function(text) {
+      try { renderBtStatus(JSON.parse(text)); } catch (e) {}
+    }, function(code, respText) {
+      try {
+        renderBtStatus(JSON.parse(respText));
+      } catch (e) {
+        el("btNoteLabel").innerHTML = escapeHtml(extractErrorText(respText, "Bluetooth error (HTTP " + code + ")."));
+      }
+    });
+  }
+  function pollBtStatus() {
+    if (btPollBusy) { return; }
+    btPollBusy = true;
+    xhrRequest("GET", "/api/bt/status", null, null, function(text) {
+      btPollBusy = false;
+      try { renderBtStatus(JSON.parse(text)); } catch (e) {}
+    }, function() {
+      btPollBusy = false;
+    });
+  }
+
   /* Wire Navigation Tabs & Overview Shortcuts */
   el("tabOverviewBtn").onclick = function() { switchTab("overview"); };
   el("tabFilesBtn").onclick = function() { switchTab("files"); };
   el("tabControlsBtn").onclick = function() { switchTab("controls"); };
+  el("tabPhoneBtBtn").onclick = function() { switchTab("phonebt"); };
   el("heroOpenFilesBtn").onclick = function() { switchTab("files"); };
   el("heroCopyPathBtn").onclick = function() { switchTab("files"); };
   el("heroGoControlsBtn").onclick = function() { switchTab("controls"); };
@@ -3495,6 +4345,13 @@ object WebUiTemplate {
   el("qaAudioBtn").onclick = function() { switchTab("controls"); };
   el("qaCameraBtn").onclick = function() { switchTab("controls"); };
   el("qaClipBtn").onclick = function() { switchTab("controls"); };
+  el("qaPhoneBtBtn").onclick = function() { switchTab("phonebt"); };
+  el("qaLogsBtn").onclick = function() {
+    telemetryOpen = true;
+    el("telemetryCard").style.display = "block";
+    refreshStats();
+    try { el("telemetryCard").scrollIntoView(true); } catch (e) {}
+  };
   el("quickTorchTile").onclick = function() { sendHostCommand("POST", "torch", ""); };
   el("quickRingTile").onclick = function() { sendHostCommand("POST", "ring", ""); };
   el("heroLogsJumpBtn").onclick = function() {
@@ -3503,6 +4360,66 @@ object WebUiTemplate {
     refreshStats();
     try { el("telemetryCard").scrollIntoView(true); } catch (e) {}
   };
+
+  /* Wire Phone App & Bluetooth Controls */
+  el("phoneRefreshBtn").onclick = function() { pollPhoneStatus(); };
+  el("phoneSubKeypadBtn").onclick = function() { switchPhoneSubTab("keypad"); };
+  el("phoneSubContactsBtn").onclick = function() { switchPhoneSubTab("contacts"); };
+  el("phonePlusBtn").onclick = function() {
+    el("phoneDialInput").value = (el("phoneDialInput").value || "") + "+";
+  };
+  el("phoneUssdBtn").onclick = function() {
+    el("phoneDialInput").value = "*100#";
+  };
+  el("phoneClearDialBtn").onclick = function() {
+    el("phoneDialInput").value = "";
+  };
+  el("phoneBackBtn").onclick = function() {
+    var cur = el("phoneDialInput").value || "";
+    if (cur.length > 0) {
+      el("phoneDialInput").value = cur.substring(0, cur.length - 1);
+    }
+  };
+  el("phoneCallBtn").onclick = function() {
+    dialHostPhoneNumber(el("phoneDialInput").value || "");
+  };
+  el("phoneDialInput").onkeydown = function(e) {
+    e = e || window.event;
+    if ((e.keyCode || e.which) === 13) {
+      if (e.preventDefault) { e.preventDefault(); }
+      dialHostPhoneNumber(el("phoneDialInput").value || "");
+    }
+  };
+  el("phoneSaveQuickBtn").onclick = function() {
+    var cur = (el("phoneDialInput").value || "").replace(/^\s+|\s+$/g, "");
+    switchPhoneSubTab("contacts");
+    el("addContactFormBox").style.display = "block";
+    if (cur) { el("newContactNumInput").value = cur; }
+  };
+  el("contactSearchInput").onkeyup = function() { renderContactsList(); };
+  el("toggleAddContactBtn").onclick = function() {
+    var box = el("addContactFormBox");
+    box.style.display = (box.style.display === "block") ? "none" : "block";
+  };
+  el("cancelContactBtn").onclick = function() {
+    el("addContactFormBox").style.display = "none";
+  };
+  el("saveContactBtn").onclick = function() {
+    var nm = el("newContactNameInput").value || "";
+    var num = el("newContactNumInput").value || "";
+    var body = "name=" + encodeURIComponent(nm) + "&number=" + encodeURIComponent(num);
+    sendPhoneCommand("POST", "contacts/add", body, function(parsed) {
+      if (parsed.ok) {
+        el("newContactNameInput").value = "";
+        el("newContactNumInput").value = "";
+        el("addContactFormBox").style.display = "none";
+      }
+    });
+  };
+  el("btRefreshBtn").onclick = function() { pollBtStatus(); };
+  el("btEnableBtn").onclick = function() { sendBtCommand("enable", ""); };
+  el("btScanBtn").onclick = function() { sendBtCommand("scan", "start=" + (btScanningCache ? "0" : "1")); };
+  el("btSettingsBtn").onclick = function() { sendBtCommand("settings", ""); };
 
   /* Wire Audio Remote Controls */
   el("playMusicBtn").onclick = function() {
@@ -3787,6 +4704,32 @@ object WebUiTemplate {
           performRename(node.getAttribute("data-path"), node.getAttribute("data-name"));
           return;
         }
+        var simPick = node.getAttribute("data-sim-id");
+        if (simPick) {
+          selectedSimIdCache = simPick;
+          sendPhoneCommand("POST", "sim", "simId=" + encodeURIComponent(simPick));
+          return;
+        }
+        var kpChar = node.getAttribute("data-kp");
+        if (kpChar) {
+          el("phoneDialInput").value = (el("phoneDialInput").value || "") + kpChar;
+          return;
+        }
+        var dialNum = node.getAttribute("data-dial-num");
+        if (dialNum) {
+          dialHostPhoneNumber(dialNum);
+          return;
+        }
+        var delContactId = node.getAttribute("data-del-contact");
+        if (delContactId) {
+          sendPhoneCommand("POST", "contacts/delete", "id=" + encodeURIComponent(delContactId));
+          return;
+        }
+        var btAddr = node.getAttribute("data-bt-addr");
+        if (btAddr) {
+          sendBtCommand("connect", "address=" + encodeURIComponent(btAddr));
+          return;
+        }
         if (node.getAttribute("data-del") === "1") {
           performDelete(node.getAttribute("data-path"), node.getAttribute("data-name"), false);
           return;
@@ -3806,9 +4749,17 @@ object WebUiTemplate {
   refreshStats();
   pollAudioStatus();
   pollHostStatus();
+  pollPhoneStatus();
+  pollBtStatus();
   window.setInterval(pollAudioStatus, 1500);
   window.setInterval(pollHostStatus, 3000);
   window.setInterval(refreshStats, 5000);
+  window.setInterval(function() {
+    if (activeTab === "phonebt" || btScanningCache) {
+      pollPhoneStatus();
+      pollBtStatus();
+    }
+  }, 3000);
 })();
 </script>
 </body>

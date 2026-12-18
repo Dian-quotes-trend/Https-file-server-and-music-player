@@ -8,6 +8,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -131,5 +133,41 @@ class LanFileBoxUiTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("top_bar_title").assertTextEquals("Settings")
     scrollAndAssertVisible("settings_lazy_list", "port_input")
+  }
+
+  @Test
+  fun `phone and bluetooth tab renders dual sim dialer ussd preset contacts and bluetooth controls`() {
+    assertEquals(2, BuildConfig.VERSION_CODE)
+    assertEquals("2.0", BuildConfig.VERSION_NAME)
+
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("nav_tab_phone_bt").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("top_bar_title").assertTextEquals("Phone & Bluetooth")
+
+    scrollAndAssertVisible("phone_bt_lazy_list", "host_phone_card")
+    scrollAndAssertVisible("phone_bt_lazy_list", "sim_selector_row")
+    scrollAndAssertVisible("phone_bt_lazy_list", "phone_dial_input")
+    scrollAndAssertVisible("phone_bt_lazy_list", "phone_ussd_preset_button")
+    composeTestRule.onNodeWithTag("phone_ussd_preset_button").performClick()
+    composeTestRule.waitForIdle()
+
+    scrollAndAssertVisible("phone_bt_lazy_list", "host_contacts_card")
+    scrollAndAssertVisible("phone_bt_lazy_list", "add_contact_toggle_button")
+    composeTestRule.onNodeWithTag("add_contact_toggle_button").performClick()
+    composeTestRule.waitForIdle()
+
+    scrollAndAssertVisible("phone_bt_lazy_list", "contact_name_input")
+    composeTestRule.onNodeWithTag("contact_name_input").performTextInput("Alice")
+    scrollAndAssertVisible("phone_bt_lazy_list", "contact_number_input")
+    composeTestRule.onNodeWithTag("contact_number_input").performTextInput("+256700111222")
+    scrollAndAssertVisible("phone_bt_lazy_list", "save_contact_button")
+    composeTestRule.onNodeWithTag("save_contact_button").performClick()
+    composeTestRule.waitForIdle()
+
+    scrollAndAssertVisible("phone_bt_lazy_list", "host_bluetooth_card")
+    scrollAndAssertVisible("phone_bt_lazy_list", "bt_enable_button")
+    scrollAndAssertVisible("phone_bt_lazy_list", "bt_scan_button")
+    scrollAndAssertVisible("phone_bt_lazy_list", "bt_settings_button")
   }
 }
