@@ -39,4 +39,9 @@
     <string name="label_dnd_access">Do Not Disturb Access</string>
     <string name="action_dismiss">Dismiss</string>
     <string name="section_telemetry">Host System Telemetry</string>
+    <string name="status_running_short">Online</string>
+    <string name="status_stopped_short">Stopped</string>
+    <string name="nav_overview">Overview</string>
+    <string name="nav_controls">Controls</string>
+    <string name="nav_settings">Settings</string>
 </resources>

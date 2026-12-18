@@ -210,6 +210,7 @@ class HttpFileServerService : Service() {
             freeText = DeviceStats.formatBytes(stats.freeBytes),
             usedPercent = stats.usedPercent,
             initialItemsJson = itemsJson,
+            deviceModel = stats.deviceModel,
           )
         },
         onListJson = { relPath, query ->

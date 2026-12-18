@@ -1,5 +1,7 @@
 package com.example.lanfilebox
 
+import android.os.Build
+
 object WebUiTemplate {
   fun buildHtml(
     currentPath: String = "/",
@@ -10,16 +12,24 @@ object WebUiTemplate {
     freeText: String = "0 B",
     usedPercent: Int = 0,
     initialItemsJson: String = "[]",
+    deviceModel: String = Build.MODEL.ifBlank { "Android Host" },
   ): String {
     val safePath = escapeJs(normalizePath(currentPath))
     val safeItemsJson = sanitizeJsonForScript(initialItemsJson)
+    val safeModel = escapeHtml(deviceModel.ifBlank { "Android Host" })
     val batteryLabel =
       if (batteryPercent >= 0) {
         "$batteryPercent%${if (isCharging) " (Charging)" else ""}"
       } else {
         "N/A"
       }
+    val batShort = if (batteryPercent >= 0) "$batteryPercent%" else "--%"
+    val batSub = if (isCharging) "Charging" else "On battery"
     val clampedPct = usedPercent.coerceIn(0, 100)
+    val clampedBat = batteryPercent.coerceIn(0, 100)
+    val batDash = 100 - clampedBat
+    val stoDash = 100 - clampedPct
+
     return """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -46,14 +56,11 @@ object WebUiTemplate {
     color: #38bdf8;
     text-decoration: none;
   }
-  /* Top Command Header */
+  /* Minimalist Top Header + Segmented Navigation */
   .topbar {
-    background-color: #141c27;
-    background-image: -webkit-linear-gradient(top, #182230 0%, #111822 100%);
-    background-image: linear-gradient(to bottom, #182230 0%, #111822 100%);
-    border-bottom: 1px solid #263447;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
-    padding: 14px 16px;
+    background-color: #121a24;
+    border-bottom: 1px solid #223044;
+    padding: 14px 16px 12px 16px;
   }
   .topbar-inner {
     max-width: 1080px;
@@ -62,7 +69,6 @@ object WebUiTemplate {
   .topbar-table {
     display: table;
     width: 100%;
-    table-layout: auto;
   }
   .topbar-left {
     display: table-cell;
@@ -79,25 +85,24 @@ object WebUiTemplate {
   }
   .brand-logo {
     display: inline-block;
-    width: 36px;
-    height: 36px;
+    width: 38px;
+    height: 38px;
     vertical-align: middle;
-    margin-right: 10px;
+    margin-right: 11px;
     background-color: #0d1622;
     border: 1px solid #2a415d;
-    border-radius: 8px;
-    padding: 5px;
-    box-shadow: inset 0 1px 0 rgba(125, 211, 252, 0.14);
+    border-radius: 12px;
+    padding: 6px;
   }
   .brand-text-group {
     display: inline-block;
     vertical-align: middle;
   }
   .brand-title {
-    font-size: 19px;
+    font-size: 21px;
     font-weight: bold;
     color: #f8fafc;
-    letter-spacing: -0.2px;
+    letter-spacing: -0.3px;
     display: inline-block;
     vertical-align: middle;
   }
@@ -108,9 +113,8 @@ object WebUiTemplate {
     color: #7dd3fc;
     font-size: 11px;
     font-weight: bold;
-    letter-spacing: 0.2px;
-    padding: 2px 8px;
-    border-radius: 12px;
+    padding: 2px 9px;
+    border-radius: 999px;
     margin-left: 8px;
     vertical-align: middle;
   }
@@ -121,49 +125,71 @@ object WebUiTemplate {
     margin-top: 2px;
     word-break: break-all;
   }
-  .stats-row {
-    line-height: 1.9;
+  /* Pill Navigation Bar (Overview / Files / Controls) */
+  .nav-shell {
+    max-width: 1080px;
+    margin: 12px auto 0 auto;
+    padding: 0 14px;
   }
-  .stat-chip {
-    display: inline-block;
-    background-color: #0f1620;
-    border: 1px solid #29384d;
-    color: #dbe6f2;
-    font-size: 12px;
-    padding: 4px 10px;
-    border-radius: 6px;
-    margin-left: 6px;
-    margin-bottom: 4px;
+  .nav-bar {
+    background-color: #141d29;
+    border: 1px solid #253345;
+    border-radius: 16px;
+    padding: 5px;
+    display: table;
+    width: 100%;
+    table-layout: fixed;
+  }
+  .nav-item {
+    display: table-cell;
+    text-align: center;
     vertical-align: middle;
   }
-  .bar-track {
-    display: inline-block;
-    width: 84px;
-    height: 8px;
-    background-color: #243245;
-    border-radius: 4px;
-    overflow: hidden;
-    vertical-align: middle;
-    margin-left: 7px;
-  }
-  .bar-fill {
+  .nav-btn {
     display: block;
-    height: 8px;
-    background-color: #22c55e;
-    background-image: -webkit-linear-gradient(left, #16a34a 0%, #38bdf8 100%);
-    background-image: linear-gradient(to right, #16a34a 0%, #38bdf8 100%);
+    width: 100%;
+    background: transparent;
+    border: none;
+    border-radius: 12px;
+    color: #8ea3bc;
+    font-size: 13px;
+    font-weight: bold;
+    padding: 9px 10px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .nav-btn:hover {
+    color: #e6edf5;
+    background-color: #1a2636;
+  }
+  .nav-btn.active {
+    background-color: #0e3854;
+    color: #7dd3fc;
+    box-shadow: inset 0 0 0 1px #1d6b9a;
   }
   /* Main Container */
   .wrap {
     max-width: 1080px;
-    margin: 16px auto 0 auto;
+    margin: 14px auto 0 auto;
     padding: 0 14px 36px 14px;
+  }
+  .sec-heading {
+    font-size: 13px;
+    font-weight: bold;
+    color: #7dd3fc;
+    letter-spacing: 0.4px;
+    margin: 14px 4px 8px 4px;
+  }
+  .sec-sub {
+    font-size: 12px;
+    color: #7f94ad;
+    margin: -4px 4px 8px 4px;
   }
   .card {
     background-color: #151e29;
     border: 1px solid #253345;
-    border-radius: 9px;
-    padding: 14px 16px;
+    border-radius: 18px;
+    padding: 15px 16px;
     margin-bottom: 14px;
     box-shadow: 0 3px 12px rgba(0, 0, 0, 0.24);
   }
@@ -188,6 +214,305 @@ object WebUiTemplate {
     margin-left: 8px;
     vertical-align: middle;
   }
+  /* Hero Card (Overview Top Surface) */
+  .hero-card {
+    background-color: #141f2d;
+    background-image: -webkit-linear-gradient(135deg, #17273a 0%, #131c27 100%);
+    background-image: linear-gradient(135deg, #17273a 0%, #131c27 100%);
+    border: 1px solid #2a3e57;
+    border-radius: 22px;
+    padding: 16px;
+    margin-bottom: 14px;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+  }
+  .hero-row-table {
+    display: table;
+    width: 100%;
+    margin-bottom: 12px;
+  }
+  .hero-left {
+    display: table-cell;
+    vertical-align: middle;
+  }
+  .hero-right {
+    display: table-cell;
+    vertical-align: middle;
+    text-align: right;
+  }
+  .status-pill {
+    display: inline-block;
+    background-color: #103223;
+    border: 1px solid #1e6c45;
+    color: #6ee7b7;
+    font-size: 12px;
+    font-weight: bold;
+    padding: 4px 11px;
+    border-radius: 999px;
+    vertical-align: middle;
+  }
+  .status-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background-color: #22c55e;
+    margin-right: 6px;
+    vertical-align: middle;
+  }
+  .hero-model {
+    font-size: 12px;
+    color: #93a8c1;
+    font-weight: bold;
+  }
+  .hero-svc-title {
+    font-size: 17px;
+    font-weight: bold;
+    color: #f8fafc;
+  }
+  .hero-svc-sub {
+    font-size: 12px;
+    color: #8ea3bc;
+    margin-top: 2px;
+  }
+  .hero-well {
+    background-color: #0e151f;
+    border: 1px solid #233348;
+    border-radius: 15px;
+    overflow: hidden;
+  }
+  .hero-well-top {
+    padding: 12px 14px;
+    display: table;
+    width: 100%;
+  }
+  .hero-well-info {
+    display: table-cell;
+    vertical-align: middle;
+  }
+  .hero-well-act {
+    display: table-cell;
+    vertical-align: middle;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .hero-well-label {
+    font-size: 11px;
+    color: #8ea3bc;
+    margin-bottom: 3px;
+  }
+  .hero-well-path {
+    font-size: 14px;
+    font-weight: bold;
+    color: #7dd3fc;
+    word-break: break-all;
+  }
+  .hero-chips-row {
+    margin-top: 7px;
+    line-height: 1.8;
+  }
+  .stat-chip {
+    display: inline-block;
+    background-color: #141f2d;
+    border: 1px solid #29384d;
+    color: #dbe6f2;
+    font-size: 11px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    margin-right: 5px;
+    margin-bottom: 3px;
+    vertical-align: middle;
+  }
+  .bar-track {
+    display: inline-block;
+    width: 68px;
+    height: 7px;
+    background-color: #243245;
+    border-radius: 4px;
+    overflow: hidden;
+    vertical-align: middle;
+    margin-left: 6px;
+  }
+  .bar-fill {
+    display: block;
+    height: 7px;
+    background-color: #22c55e;
+    background-image: -webkit-linear-gradient(left, #16a34a 0%, #38bdf8 100%);
+    background-image: linear-gradient(to right, #16a34a 0%, #38bdf8 100%);
+  }
+  .hero-well-footer {
+    border-top: 1px solid #1e2c3e;
+    display: table;
+    width: 100%;
+    table-layout: fixed;
+  }
+  .hero-foot-cell {
+    display: table-cell;
+    text-align: center;
+    border-right: 1px solid #1e2c3e;
+  }
+  .hero-foot-cell:last-child {
+    border-right: none;
+  }
+  .hero-foot-btn {
+    display: block;
+    width: 100%;
+    background: transparent;
+    border: none;
+    color: #7dd3fc;
+    font-size: 12px;
+    font-weight: bold;
+    padding: 10px 8px;
+    cursor: pointer;
+    font-family: inherit;
+    text-decoration: none;
+  }
+  .hero-foot-btn:hover {
+    background-color: #162231;
+  }
+  /* 2-Column Vitals Grid & Quick Actions Grid (iPad 2 Safari safe inline-block) */
+  .two-col-grid {
+    font-size: 0;
+    margin: 0 -5px;
+  }
+  .vital-tile {
+    display: inline-block;
+    width: 48.6%;
+    margin: 0 0.7% 10px 0.7%;
+    vertical-align: top;
+    background-color: #151e29;
+    border: 1px solid #253345;
+    border-radius: 18px;
+    padding: 13px 14px;
+    font-size: 13px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.20);
+  }
+  .vital-head {
+    display: table;
+    width: 100%;
+    margin-bottom: 8px;
+  }
+  .vital-ring-cell {
+    display: table-cell;
+    width: 40px;
+    vertical-align: middle;
+  }
+  .vital-label-cell {
+    display: table-cell;
+    vertical-align: middle;
+    font-size: 12px;
+    font-weight: bold;
+    color: #93a8c1;
+  }
+  .ring-wrap {
+    position: relative;
+    width: 34px;
+    height: 34px;
+  }
+  .vital-val {
+    font-size: 20px;
+    font-weight: bold;
+    color: #f8fafc;
+    line-height: 1.2;
+    margin-bottom: 2px;
+  }
+  .vital-sub {
+    font-size: 12px;
+    color: #8ea3bc;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Services Stacked Rows */
+  .svc-row {
+    background-color: #151e29;
+    border: 1px solid #253345;
+    border-radius: 18px;
+    padding: 12px 14px;
+    margin-bottom: 9px;
+    display: table;
+    width: 100%;
+    cursor: pointer;
+  }
+  .svc-row:hover {
+    border-color: #38bdf8;
+    background-color: #182331;
+  }
+  .svc-icon-cell {
+    display: table-cell;
+    width: 48px;
+    vertical-align: middle;
+  }
+  .svc-badge {
+    display: inline-block;
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    background-color: #13283d;
+    border: 1px solid #254b6e;
+    text-align: center;
+    padding-top: 8px;
+  }
+  .svc-info-cell {
+    display: table-cell;
+    vertical-align: middle;
+  }
+  .svc-title {
+    font-size: 14px;
+    font-weight: bold;
+    color: #f1f5f9;
+  }
+  .svc-sub {
+    font-size: 12px;
+    color: #8ea3bc;
+    margin-top: 1px;
+  }
+  .svc-right-cell {
+    display: table-cell;
+    vertical-align: middle;
+    text-align: right;
+    white-space: nowrap;
+    padding-left: 8px;
+  }
+  /* Quick Action Tiles & Tools Tiles */
+  .action-tile {
+    display: inline-block;
+    width: 48.6%;
+    margin: 0 0.7% 10px 0.7%;
+    vertical-align: top;
+    background-color: #151e29;
+    border: 1px solid #253345;
+    border-radius: 18px;
+    padding: 14px;
+    font-size: 13px;
+    cursor: pointer;
+    text-align: left;
+    color: #e6edf5;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.20);
+  }
+  .action-tile:hover {
+    border-color: #38bdf8;
+    background-color: #182331;
+  }
+  .action-tile-title {
+    font-size: 14px;
+    font-weight: bold;
+    color: #f8fafc;
+    margin-top: 9px;
+  }
+  .action-tile-sub {
+    font-size: 12px;
+    color: #8ea3bc;
+    margin-top: 2px;
+  }
+  .toggle-pill-card {
+    background-color: #151e29;
+    border: 1px solid #253345;
+    border-radius: 18px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    display: table;
+    width: 100%;
+  }
   /* Buttons */
   .btn {
     display: inline-block;
@@ -196,8 +521,8 @@ object WebUiTemplate {
     background-image: linear-gradient(to bottom, #0ea5e9 0%, #0284c7 100%);
     color: #ffffff;
     border: 1px solid #0369a1;
-    border-radius: 6px;
-    padding: 8px 13px;
+    border-radius: 999px;
+    padding: 8px 14px;
     font-size: 13px;
     font-weight: bold;
     text-decoration: none;
@@ -215,22 +540,18 @@ object WebUiTemplate {
     background-image: none;
   }
   .btn-sm {
-    padding: 6px 10px;
+    padding: 6px 11px;
     font-size: 12px;
   }
   .btn-slate {
-    background-color: #243142;
-    background-image: -webkit-linear-gradient(top, #2d3c50 0%, #222e3e 100%);
-    background-image: linear-gradient(to bottom, #2d3c50 0%, #222e3e 100%);
-    border-color: #36475e;
+    background-color: #202d3d;
+    background-image: -webkit-linear-gradient(top, #27374b 0%, #1d2938 100%);
+    background-image: linear-gradient(to bottom, #27374b 0%, #1d2938 100%);
+    border-color: #34475f;
     color: #e2e8f0;
   }
   .btn-slate:hover {
-    background-color: #2d3d52;
-  }
-  .btn-slate:active {
-    background-color: #1b2533;
-    background-image: none;
+    background-color: #2a3b50;
   }
   .btn-green {
     background-color: #16a34a;
@@ -239,13 +560,6 @@ object WebUiTemplate {
     border-color: #166534;
     color: #ffffff;
   }
-  .btn-green:hover {
-    background-color: #15803d;
-  }
-  .btn-green:active {
-    background-color: #14532d;
-    background-image: none;
-  }
   .btn-amber {
     background-color: #d97706;
     background-image: -webkit-linear-gradient(top, #f59e0b 0%, #b45309 100%);
@@ -253,23 +567,12 @@ object WebUiTemplate {
     border-color: #92400e;
     color: #ffffff;
   }
-  .btn-amber:active {
-    background-color: #78350f;
-    background-image: none;
-  }
   .btn-red {
     background-color: #dc2626;
     background-image: -webkit-linear-gradient(top, #ef4444 0%, #b91c1c 100%);
     background-image: linear-gradient(to bottom, #ef4444 0%, #b91c1c 100%);
     border-color: #991b1b;
     color: #ffffff;
-  }
-  .btn-red:hover {
-    background-color: #b91c1c;
-  }
-  .btn-red:active {
-    background-color: #7f1d1d;
-    background-image: none;
   }
   .btn-active {
     background-color: #0369a1;
@@ -285,8 +588,8 @@ object WebUiTemplate {
     background-image: linear-gradient(to bottom, #182332 0%, #131b26 100%);
     border: 1px solid #2b3f57;
     border-top: 2px solid #38bdf8;
-    border-radius: 9px;
-    padding: 14px 16px;
+    border-radius: 18px;
+    padding: 15px 16px;
     margin-bottom: 14px;
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
   }
@@ -311,10 +614,10 @@ object WebUiTemplate {
     color: #94a3b8;
     font-size: 11px;
     font-weight: bold;
-    letter-spacing: 0.5px;
-    padding: 2px 8px;
-    border-radius: 10px;
-    margin-left: 8px;
+    letter-spacing: 0.4px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    margin-left: 6px;
     vertical-align: middle;
   }
   .player-badge.playing {
@@ -336,7 +639,7 @@ object WebUiTemplate {
     display: inline-block;
     background-color: #0e141d;
     border: 1px solid #263549;
-    border-radius: 6px;
+    border-radius: 999px;
     padding: 3px 5px;
     vertical-align: middle;
   }
@@ -349,14 +652,14 @@ object WebUiTemplate {
   }
   .vol-group .btn {
     margin: 0 2px;
-    padding: 4px 8px;
+    padding: 4px 9px;
     font-size: 12px;
   }
   .player-well {
     background-color: #0d131c;
     border: 1px solid #223044;
-    border-radius: 7px;
-    padding: 11px 13px;
+    border-radius: 14px;
+    padding: 12px 14px;
     margin-bottom: 12px;
   }
   .player-info-table {
@@ -419,7 +722,7 @@ object WebUiTemplate {
     margin-top: 10px;
     background-color: #0d131c;
     border: 1px solid #243347;
-    border-radius: 7px;
+    border-radius: 12px;
     max-height: 210px;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
@@ -450,8 +753,8 @@ object WebUiTemplate {
   .util-card {
     background-color: #141d28;
     border: 1px solid #28384d;
-    border-radius: 9px;
-    padding: 12px 16px;
+    border-radius: 18px;
+    padding: 14px 16px;
     margin-bottom: 14px;
     box-shadow: 0 3px 12px rgba(0, 0, 0, 0.24);
   }
@@ -461,8 +764,8 @@ object WebUiTemplate {
   .util-well {
     background-color: #0e141d;
     border: 1px solid #223044;
-    border-radius: 7px;
-    padding: 10px 12px;
+    border-radius: 13px;
+    padding: 11px 12px;
     margin-bottom: 10px;
   }
   .util-well:last-child {
@@ -486,7 +789,7 @@ object WebUiTemplate {
     background-color: #0c121a;
     color: #f1f5f9;
     border: 1px solid #2f4056;
-    border-radius: 6px;
+    border-radius: 10px;
     padding: 6px 9px;
     font-size: 12px;
     vertical-align: middle;
@@ -538,7 +841,7 @@ object WebUiTemplate {
   .crumbs {
     background-color: #0e141d;
     border: 1px solid #222f42;
-    border-radius: 6px;
+    border-radius: 12px;
     padding: 8px 10px;
     margin-bottom: 10px;
     word-wrap: break-word;
@@ -551,8 +854,8 @@ object WebUiTemplate {
     color: #7dd3fc;
     font-size: 12px;
     font-weight: bold;
-    padding: 2px 8px;
-    border-radius: 4px;
+    padding: 2px 9px;
+    border-radius: 999px;
     vertical-align: middle;
   }
   .crumb-link:hover {
@@ -571,8 +874,8 @@ object WebUiTemplate {
     color: #bae6fd;
     font-size: 12px;
     font-weight: bold;
-    padding: 2px 8px;
-    border-radius: 4px;
+    padding: 2px 9px;
+    border-radius: 999px;
     margin-left: 8px;
     vertical-align: middle;
   }
@@ -593,7 +896,7 @@ object WebUiTemplate {
     background-color: #0c121a;
     color: #f1f5f9;
     border: 1px solid #2f4056;
-    border-radius: 6px;
+    border-radius: 10px;
     padding: 8px 11px;
     font-size: 14px;
     font-family: inherit;
@@ -610,7 +913,7 @@ object WebUiTemplate {
   .upload-well {
     background-color: #0e141d;
     border: 1px dashed #334761;
-    border-radius: 7px;
+    border-radius: 12px;
     padding: 10px 11px;
   }
   .file-input {
@@ -639,13 +942,13 @@ object WebUiTemplate {
   }
   .status-line {
     margin-top: 9px;
-    padding: 6px 9px;
+    padding: 7px 10px;
     background-color: #101824;
     border: 1px solid #223044;
-    border-radius: 5px;
+    border-radius: 10px;
     font-size: 12px;
     color: #93c5fd;
-    min-height: 29px;
+    min-height: 30px;
   }
   /* File Explorer Table */
   .table-card {
@@ -653,7 +956,7 @@ object WebUiTemplate {
     overflow: hidden;
   }
   .explorer-head {
-    padding: 11px 15px;
+    padding: 12px 16px;
     background-color: #182230;
     border-bottom: 1px solid #263549;
   }
@@ -677,8 +980,8 @@ object WebUiTemplate {
     color: #9fb3ca;
     font-size: 11px;
     font-weight: bold;
-    padding: 2px 8px;
-    border-radius: 10px;
+    padding: 2px 9px;
+    border-radius: 999px;
     margin-left: 8px;
     vertical-align: middle;
   }
@@ -727,55 +1030,6 @@ object WebUiTemplate {
     color: #edf2f7;
     font-weight: 500;
   }
-  /* Type Badges */
-  .type-pill {
-    display: inline-block;
-    font-size: 10px;
-    font-weight: bold;
-    letter-spacing: 0.4px;
-    padding: 2px 6px;
-    border-radius: 4px;
-    margin-right: 8px;
-    border: 1px solid #334155;
-    background-color: #1e293b;
-    color: #94a3b8;
-    vertical-align: middle;
-  }
-  .type-up {
-    background-color: #1a2636;
-    border-color: #365070;
-    color: #93c5fd;
-  }
-  .type-dir {
-    background-color: #152b42;
-    border-color: #25517a;
-    color: #38bdf8;
-  }
-  .type-aud {
-    background-color: #123825;
-    border-color: #1f6e45;
-    color: #4ade80;
-  }
-  .type-vid {
-    background-color: #2e1b46;
-    border-color: #5b338c;
-    color: #c084fc;
-  }
-  .type-img {
-    background-color: #3b2412;
-    border-color: #78471e;
-    color: #fbbf24;
-  }
-  .type-pdf {
-    background-color: #3d1820;
-    border-color: #7f2939;
-    color: #fb7185;
-  }
-  .type-doc {
-    background-color: #162c3d;
-    border-color: #2b597a;
-    color: #7dd3fc;
-  }
   .meta-cell {
     color: #8ea3bc;
     font-size: 12px;
@@ -813,7 +1067,7 @@ object WebUiTemplate {
     position: relative;
     width: 40px;
     height: 40px;
-    border-radius: 7px;
+    border-radius: 10px;
     background-color: #0d1520;
     border: 1px solid #26364b;
     overflow: hidden;
@@ -847,7 +1101,7 @@ object WebUiTemplate {
     vertical-align: top;
     background-color: #101722;
     border: 1px solid #263549;
-    border-radius: 9px;
+    border-radius: 14px;
     overflow: hidden;
     font-size: 13px;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
@@ -888,7 +1142,7 @@ object WebUiTemplate {
     font-size: 10px;
     font-weight: bold;
     padding: 2px 6px;
-    border-radius: 4px;
+    border-radius: 6px;
   }
   .grid-body {
     padding: 9px 10px 10px 10px;
@@ -914,7 +1168,7 @@ object WebUiTemplate {
     line-height: 1.7;
   }
   .grid-actions .btn {
-    padding: 4px 7px;
+    padding: 4px 8px;
     font-size: 11px;
     margin-right: 4px;
     margin-bottom: 4px;
@@ -931,7 +1185,7 @@ object WebUiTemplate {
     vertical-align: top;
     background-color: #0e141d;
     border: 1px solid #223044;
-    border-radius: 7px;
+    border-radius: 12px;
     padding: 9px 11px;
     font-size: 12px;
   }
@@ -965,9 +1219,9 @@ object WebUiTemplate {
   .req-log-box {
     background-color: #090e15;
     border: 1px solid #1f2d3f;
-    border-radius: 6px;
+    border-radius: 10px;
     padding: 8px 10px;
-    max-height: 150px;
+    max-height: 165px;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
     font-family: "Courier New", Courier, monospace;
@@ -1024,7 +1278,7 @@ object WebUiTemplate {
     font-size: 12px;
     padding: 14px 8px 4px 8px;
     border-top: 1px solid #1e2938;
-    margin-top: 6px;
+    margin-top: 10px;
   }
   /* Media & File Viewer Modal */
   .modal-bg {
@@ -1048,7 +1302,7 @@ object WebUiTemplate {
     margin: 6px auto;
     background-color: #151e29;
     border: 1px solid #2d3e54;
-    border-radius: 10px;
+    border-radius: 16px;
     padding: 14px;
     box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
   }
@@ -1077,7 +1331,7 @@ object WebUiTemplate {
     text-align: center;
     background-color: #090d13;
     border: 1px solid #222e40;
-    border-radius: 7px;
+    border-radius: 12px;
     padding: 10px;
     min-height: 140px;
   }
@@ -1100,7 +1354,7 @@ object WebUiTemplate {
     display: block;
     width: 100%;
     background-color: #000000;
-    border-radius: 5px;
+    border-radius: 8px;
     overflow: hidden;
   }
   .modal-stage video.viewer-video {
@@ -1148,7 +1402,7 @@ object WebUiTemplate {
     padding: 7px 10px;
     background-color: #0e141d;
     border: 1px solid #223044;
-    border-radius: 6px;
+    border-radius: 10px;
     text-align: left;
     line-height: 1.9;
   }
@@ -1158,7 +1412,7 @@ object WebUiTemplate {
     padding: 9px 11px;
     background-color: #0b111a;
     border: 1px solid #2b3e56;
-    border-radius: 6px;
+    border-radius: 10px;
     text-align: left;
   }
   .sub-cand-list {
@@ -1183,7 +1437,7 @@ object WebUiTemplate {
     padding: 12px;
     color: #e2e8f0;
     background-color: #0e141c;
-    border-radius: 5px;
+    border-radius: 6px;
     font-family: "Courier New", Courier, monospace;
     font-size: 13px;
     line-height: 1.5;
@@ -1196,7 +1450,7 @@ object WebUiTemplate {
     width: 100%;
     height: 70vh;
     border: none;
-    border-radius: 4px;
+    border-radius: 6px;
     background-color: #ffffff;
   }
   /* Responsive stacking for smaller screens & portrait tablets */
@@ -1205,19 +1459,16 @@ object WebUiTemplate {
     .player-head-table, .player-head-left, .player-head-right,
     .explorer-head-table, .explorer-head-left, .explorer-head-right,
     .split-grid, .split-col-main, .split-col-side,
-    .util-col-left, .util-col-right {
+    .util-col-left, .util-col-right,
+    .hero-well-top, .hero-well-info, .hero-well-act {
       display: block;
       width: 100%;
       text-align: left;
       padding-left: 0;
       padding-right: 0;
     }
-    .topbar-right, .explorer-head-right {
-      margin-top: 10px;
-    }
-    .stat-chip {
-      margin-left: 0;
-      margin-right: 6px;
+    .topbar-right, .explorer-head-right, .hero-well-act {
+      margin-top: 8px;
     }
     .player-head-right {
       margin-top: 8px;
@@ -1242,8 +1493,8 @@ object WebUiTemplate {
     .sub-sz-md { font-size: 15px; }
     .sub-sz-lg { font-size: 19px; }
   }
-  @media (max-width: 480px) {
-    .tele-box {
+  @media (max-width: 520px) {
+    .vital-tile, .action-tile, .tele-box {
       width: 98.8%;
     }
     .grid-card {
@@ -1260,7 +1511,7 @@ object WebUiTemplate {
           <div class="brand-lockup">
             <span class="brand-logo" aria-hidden="true">
               <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect x="2" y="4" width="20" height="16" rx="3" stroke="#38bdf8" stroke-width="2" fill="#102033"/>
+                <rect x="2" y="4" width="20" height="16" rx="4" stroke="#38bdf8" stroke-width="2" fill="#102033"/>
                 <path d="M2 9H22" stroke="#38bdf8" stroke-width="1.8"/>
                 <circle cx="6.5" cy="6.5" r="1.1" fill="#22c55e"/>
                 <circle cx="10.2" cy="6.5" r="1.1" fill="#38bdf8"/>
@@ -1268,328 +1519,600 @@ object WebUiTemplate {
               </svg>
             </span>
             <span class="brand-text-group">
-              <span class="brand-title">LAN FileBox</span>
+              <span class="brand-title" id="pageSectionTitle">Overview</span>
               <span class="brand-credit">Created by diansybextech</span>
-              <span class="brand-sub" id="hostLocationLabel">Folder: $safePath</span>
+              <span class="brand-sub">LAN FileBox &bull; <span id="hostLocationLabel">Folder: $safePath</span></span>
             </span>
           </div>
         </div>
         <div class="topbar-right">
-          <div class="stats-row">
-            <span class="stat-chip" id="batteryChip">Battery: ${escapeHtml(batteryLabel)}</span>
-            <span class="stat-chip" id="ramHeaderChip">RAM: --</span>
-            <span class="stat-chip" id="wifiHeaderChip">Wi-Fi: --</span>
-            <span class="stat-chip" id="storageChip">
-              Storage: ${escapeHtml(usedText)} / ${escapeHtml(totalText)} (${escapeHtml(freeText)} free)
-              <span class="bar-track"><span class="bar-fill" id="storageBarFill" style="width:${clampedPct}%;"></span></span>
-            </span>
-            <button type="button" class="btn btn-sm btn-slate" id="telemetryToggleBtn">Telemetry</button>
-            <button type="button" class="btn btn-sm btn-slate" id="refreshStatsBtn">Refresh Stats</button>
-          </div>
+          <span class="status-pill"><span class="status-dot"></span>Online</span>
+          <button type="button" class="btn btn-sm btn-slate" id="refreshStatsBtn" style="margin-left:6px;margin-bottom:0;">Refresh</button>
         </div>
       </div>
     </div>
   </div>
 
+  <!-- 3-Tab Segmented Navigation Matching Mobile Overview / Files / Controls -->
+  <div class="nav-shell">
+    <div class="nav-bar">
+      <div class="nav-item"><button type="button" class="nav-btn active" id="tabOverviewBtn">Overview</button></div>
+      <div class="nav-item"><button type="button" class="nav-btn" id="tabFilesBtn">Files</button></div>
+      <div class="nav-item"><button type="button" class="nav-btn" id="tabControlsBtn">Controls</button></div>
+    </div>
+  </div>
+
   <div class="wrap">
-    <!-- Expandable Host System Telemetry & Live Request Log -->
-    <div class="util-card" id="telemetryCard" style="display:none;">
-      <div class="player-head-table">
-        <div class="player-head-left">
-          <span class="card-title">System &amp; Traffic Telemetry</span>
-          <span class="player-badge" id="thermalBadge">NOMINAL</span>
-          <span class="section-hint" id="serverUptimeHint">Server uptime: --</span>
-        </div>
-        <div class="player-head-right">
-          <span class="section-hint" id="thumbCacheHint">Thumb cache: --</span>
-        </div>
-      </div>
-      <div class="tele-grid-row">
-        <div class="tele-box">
-          <div class="util-label">Memory (RAM)</div>
-          <div class="tele-val" id="teleRamVal">--</div>
-          <div class="tele-sub" id="teleRamSub">--</div>
-          <div class="audio-prog-track" style="height:6px;margin-top:6px;">
-            <div class="audio-prog-fill" id="ramBarFill"></div>
+    <!-- TAB 1: OVERVIEW (Hero + 6-Tile Vitals Grid + Services Stack + Quick Actions + Tools) -->
+    <div id="tabOverviewPanel">
+      <div class="hero-card">
+        <div class="hero-row-table">
+          <div class="hero-left">
+            <span class="status-pill"><span class="status-dot"></span>Online</span>
+          </div>
+          <div class="hero-right">
+            <span class="hero-model" id="heroModelLabel">$safeModel</span>
           </div>
         </div>
-        <div class="tele-box">
-          <div class="util-label">Battery Diagnostics</div>
-          <div class="tele-val" id="teleBatVal">--</div>
-          <div class="tele-sub" id="teleBatSub">--</div>
+        <div class="hero-row-table" style="margin-bottom:14px;">
+          <div class="hero-left">
+            <div class="hero-svc-title">3 of 3 services</div>
+            <div class="hero-svc-sub" id="heroReqCount">HTTP Server &bull; Audio &bull; Remote Utilities</div>
+          </div>
+          <div class="hero-right">
+            <button type="button" class="btn btn-sm" id="heroOpenFilesBtn">Open Files</button>
+          </div>
         </div>
-        <div class="tele-box">
-          <div class="util-label">Wi-Fi Link &amp; Signal</div>
-          <div class="tele-val" id="teleWifiVal">--<span class="wifi-bars" id="wifiBars"></span></div>
-          <div class="tele-sub" id="teleWifiSub">Uptime: --</div>
-        </div>
-        <div class="tele-box">
-          <div class="util-label">HTTP Server Traffic</div>
-          <div class="tele-val" id="teleTrafficVal">0 B</div>
-          <div class="tele-sub" id="teleTrafficSub">0 requests</div>
+
+        <div class="hero-well">
+          <div class="hero-well-top">
+            <div class="hero-well-info">
+              <div class="hero-well-label">Shared host workspace</div>
+              <div class="hero-well-path" id="heroFolderLabel">$safePath</div>
+              <div class="hero-chips-row">
+                <span class="stat-chip" id="batteryChip">Battery: ${escapeHtml(batteryLabel)}</span>
+                <span class="stat-chip" id="ramHeaderChip">RAM: --</span>
+                <span class="stat-chip" id="wifiHeaderChip">Wi-Fi: --</span>
+                <span class="stat-chip" id="storageChip">
+                  Storage: ${escapeHtml(usedText)} / ${escapeHtml(totalText)} (${escapeHtml(freeText)} free)
+                  <span class="bar-track"><span class="bar-fill" id="storageBarFill" style="width:${clampedPct}%;"></span></span>
+                </span>
+              </div>
+            </div>
+            <div class="hero-well-act">
+              <button type="button" class="btn btn-sm btn-slate" id="heroGoControlsBtn">Controls &rarr;</button>
+            </div>
+          </div>
+          <div class="hero-well-footer">
+            <div class="hero-foot-cell"><button type="button" class="hero-foot-btn" id="heroCopyPathBtn">Browse Files</button></div>
+            <div class="hero-foot-cell"><a class="hero-foot-btn" id="downloadCurrentZipBtn" href="/download-zip?path=%2F">Download ZIP</a></div>
+            <div class="hero-foot-cell"><button type="button" class="hero-foot-btn" id="heroLogsJumpBtn">Service Logs</button></div>
+          </div>
         </div>
       </div>
-      <div class="util-label" style="margin-top:6px;">Live Request Log</div>
-      <div class="req-log-box" id="reqLogBox">Waiting for HTTP traffic...</div>
-    </div>
 
-    <!-- Host Device Audio Remote (Home Screen Play Music, Shuffle, Repeat & Queue) -->
-    <div class="player-card" id="hostAudioCard">
-      <div class="player-head-table">
-        <div class="player-head-left">
-          <span class="card-title">Host Audio Player</span>
-          <span class="player-badge" id="audioStateBadge">IDLE</span>
-          <span class="section-hint" id="audioQueueLabel"></span>
+      <div class="sec-heading">Vitals</div>
+      <div class="two-col-grid">
+        <div class="vital-tile">
+          <div class="vital-head">
+            <div class="vital-ring-cell">
+              <div class="ring-wrap">
+                <svg width="34" height="34" viewBox="0 0 36 36">
+                  <circle cx="18" cy="18" r="15.915" fill="none" stroke="#243245" stroke-width="3"/>
+                  <circle id="vitalBatRing" cx="18" cy="18" r="15.915" fill="none" stroke="#fbbf24" stroke-width="3" stroke-dasharray="100" stroke-dashoffset="$batDash" stroke-linecap="round" transform="rotate(-90 18 18)"/>
+                  <path d="M19 11l-4 7h4l-1 7 5-7h-4l0-7z" fill="#fbbf24"/>
+                </svg>
+              </div>
+            </div>
+            <div class="vital-label-cell">Battery</div>
+          </div>
+          <div class="vital-val" id="vitalBatVal">$batShort</div>
+          <div class="vital-sub" id="vitalBatSub">$batSub</div>
         </div>
-        <div class="player-head-right">
-          <span class="vol-group">
-            <button type="button" class="btn btn-sm btn-slate" id="audioVolDownBtn">Vol -</button>
-            <span class="vol-label" id="audioVolLabel">Vol: --%</span>
-            <button type="button" class="btn btn-sm btn-slate" id="audioVolUpBtn">Vol +</button>
+
+        <div class="vital-tile">
+          <div class="vital-head">
+            <div class="vital-ring-cell">
+              <div class="ring-wrap">
+                <svg width="34" height="34" viewBox="0 0 36 36">
+                  <circle cx="18" cy="18" r="15.915" fill="none" stroke="#243245" stroke-width="3"/>
+                  <circle id="vitalTempRing" cx="18" cy="18" r="15.915" fill="none" stroke="#f59e0b" stroke-width="3" stroke-dasharray="100" stroke-dashoffset="50" stroke-linecap="round" transform="rotate(-90 18 18)"/>
+                  <path d="M18 11v9m-2 0a2 2 0 104 0" stroke="#f59e0b" stroke-width="2" fill="none" stroke-linecap="round"/>
+                </svg>
+              </div>
+            </div>
+            <div class="vital-label-cell">Temperature</div>
+          </div>
+          <div class="vital-val" id="vitalTempVal">-- &deg;C</div>
+          <div class="vital-sub" id="vitalTempSub">Thermal Nominal</div>
+        </div>
+
+        <div class="vital-tile">
+          <div class="vital-head">
+            <div class="vital-ring-cell">
+              <div class="ring-wrap">
+                <svg width="34" height="34" viewBox="0 0 36 36">
+                  <circle cx="18" cy="18" r="15.915" fill="none" stroke="#243245" stroke-width="3"/>
+                  <circle id="vitalCpuRing" cx="18" cy="18" r="15.915" fill="none" stroke="#38bdf8" stroke-width="3" stroke-dasharray="100" stroke-dashoffset="85" stroke-linecap="round" transform="rotate(-90 18 18)"/>
+                  <rect x="13" y="13" width="10" height="10" rx="2" stroke="#38bdf8" stroke-width="1.8" fill="none"/>
+                </svg>
+              </div>
+            </div>
+            <div class="vital-label-cell">CPU</div>
+          </div>
+          <div class="vital-val" id="vitalCpuVal">--%</div>
+          <div class="vital-sub" id="vitalCpuSub">-- cores</div>
+        </div>
+
+        <div class="vital-tile">
+          <div class="vital-head">
+            <div class="vital-ring-cell">
+              <div class="ring-wrap">
+                <svg width="34" height="34" viewBox="0 0 36 36">
+                  <circle cx="18" cy="18" r="15.915" fill="none" stroke="#243245" stroke-width="3"/>
+                  <circle id="vitalRamRing" cx="18" cy="18" r="15.915" fill="none" stroke="#2dd4bf" stroke-width="3" stroke-dasharray="100" stroke-dashoffset="60" stroke-linecap="round" transform="rotate(-90 18 18)"/>
+                  <rect x="12" y="14" width="12" height="8" rx="1.5" stroke="#2dd4bf" stroke-width="1.8" fill="none"/>
+                </svg>
+              </div>
+            </div>
+            <div class="vital-label-cell">Memory</div>
+          </div>
+          <div class="vital-val" id="vitalRamVal">--</div>
+          <div class="vital-sub" id="vitalRamSub">free RAM</div>
+        </div>
+
+        <div class="vital-tile">
+          <div class="vital-head">
+            <div class="vital-ring-cell">
+              <div class="ring-wrap">
+                <svg width="34" height="34" viewBox="0 0 36 36">
+                  <circle cx="18" cy="18" r="15.915" fill="none" stroke="#243245" stroke-width="3"/>
+                  <circle id="vitalStoRing" cx="18" cy="18" r="15.915" fill="none" stroke="#22c55e" stroke-width="3" stroke-dasharray="100" stroke-dashoffset="$stoDash" stroke-linecap="round" transform="rotate(-90 18 18)"/>
+                  <rect x="12" y="13" width="12" height="10" rx="2" stroke="#22c55e" stroke-width="1.8" fill="none"/>
+                </svg>
+              </div>
+            </div>
+            <div class="vital-label-cell">Storage</div>
+          </div>
+          <div class="vital-val" id="vitalStoVal">${escapeHtml(freeText)}</div>
+          <div class="vital-sub" id="vitalStoSub">free of ${escapeHtml(totalText)}</div>
+        </div>
+
+        <div class="vital-tile">
+          <div class="vital-head">
+            <div class="vital-ring-cell">
+              <div class="ring-wrap">
+                <svg width="34" height="34" viewBox="0 0 36 36">
+                  <circle cx="18" cy="18" r="15.915" fill="none" stroke="#243245" stroke-width="3"/>
+                  <circle id="vitalNetRing" cx="18" cy="18" r="15.915" fill="none" stroke="#38bdf8" stroke-width="3" stroke-dasharray="100" stroke-dashoffset="35" stroke-linecap="round" transform="rotate(-90 18 18)"/>
+                  <path d="M15 13v10M15 23l-2.5-2.5M21 23V13M21 13l2.5 2.5" stroke="#38bdf8" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+                </svg>
+              </div>
+            </div>
+            <div class="vital-label-cell">Network</div>
+          </div>
+          <div class="vital-val" id="vitalNetVal">&darr; 0 B/s</div>
+          <div class="vital-sub" id="vitalNetSub">&uarr; 0 B/s</div>
+        </div>
+      </div>
+
+      <div class="sec-heading">Services</div>
+      <div class="svc-row" id="svcFilesRow">
+        <div class="svc-icon-cell">
+          <span class="svc-badge">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="18" height="16" rx="3" stroke="#38bdf8" stroke-width="2"/><path d="M3 10h18" stroke="#38bdf8" stroke-width="1.8"/></svg>
           </span>
         </div>
-      </div>
-
-      <div class="player-well">
-        <div class="player-info-table">
-          <div class="player-track-cell">
-            <div class="player-track-name" id="audioTrackName">No audio playing on host device</div>
-          </div>
-          <div class="player-time-cell">
-            <span class="player-time" id="audioTimeLabel">00:00 / 00:00</span>
-          </div>
+        <div class="svc-info-cell">
+          <div class="svc-title">HTTP File Server</div>
+          <div class="svc-sub">Browse, upload, stream &amp; ZIP folders</div>
         </div>
-        <div class="audio-prog-track" id="audioProgTrack" title="Tap to seek">
-          <div class="audio-prog-fill" id="audioProgFill"></div>
+        <div class="svc-right-cell">
+          <span class="status-pill"><span class="status-dot"></span>Running</span>
         </div>
       </div>
 
-      <div class="player-controls">
-        <button type="button" class="btn btn-green" id="playMusicBtn">Play Music</button>
-        <button type="button" class="btn" id="audioToggleBtn">Play / Pause</button>
-        <span class="ctrl-divider"></span>
-        <button type="button" class="btn btn-sm btn-slate" id="audioPrevBtn">&lt;&lt; Prev</button>
-        <button type="button" class="btn btn-sm btn-slate" id="audioBackBtn">-15s</button>
-        <button type="button" class="btn btn-sm btn-slate" id="audioFwdBtn">+15s</button>
-        <button type="button" class="btn btn-sm btn-slate" id="audioNextBtn">Next &gt;&gt;</button>
-        <button type="button" class="btn btn-sm btn-red" id="audioStopBtn">Stop</button>
-        <span class="ctrl-divider"></span>
-        <button type="button" class="btn btn-sm btn-slate" id="audioShuffleBtn">Shuffle: OFF</button>
-        <button type="button" class="btn btn-sm btn-slate" id="audioRepeatBtn">Repeat: OFF</button>
-        <button type="button" class="btn btn-sm btn-slate" id="audioQueueToggleBtn">Queue</button>
+      <div class="svc-row" id="svcAudioRow">
+        <div class="svc-icon-cell">
+          <span class="svc-badge">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M9 17V7l10-2v10" stroke="#7dd3fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7" cy="17.5" r="2.2" fill="#38bdf8"/><circle cx="17" cy="15.5" r="2.2" fill="#38bdf8"/></svg>
+          </span>
+        </div>
+        <div class="svc-info-cell">
+          <div class="svc-title">Host Audio Player</div>
+          <div class="svc-sub" id="svcAudioSub">Tap to manage playback &amp; queue</div>
+        </div>
+        <div class="svc-right-cell">
+          <span class="player-badge" id="svcAudioPill">IDLE</span>
+        </div>
       </div>
 
-      <div class="queue-drawer" id="audioQueueDrawer">
-        <div class="queue-empty">Loading queue...</div>
+      <div class="svc-row" id="telemetryToggleBtn" style="margin-bottom:10px;">
+        <div class="svc-icon-cell">
+          <span class="svc-badge">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M5 7h14M5 12h14M5 17h9" stroke="#7dd3fc" stroke-width="2" stroke-linecap="round"/></svg>
+          </span>
+        </div>
+        <div class="svc-info-cell">
+          <div class="svc-title">Service logs &amp; diagnostics</div>
+          <div class="svc-sub" id="svcLogSummary">Recent activity from every service</div>
+        </div>
+        <div class="svc-right-cell">
+          <span class="btn btn-sm btn-slate" style="margin:0;">&gt;</span>
+        </div>
+      </div>
+
+      <!-- Expandable Detailed Host Telemetry & Live Request Log -->
+      <div class="util-card" id="telemetryCard" style="display:none;">
+        <div class="player-head-table">
+          <div class="player-head-left">
+            <span class="card-title">System &amp; Traffic Telemetry</span>
+            <span class="player-badge" id="thermalBadge">NOMINAL</span>
+            <span class="section-hint" id="serverUptimeHint">Server uptime: --</span>
+          </div>
+          <div class="player-head-right">
+            <span class="section-hint" id="thumbCacheHint">Thumb cache: --</span>
+          </div>
+        </div>
+        <div class="tele-grid-row">
+          <div class="tele-box">
+            <div class="util-label">Memory (RAM)</div>
+            <div class="tele-val" id="teleRamVal">--</div>
+            <div class="tele-sub" id="teleRamSub">--</div>
+            <div class="audio-prog-track" style="height:6px;margin-top:6px;">
+              <div class="audio-prog-fill" id="ramBarFill"></div>
+            </div>
+          </div>
+          <div class="tele-box">
+            <div class="util-label">Battery Diagnostics</div>
+            <div class="tele-val" id="teleBatVal">--</div>
+            <div class="tele-sub" id="teleBatSub">--</div>
+          </div>
+          <div class="tele-box">
+            <div class="util-label">Wi-Fi Link &amp; Signal</div>
+            <div class="tele-val" id="teleWifiVal">--<span class="wifi-bars" id="wifiBars"></span></div>
+            <div class="tele-sub" id="teleWifiSub">Uptime: --</div>
+          </div>
+          <div class="tele-box">
+            <div class="util-label">HTTP Server Traffic</div>
+            <div class="tele-val" id="teleTrafficVal">0 B</div>
+            <div class="tele-sub" id="teleTrafficSub">0 requests</div>
+          </div>
+        </div>
+        <div class="util-label" style="margin-top:6px;">Live Request Log</div>
+        <div class="req-log-box" id="reqLogBox">Waiting for HTTP traffic...</div>
+      </div>
+
+      <div class="sec-heading">Quick actions</div>
+      <div class="two-col-grid">
+        <button type="button" class="action-tile" id="qaFilesBtn">
+          <span class="svc-badge">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M3 6a2 2 0 012-2h4l2 2h8a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V6z" stroke="#38bdf8" stroke-width="2"/></svg>
+          </span>
+          <div class="action-tile-title">Files &amp; upload</div>
+          <div class="action-tile-sub">Browse, stream video &amp; subtitles</div>
+        </button>
+
+        <button type="button" class="action-tile" id="qaAudioBtn">
+          <span class="svc-badge">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><polygon points="9,6 19,12 9,18" fill="#38bdf8"/></svg>
+          </span>
+          <div class="action-tile-title">Host audio</div>
+          <div class="action-tile-sub">Play music, queue &amp; shuffle</div>
+        </button>
+
+        <button type="button" class="action-tile" id="qaCameraBtn">
+          <span class="svc-badge">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><rect x="3" y="6" width="18" height="14" rx="3" stroke="#38bdf8" stroke-width="2"/><circle cx="12" cy="13" r="3" stroke="#7dd3fc" stroke-width="2"/></svg>
+          </span>
+          <div class="action-tile-title">Remote camera</div>
+          <div class="action-tile-sub">Capture photo to host folder</div>
+        </button>
+
+        <button type="button" class="action-tile" id="qaClipBtn">
+          <span class="svc-badge">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><rect x="6" y="4" width="12" height="16" rx="2" stroke="#38bdf8" stroke-width="2"/><path d="M9 9h6M9 13h6" stroke="#7dd3fc" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </span>
+          <div class="action-tile-title">Clipboard &amp; voice</div>
+          <div class="action-tile-sub">Sync clipboard &amp; TTS alerts</div>
+        </button>
+      </div>
+
+      <div class="toggle-pill-card">
+        <div class="svc-icon-cell">
+          <span class="svc-badge">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4" stroke="#38bdf8" stroke-width="2"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/></svg>
+          </span>
+        </div>
+        <div class="svc-info-cell">
+          <div class="svc-title">Keep host screen awake</div>
+          <div class="svc-sub">Prevents display sleep while connected</div>
+        </div>
+        <div class="svc-right-cell">
+          <button type="button" class="btn btn-sm btn-slate" id="screenAwakeBtn">Screen Awake: OFF</button>
+        </div>
+      </div>
+
+      <div class="sec-heading">Tools</div>
+      <div class="sec-sub">Instant remote triggers on host hardware</div>
+      <div class="two-col-grid">
+        <button type="button" class="action-tile" id="quickTorchTile">
+          <span class="svc-badge">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M8 4h8l-1 5v11H9V9L8 4z" stroke="#fbbf24" stroke-width="2" stroke-linejoin="round"/></svg>
+          </span>
+          <div class="action-tile-title" id="quickTorchTitle">Flashlight</div>
+          <div class="action-tile-sub" id="quickTorchSub">Tap to toggle host torch</div>
+        </button>
+
+        <button type="button" class="action-tile" id="quickRingTile">
+          <span class="svc-badge">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9z" stroke="#38bdf8" stroke-width="2"/><path d="M10.3 21a2 2 0 003.4 0" stroke="#7dd3fc" stroke-width="2"/></svg>
+          </span>
+          <div class="action-tile-title" id="quickRingTitle">Find Host</div>
+          <div class="action-tile-sub" id="quickRingSub">Sound ring alert on host</div>
+        </button>
       </div>
     </div>
 
-    <!-- Host Utilities, Volumes, Ringer, Alert & Camera Snapshot Deck -->
-    <div class="util-card" id="hostUtilitiesCard">
-      <div class="player-head-table" style="margin-bottom:0;">
-        <div class="player-head-left">
-          <span class="card-title">Remote Host Controls</span>
-          <span class="player-badge" id="hostStatusBadge">READY</span>
-          <span class="section-hint">Find phone, volumes, ringer, alerts, clipboard, voice &amp; snapshot</span>
-        </div>
-        <div class="player-head-right">
-          <button type="button" class="btn btn-sm btn-slate" id="hostToolsToggleBtn">Hide Tools</button>
-        </div>
-      </div>
-
-      <div class="util-body" id="hostUtilitiesBody">
-        <div class="split-grid util-split">
-          <div class="util-col-left">
-            <div class="util-well">
-              <div class="util-label">Find Host &amp; Screen Wake</div>
-              <button type="button" class="btn btn-sm btn-slate" id="torchBtn">Flashlight: OFF</button>
-              <button type="button" class="btn btn-sm btn-amber" id="ringBtn">Ring Host</button>
-              <button type="button" class="btn btn-sm btn-slate" id="vibrateBtn">Vibrate</button>
-              <button type="button" class="btn btn-sm btn-slate" id="screenAwakeBtn">Screen Awake: OFF</button>
+    <!-- TAB 2: FILES (Breadcrumbs, Search, New Folder, Upload, List/Grid Explorer) -->
+    <div id="tabFilesPanel" style="display:none;">
+      <div class="split-grid">
+        <div class="split-col-main">
+          <div class="card">
+            <div class="section-head">
+              <span class="card-title">Browse, Create &amp; Search</span>
+              <span class="section-hint">Navigate folders, create directories, or search</span>
             </div>
-            <div class="util-well">
-              <div class="util-label">Volumes &amp; Ringer Mode</div>
-              <div class="stream-row">
-                <div class="stream-name">Media</div>
-                <div class="stream-bar-cell"><div class="stream-bar-bg"><div class="stream-bar-fill" id="mediaBarFill" style="width:50%;"></div></div></div>
-                <div class="stream-act-cell">
-                  <button type="button" class="btn btn-sm btn-slate" id="mediaVolDownBtn">-</button>
-                  <span class="vol-label" id="mediaVolPct" style="padding:0 3px;">--%</span>
-                  <button type="button" class="btn btn-sm btn-slate" id="mediaVolUpBtn">+</button>
-                </div>
-              </div>
-              <div class="stream-row">
-                <div class="stream-name">Ring</div>
-                <div class="stream-bar-cell"><div class="stream-bar-bg"><div class="stream-bar-fill" id="ringBarFill" style="width:50%;"></div></div></div>
-                <div class="stream-act-cell">
-                  <button type="button" class="btn btn-sm btn-slate" id="ringVolDownBtn">-</button>
-                  <span class="vol-label" id="ringVolPct" style="padding:0 3px;">--%</span>
-                  <button type="button" class="btn btn-sm btn-slate" id="ringVolUpBtn">+</button>
-                </div>
-              </div>
-              <div class="stream-row">
-                <div class="stream-name">Alarm</div>
-                <div class="stream-bar-cell"><div class="stream-bar-bg"><div class="stream-bar-fill" id="alarmBarFill" style="width:50%;"></div></div></div>
-                <div class="stream-act-cell">
-                  <button type="button" class="btn btn-sm btn-slate" id="alarmVolDownBtn">-</button>
-                  <span class="vol-label" id="alarmVolPct" style="padding:0 3px;">--%</span>
-                  <button type="button" class="btn btn-sm btn-slate" id="alarmVolUpBtn">+</button>
-                </div>
-              </div>
-              <div style="margin-top:6px;">
-                <button type="button" class="btn btn-sm btn-slate" id="ringerNormalBtn">Normal</button>
-                <button type="button" class="btn btn-sm btn-slate" id="ringerVibrateBtn">Vibrate</button>
-                <button type="button" class="btn btn-sm btn-slate" id="ringerSilentBtn">Silent</button>
-              </div>
-              <div class="util-note" id="ringerNoteLabel">Adjust individual audio streams or host ringer mode.</div>
-            </div>
-            <div class="util-well">
-              <div class="util-label">Remote Camera Snapshot</div>
-              <select id="snapLensSelect" class="select-input">
-                <option value="back">Back Camera</option>
-                <option value="front">Front Camera</option>
-              </select>
-              <button type="button" class="btn btn-sm btn-slate" id="snapFlashBtn">Flash: OFF</button>
-              <button type="button" class="btn btn-sm btn-green" id="snapBtn">Take Photo</button>
-              <button type="button" class="btn btn-sm" id="viewLastSnapBtn" style="display:none;">View Photo</button>
-              <div class="util-note" id="snapNoteLabel">Saves JPEG into current folder (host Camera permission needed).</div>
-            </div>
+            <div class="crumbs" id="breadcrumbBar"></div>
+            <table class="form-table">
+              <tr>
+                <td>
+                  <input type="text" id="searchInput" class="txt-input" placeholder="Search files or folders by name...">
+                </td>
+                <td class="act-cell" style="padding-left:6px;">
+                  <button type="button" class="btn" id="searchBtn">Search</button>
+                  <button type="button" class="btn btn-slate" id="resetBtn">Reset</button>
+                </td>
+              </tr>
+            </table>
+            <table class="form-table">
+              <tr>
+                <td>
+                  <input type="text" id="newFolderInput" class="txt-input" placeholder="New folder name in current directory...">
+                </td>
+                <td class="act-cell" style="padding-left:6px;">
+                  <button type="button" class="btn btn-green" id="newFolderBtn">New Folder</button>
+                </td>
+              </tr>
+            </table>
           </div>
+        </div>
 
-          <div class="util-col-right">
-            <div class="util-well">
-              <div class="util-label">Shared Wi-Fi Clipboard Sync</div>
-              <textarea id="clipboardInput" class="txt-input" rows="2" placeholder="Paste or pull clipboard text between iPad and host..."></textarea>
-              <div style="margin-top:6px;">
-                <button type="button" class="btn btn-sm btn-slate" id="pullClipBtn">Pull from Host</button>
-                <button type="button" class="btn btn-sm" id="pushClipBtn">Push to Host</button>
+        <div class="split-col-side">
+          <div class="card">
+            <div class="section-head">
+              <span class="card-title">Upload Files</span>
+              <span class="section-hint">Saves into current folder</span>
+            </div>
+            <div class="upload-well">
+              <form id="uploadForm" method="POST" enctype="multipart/form-data">
+                <input type="file" id="fileInput" name="file" class="file-input" multiple>
+                <button type="submit" class="btn" id="uploadBtn">Upload</button>
+              </form>
+              <div class="upload-prog-box" id="uploadProgBox">
+                <div class="upload-prog-bg">
+                  <div class="upload-prog-fill" id="uploadProgFill"></div>
+                </div>
               </div>
-              <div class="util-note" id="clipboardNoteLabel">Sync snippets in either direction over Wi-Fi.</div>
             </div>
-            <div class="util-well">
-              <div class="util-label">Speak Text Aloud on Host (TTS)</div>
-              <table class="form-table">
-                <tr>
-                  <td>
-                    <input type="text" id="ttsInput" class="txt-input" placeholder="Type announcement for host speaker...">
-                  </td>
-                  <td class="act-cell" style="padding-left:6px;">
-                    <button type="button" class="btn btn-sm btn-green" id="ttsSpeakBtn">Speak</button>
-                    <button type="button" class="btn btn-sm btn-red" id="ttsStopBtn">Silence</button>
-                  </td>
-                </tr>
-              </table>
-            </div>
-            <div class="util-well">
-              <div class="util-label">Send Alert Banner to Host Screen</div>
-              <table class="form-table">
-                <tr>
-                  <td>
-                    <input type="text" id="alertTitleInput" class="txt-input" placeholder="Alert title (optional)">
-                  </td>
-                </tr>
-                <tr>
-                  <td>
-                    <input type="text" id="alertMsgInput" class="txt-input" placeholder="Message to pop on host screen...">
-                  </td>
-                </tr>
-              </table>
-              <div style="margin-top:6px;">
-                <button type="button" class="btn btn-sm btn-amber" id="sendAlertBtn">Send Alert</button>
-                <button type="button" class="btn btn-sm btn-slate" id="clearAlertBtn">Dismiss Alert</button>
-              </div>
-              <div class="util-note" id="alertNoteLabel">Displays a heads-up notification and in-app banner on the host device.</div>
-            </div>
+            <div class="status-line" id="statusLine">Ready on Wi-Fi host.</div>
           </div>
         </div>
       </div>
-    </div>
 
-    <!-- Navigation & Upload Control Split -->
-    <div class="split-grid">
-      <div class="split-col-main">
-        <div class="card">
-          <div class="section-head">
-            <span class="card-title">Browse, Create &amp; Search</span>
-            <span class="section-hint">Navigate folders, create directories, or search</span>
+      <div class="card table-card">
+        <div class="explorer-head">
+          <div class="explorer-head-table">
+            <div class="explorer-head-left">
+              <span class="card-title">Files &amp; Folders</span>
+              <span class="count-pill" id="itemCountBadge">0 items</span>
+              <span class="section-hint">Tap folder to open &bull; Tap audio to play on host</span>
+            </div>
+            <div class="explorer-head-right">
+              <button type="button" class="btn btn-sm btn-active" id="viewListBtn">List</button>
+              <button type="button" class="btn btn-sm btn-slate" id="viewGridBtn">Grid</button>
+              <a class="btn btn-sm btn-slate" id="downloadFilesZipBtn" href="/download-zip?path=%2F">Download Folder ZIP</a>
+            </div>
           </div>
-          <div class="crumbs" id="breadcrumbBar"></div>
-          <table class="form-table">
-            <tr>
-              <td>
-                <input type="text" id="searchInput" class="txt-input" placeholder="Search files or folders by name...">
-              </td>
-              <td class="act-cell" style="padding-left:6px;">
-                <button type="button" class="btn" id="searchBtn">Search</button>
-                <button type="button" class="btn btn-slate" id="resetBtn">Reset</button>
-              </td>
-            </tr>
+        </div>
+        <div class="table-scroll" id="fileTableWrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th class="meta-cell">Size</th>
+                <th class="meta-cell">Modified</th>
+                <th class="act-cell">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="fileListBody"></tbody>
           </table>
-          <table class="form-table">
-            <tr>
-              <td>
-                <input type="text" id="newFolderInput" class="txt-input" placeholder="New folder name in current directory...">
-              </td>
-              <td class="act-cell" style="padding-left:6px;">
-                <button type="button" class="btn btn-green" id="newFolderBtn">New Folder</button>
-              </td>
-            </tr>
-          </table>
         </div>
-      </div>
-
-      <div class="split-col-side">
-        <div class="card">
-          <div class="section-head">
-            <span class="card-title">Upload Files</span>
-            <span class="section-hint">Saves into current folder</span>
-          </div>
-          <div class="upload-well">
-            <form id="uploadForm" method="POST" enctype="multipart/form-data">
-              <input type="file" id="fileInput" name="file" class="file-input" multiple>
-              <button type="submit" class="btn" id="uploadBtn">Upload</button>
-            </form>
-            <div class="upload-prog-box" id="uploadProgBox">
-              <div class="upload-prog-bg">
-                <div class="upload-prog-fill" id="uploadProgFill"></div>
-              </div>
-            </div>
-          </div>
-          <div class="status-line" id="statusLine">Ready on Wi-Fi host.</div>
-        </div>
+        <div class="grid-wrap" id="fileGridWrap"></div>
       </div>
     </div>
 
-    <!-- Files & Folders Table + Grid Gallery -->
-    <div class="card table-card">
-      <div class="explorer-head">
-        <div class="explorer-head-table">
-          <div class="explorer-head-left">
-            <span class="card-title">Files &amp; Folders</span>
-            <span class="count-pill" id="itemCountBadge">0 items</span>
-            <span class="section-hint">Tap folder to open &bull; Tap audio to play on host</span>
+    <!-- TAB 3: CONTROLS (Host Audio Player + Remote Host Controls Deck) -->
+    <div id="tabControlsPanel" style="display:none;">
+      <div class="player-card" id="hostAudioCard">
+        <div class="player-head-table">
+          <div class="player-head-left">
+            <span class="card-title">Host Audio Player</span>
+            <span class="player-badge" id="audioStateBadge">IDLE</span>
+            <span class="section-hint" id="audioQueueLabel"></span>
           </div>
-          <div class="explorer-head-right">
-            <button type="button" class="btn btn-sm btn-active" id="viewListBtn">List</button>
-            <button type="button" class="btn btn-sm btn-slate" id="viewGridBtn">Grid</button>
-            <a class="btn btn-sm btn-slate" id="downloadCurrentZipBtn" href="/download-zip?path=%2F">Download Folder ZIP</a>
+          <div class="player-head-right">
+            <span class="vol-group">
+              <button type="button" class="btn btn-sm btn-slate" id="audioVolDownBtn">Vol -</button>
+              <span class="vol-label" id="audioVolLabel">Vol: --%</span>
+              <button type="button" class="btn btn-sm btn-slate" id="audioVolUpBtn">Vol +</button>
+            </span>
+          </div>
+        </div>
+
+        <div class="player-well">
+          <div class="player-info-table">
+            <div class="player-track-cell">
+              <div class="player-track-name" id="audioTrackName">No audio playing on host device</div>
+            </div>
+            <div class="player-time-cell">
+              <span class="player-time" id="audioTimeLabel">00:00 / 00:00</span>
+            </div>
+          </div>
+          <div class="audio-prog-track" id="audioProgTrack" title="Tap to seek">
+            <div class="audio-prog-fill" id="audioProgFill"></div>
+          </div>
+        </div>
+
+        <div class="player-controls">
+          <button type="button" class="btn btn-green" id="playMusicBtn">Play Music</button>
+          <button type="button" class="btn" id="audioToggleBtn">Play / Pause</button>
+          <span class="ctrl-divider"></span>
+          <button type="button" class="btn btn-sm btn-slate" id="audioPrevBtn">&lt;&lt; Prev</button>
+          <button type="button" class="btn btn-sm btn-slate" id="audioBackBtn">-15s</button>
+          <button type="button" class="btn btn-sm btn-slate" id="audioFwdBtn">+15s</button>
+          <button type="button" class="btn btn-sm btn-slate" id="audioNextBtn">Next &gt;&gt;</button>
+          <button type="button" class="btn btn-sm btn-red" id="audioStopBtn">Stop</button>
+          <span class="ctrl-divider"></span>
+          <button type="button" class="btn btn-sm btn-slate" id="audioShuffleBtn">Shuffle: OFF</button>
+          <button type="button" class="btn btn-sm btn-slate" id="audioRepeatBtn">Repeat: OFF</button>
+          <button type="button" class="btn btn-sm btn-slate" id="audioQueueToggleBtn">Queue</button>
+        </div>
+
+        <div class="queue-drawer" id="audioQueueDrawer">
+          <div class="queue-empty">Loading queue...</div>
+        </div>
+      </div>
+
+      <div class="util-card" id="hostUtilitiesCard">
+        <div class="player-head-table" style="margin-bottom:0;">
+          <div class="player-head-left">
+            <span class="card-title">Remote Host Controls</span>
+            <span class="player-badge" id="hostStatusBadge">READY</span>
+            <span class="section-hint">Find phone, volumes, ringer, alerts, clipboard, voice &amp; snapshot</span>
+          </div>
+          <div class="player-head-right">
+            <button type="button" class="btn btn-sm btn-slate" id="hostToolsToggleBtn">Hide Tools</button>
+          </div>
+        </div>
+
+        <div class="util-body" id="hostUtilitiesBody">
+          <div class="split-grid util-split">
+            <div class="util-col-left">
+              <div class="util-well">
+                <div class="util-label">Find Host &amp; Screen Wake</div>
+                <button type="button" class="btn btn-sm btn-slate" id="torchBtn">Flashlight: OFF</button>
+                <button type="button" class="btn btn-sm btn-amber" id="ringBtn">Ring Host</button>
+                <button type="button" class="btn btn-sm btn-slate" id="vibrateBtn">Vibrate</button>
+                <button type="button" class="btn btn-sm btn-slate" id="screenAwakeCtrlBtn">Screen Awake: OFF</button>
+              </div>
+              <div class="util-well">
+                <div class="util-label">Volumes &amp; Ringer Mode</div>
+                <div class="stream-row">
+                  <div class="stream-name">Media</div>
+                  <div class="stream-bar-cell"><div class="stream-bar-bg"><div class="stream-bar-fill" id="mediaBarFill" style="width:50%;"></div></div></div>
+                  <div class="stream-act-cell">
+                    <button type="button" class="btn btn-sm btn-slate" id="mediaVolDownBtn">-</button>
+                    <span class="vol-label" id="mediaVolPct" style="padding:0 3px;">--%</span>
+                    <button type="button" class="btn btn-sm btn-slate" id="mediaVolUpBtn">+</button>
+                  </div>
+                </div>
+                <div class="stream-row">
+                  <div class="stream-name">Ring</div>
+                  <div class="stream-bar-cell"><div class="stream-bar-bg"><div class="stream-bar-fill" id="ringBarFill" style="width:50%;"></div></div></div>
+                  <div class="stream-act-cell">
+                    <button type="button" class="btn btn-sm btn-slate" id="ringVolDownBtn">-</button>
+                    <span class="vol-label" id="ringVolPct" style="padding:0 3px;">--%</span>
+                    <button type="button" class="btn btn-sm btn-slate" id="ringVolUpBtn">+</button>
+                  </div>
+                </div>
+                <div class="stream-row">
+                  <div class="stream-name">Alarm</div>
+                  <div class="stream-bar-cell"><div class="stream-bar-bg"><div class="stream-bar-fill" id="alarmBarFill" style="width:50%;"></div></div></div>
+                  <div class="stream-act-cell">
+                    <button type="button" class="btn btn-sm btn-slate" id="alarmVolDownBtn">-</button>
+                    <span class="vol-label" id="alarmVolPct" style="padding:0 3px;">--%</span>
+                    <button type="button" class="btn btn-sm btn-slate" id="alarmVolUpBtn">+</button>
+                  </div>
+                </div>
+                <div style="margin-top:6px;">
+                  <button type="button" class="btn btn-sm btn-slate" id="ringerNormalBtn">Normal</button>
+                  <button type="button" class="btn btn-sm btn-slate" id="ringerVibrateBtn">Vibrate</button>
+                  <button type="button" class="btn btn-sm btn-slate" id="ringerSilentBtn">Silent</button>
+                </div>
+                <div class="util-note" id="ringerNoteLabel">Adjust individual audio streams or host ringer mode.</div>
+              </div>
+              <div class="util-well">
+                <div class="util-label">Remote Camera Snapshot</div>
+                <select id="snapLensSelect" class="select-input">
+                  <option value="back">Back Camera</option>
+                  <option value="front">Front Camera</option>
+                </select>
+                <button type="button" class="btn btn-sm btn-slate" id="snapFlashBtn">Flash: OFF</button>
+                <button type="button" class="btn btn-sm btn-green" id="snapBtn">Take Photo</button>
+                <button type="button" class="btn btn-sm" id="viewLastSnapBtn" style="display:none;">View Photo</button>
+                <div class="util-note" id="snapNoteLabel">Saves JPEG into current folder (host Camera permission needed).</div>
+              </div>
+            </div>
+
+            <div class="util-col-right">
+              <div class="util-well">
+                <div class="util-label">Shared Wi-Fi Clipboard Sync</div>
+                <textarea id="clipboardInput" class="txt-input" rows="2" placeholder="Paste or pull clipboard text between iPad and host..."></textarea>
+                <div style="margin-top:6px;">
+                  <button type="button" class="btn btn-sm btn-slate" id="pullClipBtn">Pull from Host</button>
+                  <button type="button" class="btn btn-sm" id="pushClipBtn">Push to Host</button>
+                </div>
+                <div class="util-note" id="clipboardNoteLabel">Sync snippets in either direction over Wi-Fi.</div>
+              </div>
+              <div class="util-well">
+                <div class="util-label">Speak Text Aloud on Host (TTS)</div>
+                <table class="form-table">
+                  <tr>
+                    <td>
+                      <input type="text" id="ttsInput" class="txt-input" placeholder="Type announcement for host speaker...">
+                    </td>
+                    <td class="act-cell" style="padding-left:6px;">
+                      <button type="button" class="btn btn-sm btn-green" id="ttsSpeakBtn">Speak</button>
+                      <button type="button" class="btn btn-sm btn-red" id="ttsStopBtn">Silence</button>
+                    </td>
+                  </tr>
+                </table>
+              </div>
+              <div class="util-well">
+                <div class="util-label">Send Alert Banner to Host Screen</div>
+                <table class="form-table">
+                  <tr>
+                    <td>
+                      <input type="text" id="alertTitleInput" class="txt-input" placeholder="Alert title (optional)">
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>
+                      <input type="text" id="alertMsgInput" class="txt-input" placeholder="Message to pop on host screen...">
+                    </td>
+                  </tr>
+                </table>
+                <div style="margin-top:6px;">
+                  <button type="button" class="btn btn-sm btn-amber" id="sendAlertBtn">Send Alert</button>
+                  <button type="button" class="btn btn-sm btn-slate" id="clearAlertBtn">Dismiss Alert</button>
+                </div>
+                <div class="util-note" id="alertNoteLabel">Displays a heads-up notification and in-app banner on the host device.</div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
-      <div class="table-scroll" id="fileTableWrap">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th class="meta-cell">Size</th>
-              <th class="meta-cell">Modified</th>
-              <th class="act-cell">Actions</th>
-            </tr>
-          </thead>
-          <tbody id="fileListBody"></tbody>
-        </table>
-      </div>
-      <div class="grid-wrap" id="fileGridWrap"></div>
     </div>
 
     <div class="footer-brand">LAN FileBox &bull; Created by diansybextech</div>
@@ -1633,6 +2156,7 @@ object WebUiTemplate {
   var lastSnapPath = "";
   var lastSnapName = "";
   var hostToolsOpen = true;
+  var activeTab = "overview";
   var initialItems = [];
   try {
     initialItems = JSON.parse('$safeItemsJson');
@@ -1654,8 +2178,43 @@ object WebUiTemplate {
       .replace(/'/g, "&#39;");
   }
   function setStatus(msg) {
-    el("statusLine").innerHTML = escapeHtml(msg || "Ready.");
+    var sLine = el("statusLine");
+    if (sLine) {
+      sLine.innerHTML = escapeHtml(msg || "Ready.");
+    }
   }
+  function setRingPercent(ringId, pct) {
+    var ring = el(ringId);
+    if (!ring) { return; }
+    var p = typeof pct === "number" ? pct : 0;
+    if (p < 4) { p = 4; }
+    if (p > 100) { p = 100; }
+    ring.setAttribute("stroke-dashoffset", String(100 - p));
+  }
+  function switchTab(tabName) {
+    var t = (tabName === "files" || tabName === "controls") ? tabName : "overview";
+    activeTab = t;
+    el("tabOverviewPanel").style.display = (t === "overview") ? "block" : "none";
+    el("tabFilesPanel").style.display = (t === "files") ? "block" : "none";
+    el("tabControlsPanel").style.display = (t === "controls") ? "block" : "none";
+    el("tabOverviewBtn").className = (t === "overview") ? "nav-btn active" : "nav-btn";
+    el("tabFilesBtn").className = (t === "files") ? "nav-btn active" : "nav-btn";
+    el("tabControlsBtn").className = (t === "controls") ? "nav-btn active" : "nav-btn";
+    el("pageSectionTitle").innerHTML = (t === "overview") ? "Overview" : ((t === "files") ? "Files" : "Controls");
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem("lanbox_tab", t);
+      }
+    } catch (e) {}
+  }
+  try {
+    if (window.localStorage) {
+      var savedTab = window.localStorage.getItem("lanbox_tab");
+      if (savedTab === "files" || savedTab === "controls" || savedTab === "overview") {
+        activeTab = savedTab;
+      }
+    }
+  } catch (e) {}
   function formatBytes(bytes) {
     if (typeof bytes !== "number" || isNaN(bytes) || bytes < 0) {
       return "-";
@@ -1851,7 +2410,13 @@ object WebUiTemplate {
     }
     el("breadcrumbBar").innerHTML = html;
     el("hostLocationLabel").innerHTML = "Folder: " + escapeHtml(clean);
+    if (el("heroFolderLabel")) {
+      el("heroFolderLabel").innerHTML = escapeHtml(clean);
+    }
     el("downloadCurrentZipBtn").setAttribute("href", zipUrl(clean));
+    if (el("downloadFilesZipBtn")) {
+      el("downloadFilesZipBtn").setAttribute("href", zipUrl(clean));
+    }
   }
   function renderRows(items) {
     currentItemsCache = items || [];
@@ -2058,36 +2623,71 @@ object WebUiTemplate {
     xhrRequest("GET", "/api/stats", null, null, function(text) {
       try {
         var s = JSON.parse(text);
+        if (s.deviceModel && el("heroModelLabel")) {
+          el("heroModelLabel").innerHTML = escapeHtml(s.deviceModel);
+        }
         var bat = (s.batteryPercent !== undefined && s.batteryPercent >= 0) ? (s.batteryPercent + "%") : "N/A";
         var chg = s.isCharging ? " (Charging)" : "";
         el("batteryChip").innerHTML = "Battery: " + escapeHtml(bat + chg);
+        el("vitalBatVal").innerHTML = escapeHtml(bat);
+        el("vitalBatSub").innerHTML = s.isCharging ? "Charging" : "On battery";
+        setRingPercent("vitalBatRing", s.batteryPercent || 0);
+
         var pct = s.usedPercent !== undefined ? s.usedPercent : 0;
         if (pct < 0) { pct = 0; }
         if (pct > 100) { pct = 100; }
         el("storageChip").innerHTML =
           "Storage: " + escapeHtml(formatBytes(s.usedBytes) + " / " + formatBytes(s.totalBytes) + " (" + formatBytes(s.freeBytes) + " free)") +
           '<span class="bar-track"><span class="bar-fill" style="width:' + pct + '%;"></span></span>';
+        el("vitalStoVal").innerHTML = escapeHtml(formatBytes(s.freeBytes));
+        el("vitalStoSub").innerHTML = "free of " + escapeHtml(formatBytes(s.totalBytes));
+        setRingPercent("vitalStoRing", pct);
+
         if (s.ramTotalBytes) {
           el("ramHeaderChip").innerHTML = "RAM: " + escapeHtml((s.ramUsedPercent || 0) + "%");
           el("teleRamVal").innerHTML = escapeHtml(formatBytes(s.ramUsedBytes) + " / " + formatBytes(s.ramTotalBytes));
-          el("teleRamSub").innerHTML = escapeHtml((s.ramUsedPercent || 0) + "% used • " + formatBytes(s.ramAvailBytes) + " free");
+          el("teleRamSub").innerHTML = escapeHtml((s.ramUsedPercent || 0) + "% used &bull; " + formatBytes(s.ramAvailBytes) + " free");
           el("ramBarFill").style.width = (s.ramUsedPercent || 0) + "%";
+          el("vitalRamVal").innerHTML = escapeHtml(formatBytes(s.ramAvailBytes));
+          el("vitalRamSub").innerHTML = "free of " + escapeHtml(formatBytes(s.ramTotalBytes));
+          setRingPercent("vitalRamRing", s.ramUsedPercent || 0);
         }
+
+        if (typeof s.cpuLoadPercent === "number") {
+          el("vitalCpuVal").innerHTML = escapeHtml(s.cpuLoadPercent + "%");
+          el("vitalCpuSub").innerHTML = escapeHtml((s.cpuCores || 1) + " cores");
+          setRingPercent("vitalCpuRing", s.cpuLoadPercent);
+        }
+
         el("wifiHeaderChip").innerHTML = s.wifiConnected ? ("Wi-Fi: " + (s.wifiLinkMbps ? (s.wifiLinkMbps + " Mbps") : "OK")) : "Wi-Fi: Off";
+        var rxLbl = s.rxRateLabel || formatBytes(s.rxBytesPerSec || 0) + "/s";
+        var txLbl = s.txRateLabel || formatBytes(s.txBytesPerSec || 0) + "/s";
+        el("vitalNetVal").innerHTML = "&darr; " + escapeHtml(rxLbl);
+        el("vitalNetSub").innerHTML = "&uarr; " + escapeHtml(txLbl) + (s.wifiLinkMbps ? (" &bull; " + s.wifiLinkMbps + "M") : "");
+        setRingPercent("vitalNetRing", s.wifiConnected ? Math.max(25, (s.wifiSignalLevel || 1) * 25) : 8);
+
+        var tempVal = (s.batteryTempC && s.batteryTempC > 0) ? (Number(s.batteryTempC).toFixed(0) + " &deg;C") : "-- &deg;C";
         var tempLabel = (s.batteryTempC && s.batteryTempC > 0) ? (Number(s.batteryTempC).toFixed(1) + " C") : "-- C";
         var voltLabel = (s.batteryVoltageMv && s.batteryVoltageMv > 0) ? ((s.batteryVoltageMv / 1000).toFixed(2) + "V") : "-- V";
+        el("vitalTempVal").innerHTML = tempVal;
+        el("vitalTempSub").innerHTML = escapeHtml((s.thermalStatus || "Nominal") + " &bull; " + voltLabel);
+        setRingPercent("vitalTempRing", (s.batteryTempC && s.batteryTempC > 0) ? Math.round((s.batteryTempC / 60) * 100) : 40);
+
         el("teleBatVal").innerHTML = escapeHtml(bat + chg);
-        el("teleBatSub").innerHTML = escapeHtml(tempLabel + " • " + voltLabel + " • " + (s.batteryHealth || "Normal"));
+        el("teleBatSub").innerHTML = escapeHtml(tempLabel + " &bull; " + voltLabel + " &bull; " + (s.batteryHealth || "Normal"));
         var therm = (s.thermalStatus || "Nominal").toUpperCase();
         var tBadge = el("thermalBadge");
         tBadge.innerHTML = escapeHtml(therm);
         tBadge.className = (therm === "HOT" || therm === "CRITICAL" || therm === "EMERGENCY") ? "player-badge alerting" : ((therm === "MODERATE" || therm === "WARM") ? "player-badge paused" : "player-badge playing");
         el("teleWifiVal").innerHTML = escapeHtml(s.wifiConnected ? ((s.wifiSignalDbm > -120 ? (s.wifiSignalDbm + " dBm") : "Connected")) : "Offline") + '<span class="wifi-bars">' + renderWifiBarsHtml(s.wifiSignalLevel || 0) + '</span>';
-        el("teleWifiSub").innerHTML = escapeHtml((s.wifiSummary || "Wi-Fi") + " • Device Up: " + (s.deviceUptimeLabel || "--"));
+        el("teleWifiSub").innerHTML = escapeHtml((s.wifiSummary || "Wi-Fi") + " &bull; Device Up: " + (s.deviceUptimeLabel || "--"));
         el("serverUptimeHint").innerHTML = "Server uptime: " + escapeHtml(s.serverUptimeLabel || "--");
         el("thumbCacheHint").innerHTML = "Thumb cache: " + escapeHtml((s.thumbCacheFiles || 0) + " items (" + formatBytes(s.thumbCacheBytes || 0) + ")");
         el("teleTrafficVal").innerHTML = escapeHtml(formatBytes(s.bytesServed || 0));
         el("teleTrafficSub").innerHTML = escapeHtml((s.requestsHandled || 0) + " requests served");
+        el("heroReqCount").innerHTML = escapeHtml((s.requestsHandled || 0) + " requests &bull; " + formatBytes(s.bytesServed || 0) + " served");
+        el("svcLogSummary").innerHTML = escapeHtml((s.requestsHandled || 0) + " requests &bull; Up " + (s.serverUptimeLabel || "--"));
+
         var logs = s.recentRequests || [];
         var logBox = el("reqLogBox");
         if (logs.length === 0) {
@@ -2147,18 +2747,11 @@ object WebUiTemplate {
   function stopMediaPlayback() {
     var stage = el("viewerStage");
     var videos = stage.getElementsByTagName("video");
-    var audios = stage.getElementsByTagName("audio");
     var i;
     for (i = 0; i < videos.length; i++) {
       try {
         videos[i].pause();
         videos[i].src = "";
-      } catch (e) {}
-    }
-    for (i = 0; i < audios.length; i++) {
-      try {
-        audios[i].pause();
-        audios[i].src = "";
       } catch (e) {}
     }
   }
@@ -2207,21 +2800,28 @@ object WebUiTemplate {
     }
     var st = s.state || "stopped";
     var badge = el("audioStateBadge");
+    var svcPill = el("svcAudioPill");
     if (st === "playing") {
       badge.className = "player-badge playing";
       badge.innerHTML = "PLAYING";
       el("audioToggleBtn").innerHTML = "Pause";
+      if (svcPill) { svcPill.className = "player-badge playing"; svcPill.innerHTML = "PLAYING"; }
     } else if (st === "paused") {
       badge.className = "player-badge paused";
       badge.innerHTML = "PAUSED";
       el("audioToggleBtn").innerHTML = "Play";
+      if (svcPill) { svcPill.className = "player-badge paused"; svcPill.innerHTML = "PAUSED"; }
     } else {
       badge.className = "player-badge";
       badge.innerHTML = "IDLE";
       el("audioToggleBtn").innerHTML = "Play";
+      if (svcPill) { svcPill.className = "player-badge"; svcPill.innerHTML = "IDLE"; }
     }
     var track = s.trackName ? s.trackName : "No audio playing on host device";
     el("audioTrackName").innerHTML = escapeHtml(track);
+    if (el("svcAudioSub")) {
+      el("svcAudioSub").innerHTML = escapeHtml(s.trackName ? s.trackName : "Tap to manage playback & queue");
+    }
     if (s.queueCount && s.queueCount > 0 && s.queueIndex >= 0) {
       el("audioQueueLabel").innerHTML = "Track " + (s.queueIndex + 1) + " of " + s.queueCount;
     } else {
@@ -2317,28 +2917,45 @@ object WebUiTemplate {
     if (h.torchSupported === false) {
       torchBtn.innerHTML = "No Flashlight";
       torchBtn.className = "btn btn-sm btn-slate";
+      el("quickTorchTitle").innerHTML = "No Flash";
+      el("quickTorchSub").innerHTML = "Torch unsupported on host";
     } else if (h.torchOn) {
       torchBtn.innerHTML = "Flashlight: ON";
       torchBtn.className = "btn btn-sm btn-amber";
+      el("quickTorchTitle").innerHTML = "Flashlight ON";
+      el("quickTorchSub").innerHTML = "Tap to turn host torch off";
     } else {
       torchBtn.innerHTML = "Flashlight: OFF";
       torchBtn.className = "btn btn-sm btn-slate";
+      el("quickTorchTitle").innerHTML = "Flashlight";
+      el("quickTorchSub").innerHTML = "Tap to toggle host torch";
     }
     var ringBtn = el("ringBtn");
     if (h.ringing) {
       ringBtn.innerHTML = "Stop Ring";
       ringBtn.className = "btn btn-sm btn-red";
+      el("quickRingTitle").innerHTML = "Stop Ring";
+      el("quickRingSub").innerHTML = "Ringing now — tap to silence";
     } else {
       ringBtn.innerHTML = "Ring Host";
       ringBtn.className = "btn btn-sm btn-amber";
+      el("quickRingTitle").innerHTML = "Find Host";
+      el("quickRingSub").innerHTML = "Sound ring alert on host";
     }
     if (h.clipboardNote) {
       el("clipboardNoteLabel").innerHTML = escapeHtml(h.clipboardNote);
     }
     var scrBtn = el("screenAwakeBtn");
+    var scrCtrlBtn = el("screenAwakeCtrlBtn");
+    var scrTxt = h.keepScreenAwake ? "Screen Awake: ON" : "Screen Awake: OFF";
+    var scrCls = h.keepScreenAwake ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
     if (scrBtn) {
-      scrBtn.innerHTML = h.keepScreenAwake ? "Screen Awake: ON" : "Screen Awake: OFF";
-      scrBtn.className = h.keepScreenAwake ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+      scrBtn.innerHTML = scrTxt;
+      scrBtn.className = scrCls;
+    }
+    if (scrCtrlBtn) {
+      scrCtrlBtn.innerHTML = scrTxt;
+      scrCtrlBtn.className = scrCls;
     }
     if (typeof h.mediaVolumePercent === "number") {
       el("mediaVolPct").innerHTML = h.mediaVolumePercent + "%";
@@ -2864,6 +3481,29 @@ object WebUiTemplate {
     xhr.send(formData);
     return false;
   }
+
+  /* Wire Navigation Tabs & Overview Shortcuts */
+  el("tabOverviewBtn").onclick = function() { switchTab("overview"); };
+  el("tabFilesBtn").onclick = function() { switchTab("files"); };
+  el("tabControlsBtn").onclick = function() { switchTab("controls"); };
+  el("heroOpenFilesBtn").onclick = function() { switchTab("files"); };
+  el("heroCopyPathBtn").onclick = function() { switchTab("files"); };
+  el("heroGoControlsBtn").onclick = function() { switchTab("controls"); };
+  el("svcFilesRow").onclick = function() { switchTab("files"); };
+  el("svcAudioRow").onclick = function() { switchTab("controls"); };
+  el("qaFilesBtn").onclick = function() { switchTab("files"); };
+  el("qaAudioBtn").onclick = function() { switchTab("controls"); };
+  el("qaCameraBtn").onclick = function() { switchTab("controls"); };
+  el("qaClipBtn").onclick = function() { switchTab("controls"); };
+  el("quickTorchTile").onclick = function() { sendHostCommand("POST", "torch", ""); };
+  el("quickRingTile").onclick = function() { sendHostCommand("POST", "ring", ""); };
+  el("heroLogsJumpBtn").onclick = function() {
+    telemetryOpen = true;
+    el("telemetryCard").style.display = "block";
+    refreshStats();
+    try { el("telemetryCard").scrollIntoView(true); } catch (e) {}
+  };
+
   /* Wire Audio Remote Controls */
   el("playMusicBtn").onclick = function() {
     sendAudioCommand("play", "dir=" + encodeURIComponent(currentPath), "Host playback started");
@@ -2920,6 +3560,7 @@ object WebUiTemplate {
     var targetMs = Math.round(ratio * activeAudioDurationMs);
     sendAudioCommand("seek", "ms=" + targetMs, "");
   };
+
   /* Wire Host Device Utilities */
   el("hostToolsToggleBtn").onclick = function() {
     hostToolsOpen = !hostToolsOpen;
@@ -2929,12 +3570,14 @@ object WebUiTemplate {
   el("telemetryToggleBtn").onclick = function() {
     telemetryOpen = !telemetryOpen;
     el("telemetryCard").style.display = telemetryOpen ? "block" : "none";
-    el("telemetryToggleBtn").className = telemetryOpen ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
     if (telemetryOpen) {
       refreshStats();
     }
   };
   el("screenAwakeBtn").onclick = function() {
+    sendHostCommand("POST", "screen", "");
+  };
+  el("screenAwakeCtrlBtn").onclick = function() {
     sendHostCommand("POST", "screen", "");
   };
   el("mediaVolDownBtn").onclick = function() { sendHostCommand("POST", "volumes", "stream=media&delta=-1"); };
@@ -3021,6 +3664,7 @@ object WebUiTemplate {
     saveViewMode("grid");
     renderRows(currentItemsCache);
   };
+
   /* Wire File & Explorer Controls */
   el("refreshStatsBtn").onclick = function() {
     refreshStats();
@@ -3122,6 +3766,7 @@ object WebUiTemplate {
         var navTarget = node.getAttribute("data-nav");
         if (navTarget) {
           if (e.preventDefault) { e.preventDefault(); }
+          switchTab("files");
           loadDirectory(navTarget, "");
           return;
         }
@@ -3151,6 +3796,7 @@ object WebUiTemplate {
     }
   };
   /* Initial render */
+  switchTab(activeTab);
   renderBreadcrumbs(currentPath);
   if (initialItems && initialItems.length > 0) {
     renderRows(initialItems);

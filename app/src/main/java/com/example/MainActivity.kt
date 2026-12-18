@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -19,10 +20,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -30,10 +33,21 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -43,12 +57,18 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -56,18 +76,51 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.BootDiagnosticsCard
 import com.example.ui.BrandFooter
-import com.example.ui.DeviceTelemetryCard
 import com.example.ui.HostAudioPlayerCard
 import com.example.ui.HostUtilitiesCard
+import com.example.ui.OverviewHeroCard
+import com.example.ui.OverviewToolsSection
 import com.example.ui.PermissionsAndBatteryCard
+import com.example.ui.QuickActionsSection
 import com.example.ui.ReliabilityTogglesCard
 import com.example.ui.RemoteHostAlertBanner
 import com.example.ui.ServerConfigCard
-import com.example.ui.ServerHeroCard
+import com.example.ui.ServicesStackSection
 import com.example.ui.SetupInstructionsCard
 import com.example.ui.StorageAccessBanner
+import com.example.ui.VitalsGridSection
 import com.example.ui.theme.LanFileBoxTheme
 import kotlinx.coroutines.launch
+
+private enum class AppTab(
+  val titleRes: Int,
+  val labelRes: Int,
+  val selectedIcon: ImageVector,
+  val unselectedIcon: ImageVector,
+  val testTag: String,
+) {
+  OVERVIEW(
+    titleRes = R.string.nav_overview,
+    labelRes = R.string.nav_overview,
+    selectedIcon = Icons.Filled.Dashboard,
+    unselectedIcon = Icons.Outlined.Dashboard,
+    testTag = "nav_tab_overview",
+  ),
+  CONTROLS(
+    titleRes = R.string.nav_controls,
+    labelRes = R.string.nav_controls,
+    selectedIcon = Icons.Filled.Tune,
+    unselectedIcon = Icons.Outlined.Tune,
+    testTag = "nav_tab_controls",
+  ),
+  SETTINGS(
+    titleRes = R.string.nav_settings,
+    labelRes = R.string.nav_settings,
+    selectedIcon = Icons.Filled.Settings,
+    unselectedIcon = Icons.Outlined.Settings,
+    testTag = "nav_tab_settings",
+  ),
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -92,6 +145,11 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
   val lifecycleOwner = LocalLifecycleOwner.current
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
+  var currentTab by rememberSaveable { mutableStateOf(AppTab.OVERVIEW) }
+
+  BackHandler(enabled = currentTab != AppTab.OVERVIEW) {
+    currentTab = AppTab.OVERVIEW
+  }
 
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
@@ -118,7 +176,6 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
       activityWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
   }
-
 
   val legacyStorageLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -240,7 +297,6 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
     }
   }
 
-
   fun copyUrl(url: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText("LAN FileBox URL", url))
@@ -254,159 +310,302 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
     }
   }
 
-  Scaffold(
-    modifier = Modifier.fillMaxSize(),
-    containerColor = MaterialTheme.colorScheme.background,
-    contentWindowInsets = WindowInsets.safeDrawing,
-    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-    topBar = {
-      TopAppBar(
-        colors =
-          TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.background,
-            titleContentColor = MaterialTheme.colorScheme.onBackground,
-          ),
-        title = {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            Icon(
-              imageVector = Icons.Outlined.Dns,
-              contentDescription = stringResource(R.string.cd_server_icon),
-              tint = MaterialTheme.colorScheme.primary,
-            )
-            Column {
-              Text(
-                text = stringResource(R.string.server_title),
-                style = MaterialTheme.typography.titleLarge,
+  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val useRail = maxWidth >= 600.dp
+
+    Scaffold(
+      modifier = Modifier.fillMaxSize(),
+      containerColor = MaterialTheme.colorScheme.background,
+      contentWindowInsets = WindowInsets.safeDrawing,
+      snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+      topBar = {
+        TopAppBar(
+          colors =
+            TopAppBarDefaults.topAppBarColors(
+              containerColor = MaterialTheme.colorScheme.background,
+              titleContentColor = MaterialTheme.colorScheme.onBackground,
+            ),
+          title = {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Dns,
+                contentDescription = stringResource(R.string.cd_server_icon),
+                tint = MaterialTheme.colorScheme.primary,
               )
-              Text(
-                text = stringResource(R.string.server_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              Column {
+                Text(
+                  text = stringResource(currentTab.titleRes),
+                  style = MaterialTheme.typography.headlineSmall,
+                  fontWeight = FontWeight.Bold,
+                  modifier = Modifier.testTag("top_bar_title"),
+                )
+                Text(
+                  text = "${stringResource(R.string.app_name)} \u2022 ${stringResource(R.string.brand_credit)}",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          },
+        )
+      },
+      bottomBar = {
+        if (!useRail) {
+          NavigationBar(
+            modifier = Modifier.testTag("bottom_nav_bar"),
+            containerColor = MaterialTheme.colorScheme.surface,
+            windowInsets = NavigationBarDefaults.windowInsets,
+          ) {
+            AppTab.entries.forEach { tab ->
+              val selected = currentTab == tab
+              val label = stringResource(tab.labelRes)
+              NavigationBarItem(
+                selected = selected,
+                onClick = { currentTab = tab },
+                icon = {
+                  Icon(
+                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                    contentDescription = label,
+                  )
+                },
+                label = { Text(label) },
+                modifier = Modifier.testTag(tab.testTag),
               )
             }
           }
-        },
-      )
-    },
-  ) { innerPadding ->
-    Box(
-      modifier = Modifier.fillMaxSize().padding(innerPadding),
-      contentAlignment = Alignment.TopCenter,
-    ) {
-      LazyColumn(
-        modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        }
+      },
+    ) { innerPadding ->
+      Row(
+        modifier = Modifier.fillMaxSize().padding(innerPadding),
       ) {
-        if (!uiState.storagePermissionGranted) {
-          item {
-            StorageAccessBanner(onGrantAccess = ::requestStorageAccess)
+        if (useRail) {
+          NavigationRail(
+            modifier = Modifier.fillMaxHeight().testTag("side_nav_rail"),
+            containerColor = MaterialTheme.colorScheme.surface,
+          ) {
+            AppTab.entries.forEach { tab ->
+              val selected = currentTab == tab
+              val label = stringResource(tab.labelRes)
+              NavigationRailItem(
+                selected = selected,
+                onClick = { currentTab = tab },
+                icon = {
+                  Icon(
+                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                    contentDescription = label,
+                  )
+                },
+                label = { Text(label) },
+                modifier = Modifier.testTag(tab.testTag),
+              )
+            }
           }
         }
-        if (uiState.hostUtilities.activeAlertMessage.isNotBlank()) {
-          item {
-            RemoteHostAlertBanner(
-              title = uiState.hostUtilities.activeAlertTitle,
-              message = uiState.hostUtilities.activeAlertMessage,
-              time = uiState.hostUtilities.activeAlertTime,
-              onDismiss = { viewModel.dismissHostAlert() },
-            )
-          }
-        }
-        item {
-          ServerHeroCard(
-            uiState = uiState,
-            onToggleServer = { viewModel.toggleServer() },
-            onRestartServer = { viewModel.restartServer() },
-            onCopyUrl = ::copyUrl,
-            onOpenLocalBrowser = ::openLocalBrowser,
-            onToggleQr = { viewModel.toggleQrCode() },
-          )
-        }
-        item {
-          HostAudioPlayerCard(
-            audio = uiState.hostAudio,
-            onPlayToggle = { viewModel.playOrToggleAudio() },
-            onPrev = { viewModel.prevAudio() },
-            onBack15 = { viewModel.backAudio15s() },
-            onForward15 = { viewModel.forwardAudio15s() },
-            onNext = { viewModel.nextAudio() },
-            onStop = { viewModel.stopAudio() },
-            onToggleShuffle = { viewModel.toggleShuffle() },
-            onCycleRepeat = { viewModel.cycleRepeat() },
-          )
-        }
-        item {
-          HostUtilitiesCard(
-            utilities = uiState.hostUtilities,
-            onToggleTorch = { viewModel.toggleTorch() },
-            onToggleRing = { viewModel.toggleRing() },
-            onVibrate = { viewModel.vibrateHost() },
-            onAdjustVolume = { stream, delta -> viewModel.adjustHostStreamVolume(stream, delta) },
-            onSetRingerMode = { mode -> viewModel.setHostRingerMode(mode) },
-          )
-        }
-        item {
-          DeviceTelemetryCard(stats = uiState.deviceStats, runtime = uiState.runtime)
-        }
-        item {
-          ServerConfigCard(
-            uiState = uiState,
-            onPortChange = { viewModel.onPortInputChanged(it) },
-            onApplyPort = {
-              viewModel.applyPort()
-              if (uiState.portInput.toIntOrNull() in ServerPreferences.MIN_PORT..ServerPreferences.MAX_PORT) {
-                showToastMessage("Port updated to ${uiState.portInput}")
+
+        Box(
+          modifier = Modifier.weight(1f).fillMaxHeight(),
+          contentAlignment = Alignment.TopCenter,
+        ) {
+          when (currentTab) {
+            AppTab.OVERVIEW -> {
+              LazyColumn(
+                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().testTag("overview_lazy_list"),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+              ) {
+                if (!uiState.storagePermissionGranted) {
+                  item {
+                    StorageAccessBanner(onGrantAccess = ::requestStorageAccess)
+                  }
+                }
+                if (uiState.hostUtilities.activeAlertMessage.isNotBlank()) {
+                  item {
+                    RemoteHostAlertBanner(
+                      title = uiState.hostUtilities.activeAlertTitle,
+                      message = uiState.hostUtilities.activeAlertMessage,
+                      time = uiState.hostUtilities.activeAlertTime,
+                      onDismiss = { viewModel.dismissHostAlert() },
+                    )
+                  }
+                }
+                item {
+                  OverviewHeroCard(
+                    uiState = uiState,
+                    onToggleServer = { viewModel.toggleServer() },
+                    onRestartServer = { viewModel.restartServer() },
+                    onCopyUrl = ::copyUrl,
+                    onOpenLocalBrowser = ::openLocalBrowser,
+                    onToggleQr = { viewModel.toggleQrCode() },
+                  )
+                }
+                item {
+                  VitalsGridSection(
+                    stats = uiState.deviceStats,
+                    runtime = uiState.runtime,
+                  )
+                }
+                item {
+                  ServicesStackSection(
+                    uiState = uiState,
+                    onOpenControls = { currentTab = AppTab.CONTROLS },
+                    onOpenSettings = { currentTab = AppTab.SETTINGS },
+                  )
+                }
+                item {
+                  QuickActionsSection(
+                    screenAwake = uiState.settings.keepScreenAwake,
+                    isRunning = uiState.runtime.status == ServerStatus.RUNNING,
+                    onToggleScreenAwake = { viewModel.setKeepScreenAwake(it) },
+                    onOpenControls = { currentTab = AppTab.CONTROLS },
+                    onOpenLocalBrowser = {
+                      openLocalBrowser(
+                        if (uiState.runtime.status == ServerStatus.RUNNING) {
+                          "http://127.0.0.1:${uiState.runtime.port}"
+                        } else {
+                          uiState.activeDisplayUrl
+                        }
+                      )
+                    },
+                    onOpenSettings = { currentTab = AppTab.SETTINGS },
+                  )
+                }
+                item {
+                  OverviewToolsSection(
+                    utilities = uiState.hostUtilities,
+                    onToggleTorch = { viewModel.toggleTorch() },
+                    onToggleRing = { viewModel.toggleRing() },
+                  )
+                }
+                item {
+                  BrandFooter()
+                }
               }
-            },
-            onSelectBindIp = { ip ->
-              viewModel.selectBindIp(ip)
-              showToastMessage("Bind IP set to $ip")
-            },
-            onSelectRoot = { preset ->
-              viewModel.selectRootPath(preset.path)
-              showToastMessage("Root set to ${preset.label}")
-            },
-          )
-        }
-        item {
-          ReliabilityTogglesCard(
-            uiState = uiState,
-            onBootToggle = { viewModel.setStartOnBoot(it) },
-            onWakeLockToggle = { viewModel.setKeepCpuAwake(it) },
-            onWifiLockToggle = { viewModel.setKeepWifiHighPerf(it) },
-            onScreenAwakeToggle = { viewModel.setKeepScreenAwake(it) },
-          )
-        }
-        item {
-          BootDiagnosticsCard(
-            uiState = uiState,
-            onOpenBatterySettings = ::openBatteryOptimizationSettings,
-            onRequestStorage = ::requestStorageAccess,
-          )
-        }
-        item {
-          PermissionsAndBatteryCard(
-            uiState = uiState,
-            onRequestStorage = ::requestStorageAccess,
-            onRequestNotifications = ::requestNotificationAccess,
-            onRequestCamera = ::requestCameraAccess,
-            onOpenBatterySettings = ::openBatteryOptimizationSettings,
-            onOpenDndSettings = ::openDndPolicySettings,
-          )
-        }
-        item {
-          SetupInstructionsCard(
-            expanded = uiState.showSetupGuide,
-            activeUrl = uiState.activeDisplayUrl,
-            onToggle = { viewModel.toggleSetupGuide() },
-          )
-        }
-        item {
-          BrandFooter()
+            }
+
+            AppTab.CONTROLS -> {
+              LazyColumn(
+                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().testTag("controls_lazy_list"),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+              ) {
+                if (uiState.hostUtilities.activeAlertMessage.isNotBlank()) {
+                  item {
+                    RemoteHostAlertBanner(
+                      title = uiState.hostUtilities.activeAlertTitle,
+                      message = uiState.hostUtilities.activeAlertMessage,
+                      time = uiState.hostUtilities.activeAlertTime,
+                      onDismiss = { viewModel.dismissHostAlert() },
+                    )
+                  }
+                }
+                item {
+                  HostAudioPlayerCard(
+                    audio = uiState.hostAudio,
+                    onPlayToggle = { viewModel.playOrToggleAudio() },
+                    onPrev = { viewModel.prevAudio() },
+                    onBack15 = { viewModel.backAudio15s() },
+                    onForward15 = { viewModel.forwardAudio15s() },
+                    onNext = { viewModel.nextAudio() },
+                    onStop = { viewModel.stopAudio() },
+                    onToggleShuffle = { viewModel.toggleShuffle() },
+                    onCycleRepeat = { viewModel.cycleRepeat() },
+                  )
+                }
+                item {
+                  HostUtilitiesCard(
+                    utilities = uiState.hostUtilities,
+                    onToggleTorch = { viewModel.toggleTorch() },
+                    onToggleRing = { viewModel.toggleRing() },
+                    onVibrate = { viewModel.vibrateHost() },
+                    onAdjustVolume = { stream, delta ->
+                      viewModel.adjustHostStreamVolume(stream, delta)
+                    },
+                    onSetRingerMode = { mode -> viewModel.setHostRingerMode(mode) },
+                  )
+                }
+                item {
+                  BrandFooter()
+                }
+              }
+            }
+
+            AppTab.SETTINGS -> {
+              LazyColumn(
+                modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth().testTag("settings_lazy_list"),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+              ) {
+                if (!uiState.storagePermissionGranted) {
+                  item {
+                    StorageAccessBanner(onGrantAccess = ::requestStorageAccess)
+                  }
+                }
+                item {
+                  ServerConfigCard(
+                    uiState = uiState,
+                    onPortChange = { viewModel.onPortInputChanged(it) },
+                    onApplyPort = {
+                      viewModel.applyPort()
+                      if (
+                        uiState.portInput.toIntOrNull() in
+                          ServerPreferences.MIN_PORT..ServerPreferences.MAX_PORT
+                      ) {
+                        showToastMessage("Port updated to ${uiState.portInput}")
+                      }
+                    },
+                    onSelectBindIp = { ip ->
+                      viewModel.selectBindIp(ip)
+                      showToastMessage("Bind IP set to $ip")
+                    },
+                    onSelectRoot = { preset ->
+                      viewModel.selectRootPath(preset.path)
+                      showToastMessage("Root set to ${preset.label}")
+                    },
+                  )
+                }
+                item {
+                  ReliabilityTogglesCard(
+                    uiState = uiState,
+                    onBootToggle = { viewModel.setStartOnBoot(it) },
+                    onWakeLockToggle = { viewModel.setKeepCpuAwake(it) },
+                    onWifiLockToggle = { viewModel.setKeepWifiHighPerf(it) },
+                    onScreenAwakeToggle = { viewModel.setKeepScreenAwake(it) },
+                  )
+                }
+                item {
+                  BootDiagnosticsCard(
+                    uiState = uiState,
+                    onOpenBatterySettings = ::openBatteryOptimizationSettings,
+                    onRequestStorage = ::requestStorageAccess,
+                  )
+                }
+                item {
+                  PermissionsAndBatteryCard(
+                    uiState = uiState,
+                    onRequestStorage = ::requestStorageAccess,
+                    onRequestNotifications = ::requestNotificationAccess,
+                    onRequestCamera = ::requestCameraAccess,
+                    onOpenBatterySettings = ::openBatteryOptimizationSettings,
+                    onOpenDndSettings = ::openDndPolicySettings,
+                  )
+                }
+                item {
+                  SetupInstructionsCard(
+                    expanded = uiState.showSetupGuide,
+                    activeUrl = uiState.activeDisplayUrl,
+                    onToggle = { viewModel.toggleSetupGuide() },
+                  )
+                }
+                item {
+                  BrandFooter()
+                }
+              }
+            }
+          }
         }
       }
     }

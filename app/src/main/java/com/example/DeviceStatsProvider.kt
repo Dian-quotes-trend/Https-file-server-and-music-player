@@ -6,12 +6,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.TrafficStats
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
+import android.os.Process
 import android.os.StatFs
 import android.os.SystemClock
 import com.example.lanfilebox.ThumbnailManager
@@ -39,6 +41,11 @@ data class DeviceStats(
   val wifiSignalLevel: Int = 0,
   val wifiLinkMbps: Int = 0,
   val wifiFreqMhz: Int = 0,
+  val cpuCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+  val cpuLoadPercent: Int = 0,
+  val rxBytesPerSec: Long = 0L,
+  val txBytesPerSec: Long = 0L,
+  val deviceModel: String = Build.MODEL.orEmpty().ifBlank { "Android Host" },
 ) {
   fun formattedStorageSummary(): String {
     return "${formatBytes(usedBytes)} / ${formatBytes(totalBytes)} (${formatBytes(freeBytes)} free)"
@@ -72,6 +79,10 @@ data class DeviceStats(
       return String.format(Locale.US, "%.2f GB", gb)
     }
 
+    fun formatRateBytes(bytesPerSec: Long): String {
+      return "${formatBytes(bytesPerSec.coerceAtLeast(0L))}/s"
+    }
+
     fun formatDuration(ms: Long): String {
       if (ms <= 0L) return "0s"
       val totalSec = ms / 1000L
@@ -91,13 +102,29 @@ data class DeviceStats(
 
 class DeviceStatsProvider(private val context: Context) {
 
+  private var lastWallSampleMs: Long = 0L
+  private var lastCpuElapsedMs: Long = 0L
+  private var lastRxBytes: Long = -1L
+  private var lastTxBytes: Long = -1L
+  private var lastNetSampleMs: Long = 0L
+
   fun getStats(rootDir: File? = null): DeviceStats {
     val bat = readBatteryInfo()
     val storage = readStorageInfo(rootDir)
     val ram = readRamInfo()
     val wifi = readWifiInfo()
     val thermal = readThermalStatus()
+    val cpu = readCpuInfo()
+    val netRates = readNetworkRates()
     val uptime = SystemClock.elapsedRealtime().coerceAtLeast(0L)
+    val model =
+      listOfNotNull(
+          Build.MANUFACTURER?.takeIf { it.isNotBlank() },
+          Build.MODEL?.takeIf { it.isNotBlank() },
+        )
+        .distinct()
+        .joinToString(" ")
+        .ifBlank { "Android Host" }
 
     return DeviceStats(
       batteryPercent = bat.percent,
@@ -120,6 +147,11 @@ class DeviceStatsProvider(private val context: Context) {
       wifiSignalLevel = wifi.level,
       wifiLinkMbps = wifi.linkMbps,
       wifiFreqMhz = wifi.freqMhz,
+      cpuCores = cpu.cores,
+      cpuLoadPercent = cpu.loadPercent,
+      rxBytesPerSec = netRates.rxPerSec,
+      txBytesPerSec = netRates.txPerSec,
+      deviceModel = model,
     )
   }
 
@@ -131,9 +163,10 @@ class DeviceStatsProvider(private val context: Context) {
     val stats = getStats(rootDir)
     val tempFormatted = String.format(Locale.US, "%.1f", stats.batteryTempC)
     val serverUptime = runtime.currentUptimeMs()
-    return buildString(512) {
+    return buildString(640) {
       append('{')
-      append("\"batteryPercent\":").append(stats.batteryPercent)
+      append("\"deviceModel\":\"").append(escapeJson(stats.deviceModel)).append('"')
+      append(",\"batteryPercent\":").append(stats.batteryPercent)
       append(",\"isCharging\":").append(stats.isCharging)
       append(",\"batteryTempC\":").append(tempFormatted)
       append(",\"batteryVoltageMv\":").append(stats.batteryVoltageMv)
@@ -146,6 +179,12 @@ class DeviceStatsProvider(private val context: Context) {
       append(",\"ramAvailBytes\":").append(stats.ramAvailBytes)
       append(",\"ramTotalBytes\":").append(stats.ramTotalBytes)
       append(",\"ramUsedPercent\":").append(stats.ramUsedPercent)
+      append(",\"cpuCores\":").append(stats.cpuCores)
+      append(",\"cpuLoadPercent\":").append(stats.cpuLoadPercent)
+      append(",\"rxBytesPerSec\":").append(stats.rxBytesPerSec)
+      append(",\"txBytesPerSec\":").append(stats.txBytesPerSec)
+      append(",\"rxRateLabel\":\"").append(escapeJson(DeviceStats.formatRateBytes(stats.rxBytesPerSec))).append('"')
+      append(",\"txRateLabel\":\"").append(escapeJson(DeviceStats.formatRateBytes(stats.txBytesPerSec))).append('"')
       append(",\"thermalStatus\":\"").append(escapeJson(stats.thermalStatus)).append('"')
       append(",\"deviceUptimeMs\":").append(stats.deviceUptimeMs)
       append(",\"deviceUptimeLabel\":\"").append(escapeJson(DeviceStats.formatDuration(stats.deviceUptimeMs))).append('"')
@@ -382,6 +421,63 @@ class DeviceStatsProvider(private val context: Context) {
     } catch (_: Exception) {
       StorageQuad(used = 0L, free = 0L, total = 0L, usedPct = 0)
     }
+  }
+
+  private data class CpuInfo(val cores: Int, val loadPercent: Int)
+
+  private fun readCpuInfo(): CpuInfo {
+    val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+    val nowWall = SystemClock.elapsedRealtime()
+    val nowCpu = runCatching { Process.getElapsedCpuTime() }.getOrDefault(0L)
+    var loadPct = 0
+
+    if (lastWallSampleMs > 0L && nowWall > lastWallSampleMs && nowCpu >= lastCpuElapsedMs) {
+      val wallDelta = (nowWall - lastWallSampleMs).coerceAtLeast(1L)
+      val cpuDelta = (nowCpu - lastCpuElapsedMs).coerceAtLeast(0L)
+      loadPct = ((cpuDelta.toDouble() / (wallDelta.toDouble() * cores)) * 100.0).toInt().coerceIn(0, 100)
+    }
+    lastWallSampleMs = nowWall
+    lastCpuElapsedMs = nowCpu
+
+    if (loadPct == 0) {
+      // Fallback: check current CPU frequency scaling ratio if readable on device
+      val curFreq = readLongSysFile("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
+      val maxFreq = readLongSysFile("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq")
+      if (curFreq > 0L && maxFreq > 0L && maxFreq >= curFreq) {
+        loadPct = ((curFreq.toDouble() / maxFreq.toDouble()) * 100.0).toInt().coerceIn(1, 100)
+      }
+    }
+
+    return CpuInfo(cores = cores, loadPercent = loadPct)
+  }
+
+  private fun readLongSysFile(path: String): Long {
+    return runCatching { File(path).takeIf { it.canRead() }?.readText()?.trim()?.toLongOrNull() ?: 0L }
+      .getOrDefault(0L)
+  }
+
+  private data class NetRateInfo(val rxPerSec: Long, val txPerSec: Long)
+
+  private fun readNetworkRates(): NetRateInfo {
+    val nowMs = SystemClock.elapsedRealtime()
+    val rxTotal = runCatching { TrafficStats.getTotalRxBytes() }.getOrDefault(-1L)
+    val txTotal = runCatching { TrafficStats.getTotalTxBytes() }.getOrDefault(-1L)
+    if (rxTotal < 0L || txTotal < 0L) {
+      return NetRateInfo(0L, 0L)
+    }
+    var rxRate = 0L
+    var txRate = 0L
+    if (lastNetSampleMs > 0L && nowMs > lastNetSampleMs && lastRxBytes >= 0L && lastTxBytes >= 0L) {
+      val dtMs = (nowMs - lastNetSampleMs).coerceAtLeast(1L)
+      val dRx = (rxTotal - lastRxBytes).coerceAtLeast(0L)
+      val dTx = (txTotal - lastTxBytes).coerceAtLeast(0L)
+      rxRate = (dRx * 1000L) / dtMs
+      txRate = (dTx * 1000L) / dtMs
+    }
+    lastNetSampleMs = nowMs
+    lastRxBytes = rxTotal
+    lastTxBytes = txTotal
+    return NetRateInfo(rxPerSec = rxRate, txPerSec = txRate)
   }
 
   private fun escapeJson(value: String): String {

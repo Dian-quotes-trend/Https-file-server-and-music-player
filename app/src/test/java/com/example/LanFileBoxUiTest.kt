@@ -1,0 +1,135 @@
+package com.example
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class LanFileBoxUiTest {
+
+  @get:Rule
+  val composeTestRule = createAndroidComposeRule<MainActivity>()
+
+  private fun scrollAndAssertVisible(listTag: String, nodeTag: String) {
+    composeTestRule.onNodeWithTag(listTag).performScrollToNode(hasTestTag(nodeTag))
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag(nodeTag).performScrollTo()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag(nodeTag).assertIsDisplayed()
+  }
+
+  @Test
+  fun `overview tab renders hero vitals services quick actions and tools`() {
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("top_bar_title").assertIsDisplayed().assertTextEquals("Overview")
+
+    scrollAndAssertVisible("overview_lazy_list", "overview_hero_card")
+    composeTestRule.onNodeWithTag("server_toggle_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("open_local_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("copy_url_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("qr_toggle_button").assertIsDisplayed()
+
+    scrollAndAssertVisible("overview_lazy_list", "device_telemetry_card")
+    scrollAndAssertVisible("overview_lazy_list", "vital_card_battery")
+    scrollAndAssertVisible("overview_lazy_list", "vital_card_temperature")
+    scrollAndAssertVisible("overview_lazy_list", "vital_card_cpu")
+    scrollAndAssertVisible("overview_lazy_list", "vital_card_memory")
+    scrollAndAssertVisible("overview_lazy_list", "vital_card_storage")
+    scrollAndAssertVisible("overview_lazy_list", "vital_card_network")
+
+    scrollAndAssertVisible("overview_lazy_list", "service_http_card")
+    scrollAndAssertVisible("overview_lazy_list", "service_audio_card")
+    scrollAndAssertVisible("overview_lazy_list", "service_logs_card")
+    composeTestRule.onNodeWithTag("service_logs_card").performClick()
+    composeTestRule.waitForIdle()
+
+    scrollAndAssertVisible("overview_lazy_list", "quick_action_controls")
+    scrollAndAssertVisible("overview_lazy_list", "quick_action_browser")
+    scrollAndAssertVisible("overview_lazy_list", "quick_action_audio")
+    scrollAndAssertVisible("overview_lazy_list", "quick_action_config")
+    scrollAndAssertVisible("overview_lazy_list", "quick_action_permissions")
+    scrollAndAssertVisible("overview_lazy_list", "quick_action_guide")
+    scrollAndAssertVisible("overview_lazy_list", "overview_screen_awake_switch")
+
+    scrollAndAssertVisible("overview_lazy_list", "quick_tool_torch")
+    scrollAndAssertVisible("overview_lazy_list", "quick_tool_ring")
+    scrollAndAssertVisible("overview_lazy_list", "brand_footer")
+  }
+
+  @Test
+  fun `bottom navigation switches across overview controls and settings tabs cleanly`() {
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("nav_tab_controls").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("top_bar_title").assertTextEquals("Controls")
+    scrollAndAssertVisible("controls_lazy_list", "host_audio_card")
+    scrollAndAssertVisible("controls_lazy_list", "audio_play_button")
+    scrollAndAssertVisible("controls_lazy_list", "audio_shuffle_chip")
+    scrollAndAssertVisible("controls_lazy_list", "audio_repeat_chip")
+
+    scrollAndAssertVisible("controls_lazy_list", "host_utilities_card")
+    scrollAndAssertVisible("controls_lazy_list", "media_vol_up_button")
+    scrollAndAssertVisible("controls_lazy_list", "ring_vol_down_button")
+    scrollAndAssertVisible("controls_lazy_list", "ringer_normal_chip")
+    scrollAndAssertVisible("controls_lazy_list", "ringer_vibrate_chip")
+    scrollAndAssertVisible("controls_lazy_list", "ringer_silent_chip")
+
+    composeTestRule.onNodeWithTag("nav_tab_settings").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("top_bar_title").assertTextEquals("Settings")
+    scrollAndAssertVisible("settings_lazy_list", "port_input")
+    scrollAndAssertVisible("settings_lazy_list", "apply_port_button")
+    scrollAndAssertVisible("settings_lazy_list", "boot_switch")
+    scrollAndAssertVisible("settings_lazy_list", "wake_lock_switch")
+    scrollAndAssertVisible("settings_lazy_list", "wifi_lock_switch")
+    scrollAndAssertVisible("settings_lazy_list", "screen_awake_switch")
+    scrollAndAssertVisible("settings_lazy_list", "boot_diagnostics_card")
+    scrollAndAssertVisible("settings_lazy_list", "storage_permission_button")
+    scrollAndAssertVisible("settings_lazy_list", "camera_permission_button")
+    scrollAndAssertVisible("settings_lazy_list", "dnd_permission_button")
+    scrollAndAssertVisible("settings_lazy_list", "setup_guide_card")
+    composeTestRule.onNodeWithTag("setup_guide_card").performClick()
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("nav_tab_overview").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("top_bar_title").assertTextEquals("Overview")
+    scrollAndAssertVisible("overview_lazy_list", "overview_hero_card")
+  }
+
+  @Test
+  fun `quick action shortcuts and system back navigate cleanly across tabs`() {
+    composeTestRule.waitForIdle()
+
+    scrollAndAssertVisible("overview_lazy_list", "quick_action_controls")
+    composeTestRule.onNodeWithTag("quick_action_controls").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("top_bar_title").assertTextEquals("Controls")
+    scrollAndAssertVisible("controls_lazy_list", "host_audio_card")
+
+    composeTestRule.activityRule.scenario.onActivity { activity ->
+      activity.onBackPressedDispatcher.onBackPressed()
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("top_bar_title").assertTextEquals("Overview")
+
+    scrollAndAssertVisible("overview_lazy_list", "quick_action_config")
+    composeTestRule.onNodeWithTag("quick_action_config").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("top_bar_title").assertTextEquals("Settings")
+    scrollAndAssertVisible("settings_lazy_list", "port_input")
+  }
+}

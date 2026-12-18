@@ -217,7 +217,7 @@ class ServerPreferences(context: Context) {
 
     fun hasSharedStorageWriteAccess(context: Context): Boolean {
       return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        Environment.isExternalStorageManager()
+        runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
       } else {
         val readOk =
           ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
