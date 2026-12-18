@@ -133,6 +133,54 @@ object StorageOperations {
     }
   }
 
+  fun batchDelete(
+    rootDir: File,
+    resolveSafe: (String) -> File?,
+    paths: List<String>,
+  ): Pair<Int, String> {
+    val cleanPaths = paths.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    if (cleanPaths.isEmpty()) {
+      return 400 to """{"ok":false,"error":"No items selected for deletion","deleted":0,"failed":0}"""
+    }
+    val canonicalRoot = rootDir.canonicalFile
+    var deletedCount = 0
+    var failedCount = 0
+    var lastError = ""
+    for (rel in cleanPaths) {
+      val target = resolveSafe(rel)
+      if (target == null) {
+        failedCount++
+        lastError = "Path outside allowed root directory"
+        continue
+      }
+      if (target.canonicalFile == canonicalRoot) {
+        failedCount++
+        lastError = "Cannot delete root directory"
+        continue
+      }
+      if (!target.exists()) {
+        failedCount++
+        lastError = "One or more selected items were not found"
+        continue
+      }
+      val ok = if (target.isDirectory) target.deleteRecursively() else target.delete()
+      if (ok) {
+        deletedCount++
+      } else {
+        failedCount++
+        lastError = "Permission denied deleting ${target.name}"
+      }
+    }
+    return if (deletedCount > 0) {
+      200 to
+        """{"ok":true,"deleted":$deletedCount,"failed":$failedCount,"error":"${escapeJson(lastError)}"}"""
+    } else {
+      val code = if (lastError.contains("outside")) 403 else 400
+      code to
+        """{"ok":false,"deleted":0,"failed":$failedCount,"error":"${escapeJson(lastError.ifEmpty { "Unable to delete selected items" })}"}"""
+    }
+  }
+
   fun sanitizeEntryName(rawName: String): String {
     val trimmed = rawName.trim().replace("\u0000", "")
     if (
@@ -338,6 +386,96 @@ object StorageOperations {
     if (entriesAdded == 0) {
       val rootFolderName = canonicalBase.name.ifBlank { "folder" }
       zos.putNextEntry(java.util.zip.ZipEntry("$rootFolderName/"))
+      zos.closeEntry()
+    }
+    zos.finish()
+    zos.flush()
+  }
+
+  fun streamBatchZip(
+    rootDir: File,
+    resolveSafe: (String) -> File?,
+    paths: List<String>,
+    out: OutputStream,
+  ) {
+    val canonicalRoot = rootDir.canonicalFile
+    val rootPrefix =
+      if (canonicalRoot.path.endsWith(File.separator)) canonicalRoot.path
+      else canonicalRoot.path + File.separator
+    val zos = java.util.zip.ZipOutputStream(out)
+    val buf = ByteArray(STREAM_BUFFER_SIZE)
+    val addedEntries = HashSet<String>()
+    var entriesAdded = 0
+    val maxEntries = 3000
+
+    fun toEntryRelPath(file: File): String {
+      val c = file.canonicalFile
+      val raw =
+        if (c.path == canonicalRoot.path) file.name.ifBlank { "LANFileBox" }
+        else c.path.removePrefix(rootPrefix).replace(File.separatorChar, '/').trimStart('/')
+      return raw.ifEmpty { file.name.ifBlank { "item" } }
+    }
+
+    fun writeFileEntry(file: File) {
+      if (entriesAdded >= maxEntries || !file.isFile) return
+      val rel = toEntryRelPath(file)
+      if (!addedEntries.add(rel)) return
+      val entry =
+        java.util.zip.ZipEntry(rel).apply {
+          time = file.lastModified().coerceAtLeast(0L)
+        }
+      zos.putNextEntry(entry)
+      java.io.FileInputStream(file).use { fis ->
+        while (true) {
+          val read = fis.read(buf)
+          if (read <= 0) break
+          zos.write(buf, 0, read)
+        }
+      }
+      zos.closeEntry()
+      entriesAdded++
+    }
+
+    fun walkDir(dir: File, depth: Int) {
+      if (depth > 16 || entriesAdded >= maxEntries) return
+      val children = dir.listFiles()?.sortedBy { it.name.lowercase(Locale.US) } ?: return
+      if (children.isEmpty()) {
+        val relDir = toEntryRelPath(dir).trimEnd('/') + "/"
+        if (relDir != "/" && addedEntries.add(relDir)) {
+          zos.putNextEntry(java.util.zip.ZipEntry(relDir))
+          zos.closeEntry()
+          entriesAdded++
+        }
+        return
+      }
+      for (child in children) {
+        if (entriesAdded >= maxEntries) return
+        if (child.name == ".android_secure") continue
+        val canonicalChild = runCatching { child.canonicalFile }.getOrNull() ?: continue
+        if (canonicalChild.path != canonicalRoot.path && !canonicalChild.path.startsWith(rootPrefix)) {
+          continue
+        }
+        if (child.isDirectory) {
+          walkDir(child, depth + 1)
+        } else if (child.isFile) {
+          writeFileEntry(child)
+        }
+      }
+    }
+
+    for (rawPath in paths.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) {
+      if (entriesAdded >= maxEntries) break
+      val target = resolveSafe(rawPath) ?: continue
+      if (!target.exists()) continue
+      if (target.isDirectory) {
+        walkDir(target, 0)
+      } else if (target.isFile) {
+        writeFileEntry(target)
+      }
+    }
+
+    if (entriesAdded == 0) {
+      zos.putNextEntry(java.util.zip.ZipEntry("LANFileBox_Selected/"))
       zos.closeEntry()
     }
     zos.finish()

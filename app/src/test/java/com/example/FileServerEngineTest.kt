@@ -12,6 +12,7 @@ import com.example.lanfilebox.HostAudioManager
 import com.example.lanfilebox.HostBluetoothManager
 import com.example.lanfilebox.HostPhoneManager
 import com.example.lanfilebox.HostUtilitiesManager
+import com.example.lanfilebox.LanPinAuthenticator
 import com.example.lanfilebox.ServerAddressAnnouncer
 import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.ThumbnailManager
@@ -46,6 +47,7 @@ class FileServerEngineTest {
   private lateinit var tempRoot: File
   private lateinit var stagingDir: File
   private lateinit var engine: FileServerEngine
+  private lateinit var prefs: ServerPreferences
   private var port: Int = 0
 
   private fun resolveSafe(relPath: String): File? {
@@ -65,6 +67,10 @@ class FileServerEngineTest {
   @Before
   fun setUp() {
     context = ApplicationProvider.getApplicationContext()
+    prefs = ServerPreferences(context)
+    prefs.clearPinCode()
+    prefs.setLowBatteryThresholdPercent(ServerPreferences.LOW_BATTERY_OFF)
+    prefs.setLowBatteryAction(ServerPreferences.ACTION_STOP_SERVER)
     tempRoot = File(context.cacheDir, "http_server_test_${System.nanoTime()}").apply { mkdirs() }
     stagingDir = File(context.cacheDir, "http_staging_test_${System.nanoTime()}").apply { mkdirs() }
     File(tempRoot, "notes.txt").writeText("Hello iPad 2 Safari!")
@@ -83,6 +89,16 @@ class FileServerEngineTest {
     )
 
     val statsProvider = DeviceStatsProvider(context)
+    val pinAuth =
+      object : LanPinAuthenticator {
+        override fun isPinLockEnabled(): Boolean = prefs.isPinLockActive()
+        override fun verifyPin(candidate: String): Boolean = prefs.verifyPinCode(candidate)
+        override fun isSessionCookieValid(cookieValue: String?): Boolean =
+          prefs.isSessionTokenValid(cookieValue)
+        override fun createSessionToken(): String = prefs.createSessionToken()
+        override fun invalidateSessions() = prefs.bumpAuthEpoch()
+      }
+
     port = ServerSocket(0).use { it.localPort }
     engine =
       FileServerEngine(
@@ -103,6 +119,7 @@ class FileServerEngineTest {
             freeText = DeviceStats.formatBytes(stats.freeBytes),
             usedPercent = stats.usedPercent,
             initialItemsJson = itemsJson,
+            pinLockEnabled = prefs.isPinLockActive(),
           )
         },
         onListJson = { relPath, query ->
@@ -114,7 +131,7 @@ class FileServerEngineTest {
           }
         },
         onStatsJson = {
-          statsProvider.toStatsJson(rootDir = tempRoot)
+          statsProvider.toStatsJson(rootDir = tempRoot, prefs = prefs)
         },
         onDeletePost = { relPath ->
           val target = resolveSafe(relPath)
@@ -220,7 +237,6 @@ class FileServerEngineTest {
                 param("clear") == "1",
               )
             method == "POST" && path == "/api/host/screen" -> {
-              val prefs = ServerPreferences(context)
               val desired =
                 when (param("on").lowercase()) {
                   "1", "true" -> true
@@ -245,6 +261,8 @@ class FileServerEngineTest {
               HostPhoneManager.addContact(context, param("name"), param("number"))
             method == "POST" && path == "/api/phone/contacts/delete" ->
               HostPhoneManager.deleteContact(context, param("id"))
+            method == "POST" && path == "/api/phone/history/clear" ->
+              HostPhoneManager.clearCallHistory(context)
             else -> 404 to """{"ok":false,"error":"Unknown phone endpoint"}"""
           }
         },
@@ -264,6 +282,7 @@ class FileServerEngineTest {
             else -> 404 to """{"ok":false,"error":"Unknown bluetooth endpoint"}"""
           }
         },
+        pinAuthenticator = pinAuth,
       )
     HostPhoneManager.resetForTest(context)
     ThumbnailManager.clearCache(context.cacheDir)
@@ -272,6 +291,7 @@ class FileServerEngineTest {
 
   @After
   fun tearDown() {
+    prefs.clearPinCode()
     HostAudioManager.release()
     HostUtilitiesManager.release()
     HostBluetoothManager.release()
@@ -892,6 +912,23 @@ class FileServerEngineTest {
     assertTrue(html.contains("id=\"btNearbyList\""))
     assertTrue(html.contains("Created by diansybextech"))
 
+    // Verify Apple Web App Home Screen meta tags & icon link, batch controls, viewer prev/next/auto-play, recent calls, lock button
+    assertTrue(html.contains("name=\"apple-mobile-web-app-capable\" content=\"yes\""))
+    assertTrue(html.contains("href=\"/apple-touch-icon.png\""))
+    assertTrue(html.contains("id=\"lockSessionBtn\""))
+    assertTrue(html.contains("id=\"batchActionBar\""))
+    assertTrue(html.contains("id=\"batchSelectAllBtn\""))
+    assertTrue(html.contains("id=\"batchZipBtn\""))
+    assertTrue(html.contains("id=\"batchDeleteBtn\""))
+    assertTrue(html.contains("id=\"batchHeaderChk\""))
+    assertTrue(html.contains("id=\"viewerPrevBtn\""))
+    assertTrue(html.contains("id=\"viewerNextBtn\""))
+    assertTrue(html.contains("id=\"viewerAutoPlayBtn\""))
+    assertTrue(html.contains("id=\"phoneSubRecentBtn\""))
+    assertTrue(html.contains("id=\"phoneRecentPane\""))
+    assertTrue(html.contains("id=\"clearCallHistoryBtn\""))
+    assertFalse("Per-file QR feature must not be present", html.contains("/api/qr"))
+
     // Verify strict iPad 2 / iOS 9.3.5 ES5 compliance inside <script>...</script>
     val scriptStart = html.indexOf("<script>")
     val scriptEnd = html.lastIndexOf("</script>")
@@ -917,5 +954,249 @@ class FileServerEngineTest {
     assertTrue(actionTileCss.contains("float: left"))
     assertFalse("vital-tile must use float instead of inline-block on iOS 9.3.5 Safari", vitalTileCss.contains("inline-block"))
     assertFalse("action-tile must use float instead of inline-block on iOS 9.3.5 Safari", actionTileCss.contains("inline-block"))
+  }
+
+  @Test
+  fun `lan pin lock gates web ui and api validates cookie handles logout and serves apple touch icon`() {
+    assertFalse(prefs.isPinLockActive())
+    assertFalse(prefs.setPinCode("12"))
+    assertTrue(prefs.setPinCode("2580"))
+    assertTrue(prefs.isPinLockActive())
+    assertTrue(prefs.verifyPinCode("2580"))
+    assertFalse(prefs.verifyPinCode("0000"))
+
+    // Locked root returns 401 PIN gate HTML with strict ES5
+    val lockedRoot = URL("http://127.0.0.1:$port/").openConnection() as HttpURLConnection
+    assertEquals(401, lockedRoot.responseCode)
+    val gateHtml = lockedRoot.errorStream.bufferedReader().readText()
+    assertTrue(gateHtml.contains("LAN FileBox Locked"))
+    assertTrue(gateHtml.contains("id=\"pinGateForm\""))
+    assertTrue(gateHtml.contains("apple-touch-icon.png"))
+    val gateScript = gateHtml.substringAfter("<script>").substringBefore("</script>")
+    assertFalse(gateScript.contains("const "))
+    assertFalse(gateScript.contains("let "))
+    assertFalse(gateScript.contains("=>"))
+    assertFalse(gateScript.contains("fetch("))
+
+    // Locked API returns 401 JSON
+    val lockedApi = URL("http://127.0.0.1:$port/api/list?path=%2F").openConnection() as HttpURLConnection
+    assertEquals(401, lockedApi.responseCode)
+    assertTrue(lockedApi.errorStream.bufferedReader().readText().contains("\"authRequired\":true"))
+
+    // Apple touch icon remains accessible without auth and returns valid PNG bytes
+    val iconConn = URL("http://127.0.0.1:$port/apple-touch-icon.png").openConnection() as HttpURLConnection
+    assertEquals(200, iconConn.responseCode)
+    assertEquals("image/png", iconConn.getHeaderField("Content-Type"))
+    val iconBytes = iconConn.inputStream.readBytes()
+    assertTrue(iconBytes.size > 24)
+    assertEquals(0x89, iconBytes[0].toInt() and 0xFF)
+    assertEquals(0x50, iconBytes[1].toInt() and 0xFF)
+    assertEquals(0x4E, iconBytes[2].toInt() and 0xFF)
+    assertEquals(0x47, iconBytes[3].toInt() and 0xFF)
+
+    // Login with valid PIN issues HttpOnly cookie
+    val loginConn =
+      (URL("http://127.0.0.1:$port/api/auth/login").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+        outputStream.use { it.write("pin=2580".toByteArray(StandardCharsets.UTF_8)) }
+      }
+    assertEquals(200, loginConn.responseCode)
+    val setCookie = loginConn.getHeaderField("Set-Cookie") ?: ""
+    assertTrue(setCookie.contains("lanbox_auth="))
+    val cookiePair = setCookie.substringBefore(";")
+
+    // Authenticated requests pass with cookie
+    val authedList =
+      (URL("http://127.0.0.1:$port/api/list?path=%2F").openConnection() as HttpURLConnection).apply {
+        setRequestProperty("Cookie", cookiePair)
+      }
+    assertEquals(200, authedList.responseCode)
+    assertTrue(authedList.inputStream.bufferedReader().readText().contains("notes.txt"))
+
+    // Logout invalidates session epoch so old cookie becomes 401
+    val logoutConn =
+      (URL("http://127.0.0.1:$port/api/auth/logout").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        setRequestProperty("Cookie", cookiePair)
+      }
+    assertEquals(200, logoutConn.responseCode)
+
+    val staleCookieConn =
+      (URL("http://127.0.0.1:$port/api/list?path=%2F").openConnection() as HttpURLConnection).apply {
+        setRequestProperty("Cookie", cookiePair)
+      }
+    assertEquals(401, staleCookieConn.responseCode)
+
+    // 5 consecutive wrong PIN attempts trigger 429 cooldown
+    for (attempt in 1..4) {
+      val badConn =
+        (URL("http://127.0.0.1:$port/api/auth/login").openConnection() as HttpURLConnection).apply {
+          requestMethod = "POST"
+          doOutput = true
+          setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+          outputStream.use { it.write("pin=9999".toByteArray(StandardCharsets.UTF_8)) }
+        }
+      assertEquals("Attempt $attempt should be 401", 401, badConn.responseCode)
+    }
+    val fifthBadConn =
+      (URL("http://127.0.0.1:$port/api/auth/login").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+        outputStream.use { it.write("pin=9999".toByteArray(StandardCharsets.UTF_8)) }
+      }
+    assertEquals(429, fifthBadConn.responseCode)
+
+    prefs.clearPinCode()
+    assertFalse(prefs.isPinLockActive())
+    val unlockedRoot = URL("http://127.0.0.1:$port/").openConnection() as HttpURLConnection
+    assertEquals(200, unlockedRoot.responseCode)
+  }
+
+  @Test
+  fun `batch zip and batch delete handle multiple selections and block traversal`() {
+    File(tempRoot, "alpha.txt").writeText("Alpha content")
+    File(tempRoot, "beta.txt").writeText("Beta content")
+
+    val zipConn =
+      (URL("http://127.0.0.1:$port/batch-zip").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+        outputStream.use {
+          it.write("path=%2Falpha.txt&path=%2Fdocs".toByteArray(StandardCharsets.UTF_8))
+        }
+      }
+    assertEquals(200, zipConn.responseCode)
+    assertEquals("application/zip", zipConn.getHeaderField("Content-Type"))
+    val zipEntries = ArrayList<String>()
+    ZipInputStream(zipConn.inputStream).use { zis ->
+      while (true) {
+        val entry = zis.nextEntry ?: break
+        zipEntries.add(entry.name)
+        zis.closeEntry()
+      }
+    }
+    assertTrue(zipEntries.contains("alpha.txt"))
+    assertTrue(zipEntries.contains("docs/guide.md"))
+
+    val getZipConn =
+      URL("http://127.0.0.1:$port/api/batch-zip?path=%2Fbeta.txt").openConnection() as HttpURLConnection
+    assertEquals(200, getZipConn.responseCode)
+    val getZipEntries = ArrayList<String>()
+    ZipInputStream(getZipConn.inputStream).use { zis ->
+      while (true) {
+        val entry = zis.nextEntry ?: break
+        getZipEntries.add(entry.name)
+        zis.closeEntry()
+      }
+    }
+    assertEquals(listOf("beta.txt"), getZipEntries)
+
+    val delConn =
+      (URL("http://127.0.0.1:$port/api/batch-delete").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+        outputStream.use {
+          it.write("path=%2Falpha.txt&path=%2F..%2Fescape.txt".toByteArray(StandardCharsets.UTF_8))
+        }
+      }
+    assertEquals(200, delConn.responseCode)
+    val delJson = delConn.inputStream.bufferedReader().readText()
+    assertTrue(delJson.contains("\"deleted\":1"))
+    assertTrue(delJson.contains("\"failed\":1"))
+    assertFalse(File(tempRoot, "alpha.txt").exists())
+    assertTrue(File(tempRoot, "beta.txt").exists())
+
+    val rootDelConn =
+      (URL("http://127.0.0.1:$port/api/batch-delete").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+        outputStream.use { it.write("path=%2F".toByteArray(StandardCharsets.UTF_8)) }
+      }
+    assertEquals(400, rootDelConn.responseCode)
+    assertTrue(tempRoot.exists())
+  }
+
+  @Test
+  fun `recent dial history clears via api and low battery safeguard evaluates rules`() {
+    HostPhoneManager.recordRecentCallForTest(context, "*100#", "SIM 1")
+    val phoneConn =
+      URL("http://127.0.0.1:$port/api/phone/status").openConnection() as HttpURLConnection
+    assertEquals(200, phoneConn.responseCode)
+    val phoneJson = phoneConn.inputStream.bufferedReader().readText()
+    assertTrue(phoneJson.contains("\"recentCalls\":["))
+    assertTrue(phoneJson.contains("*100#"))
+
+    val clearConn =
+      (URL("http://127.0.0.1:$port/api/phone/history/clear").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+      }
+    assertEquals(200, clearConn.responseCode)
+    val clearJson = clearConn.inputStream.bufferedReader().readText()
+    assertTrue(clearJson.contains("\"recentCalls\":[]"))
+
+    prefs.setLowBatteryThresholdPercent(15)
+    prefs.setLowBatteryAction(ServerPreferences.ACTION_SCREEN_ONLY)
+    assertEquals(15, ServerPreferences(context).getLowBatteryThresholdPercent())
+    assertEquals(ServerPreferences.ACTION_SCREEN_ONLY, ServerPreferences(context).getLowBatteryAction())
+
+    val statsConn =
+      URL("http://127.0.0.1:$port/api/stats").openConnection() as HttpURLConnection
+    assertEquals(200, statsConn.responseCode)
+    val statsJson = statsConn.inputStream.bufferedReader().readText()
+    assertTrue(statsJson.contains("\"pinLockEnabled\":false"))
+    assertTrue(statsJson.contains("\"lowBatteryThresholdPercent\":15"))
+    assertTrue(statsJson.contains("\"lowBatteryAction\":\"screen_only\""))
+
+    assertEquals(
+      HttpFileServerService.Companion.BatterySafeguardDecision.NONE,
+      HttpFileServerService.evaluateBatterySafeguard(
+        percent = 10,
+        isCharging = true,
+        thresholdPercent = 15,
+        action = ServerPreferences.ACTION_STOP_SERVER,
+      ),
+    )
+    assertEquals(
+      HttpFileServerService.Companion.BatterySafeguardDecision.NONE,
+      HttpFileServerService.evaluateBatterySafeguard(
+        percent = 10,
+        isCharging = false,
+        thresholdPercent = 0,
+        action = ServerPreferences.ACTION_STOP_SERVER,
+      ),
+    )
+    assertEquals(
+      HttpFileServerService.Companion.BatterySafeguardDecision.NONE,
+      HttpFileServerService.evaluateBatterySafeguard(
+        percent = 25,
+        isCharging = false,
+        thresholdPercent = 15,
+        action = ServerPreferences.ACTION_STOP_SERVER,
+      ),
+    )
+    assertEquals(
+      HttpFileServerService.Companion.BatterySafeguardDecision.STOP_SERVER,
+      HttpFileServerService.evaluateBatterySafeguard(
+        percent = 15,
+        isCharging = false,
+        thresholdPercent = 15,
+        action = ServerPreferences.ACTION_STOP_SERVER,
+      ),
+    )
+    assertEquals(
+      HttpFileServerService.Companion.BatterySafeguardDecision.DISABLE_SCREEN_ONLY,
+      HttpFileServerService.evaluateBatterySafeguard(
+        percent = 12,
+        isCharging = false,
+        thresholdPercent = 15,
+        action = ServerPreferences.ACTION_SCREEN_ONLY,
+      ),
+    )
   }
 }

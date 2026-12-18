@@ -159,11 +159,15 @@ class DeviceStatsProvider(private val context: Context) {
     rootDir: File? = null,
     runtime: ServerRuntimeState = ServerRuntimeBus.state.value,
     thumbStats: ThumbnailManager.CacheStats = ThumbnailManager.getCacheStats(context.cacheDir),
+    prefs: ServerPreferences = ServerPreferences(context),
   ): String {
     val stats = getStats(rootDir)
     val tempFormatted = String.format(Locale.US, "%.1f", stats.batteryTempC)
     val serverUptime = runtime.currentUptimeMs()
-    return buildString(640) {
+    val pinLockEnabled = prefs.isPinLockActive()
+    val lowBatThreshold = prefs.getLowBatteryThresholdPercent()
+    val lowBatAction = prefs.getLowBatteryAction()
+    return buildString(700) {
       append('{')
       append("\"deviceModel\":\"").append(escapeJson(stats.deviceModel)).append('"')
       append(",\"batteryPercent\":").append(stats.batteryPercent)
@@ -200,6 +204,9 @@ class DeviceStatsProvider(private val context: Context) {
       append(",\"bytesServed\":").append(runtime.bytesServed)
       append(",\"thumbCacheFiles\":").append(thumbStats.fileCount)
       append(",\"thumbCacheBytes\":").append(thumbStats.totalBytes)
+      append(",\"pinLockEnabled\":").append(pinLockEnabled)
+      append(",\"lowBatteryThresholdPercent\":").append(lowBatThreshold)
+      append(",\"lowBatteryAction\":\"").append(escapeJson(lowBatAction)).append('"')
       append(",\"recentRequests\":[")
       runtime.recentRequests.forEachIndexed { idx, req ->
         if (idx > 0) append(',')

@@ -86,7 +86,9 @@ import com.example.ui.HostAudioPlayerCard
 import com.example.ui.HostBluetoothCard
 import com.example.ui.HostContactsCard
 import com.example.ui.HostPhoneDialerCard
+import com.example.ui.HostRecentCallsCard
 import com.example.ui.HostUtilitiesCard
+import com.example.ui.LanSecurityAndBatteryCard
 import com.example.ui.OverviewHeroCard
 import com.example.ui.OverviewToolsSection
 import com.example.ui.PermissionsAndBatteryCard
@@ -630,6 +632,19 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                   )
                 }
                 item {
+                  HostRecentCallsCard(
+                    recentCalls = uiState.hostPhone.recentCalls,
+                    selectedSimId = uiState.hostPhone.selectedSimId,
+                    onDialNumber = { num, simId ->
+                      viewModel.dialPhoneNumber(num, simId)
+                    },
+                    onClearHistory = {
+                      viewModel.clearRecentCalls()
+                      showToastMessage("Cleared dial history")
+                    },
+                  )
+                }
+                item {
                   HostContactsCard(
                     contacts = uiState.hostPhone.contacts,
                     selectedSimId = uiState.hostPhone.selectedSimId,
@@ -701,6 +716,36 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                     onWakeLockToggle = { viewModel.setKeepCpuAwake(it) },
                     onWifiLockToggle = { viewModel.setKeepWifiHighPerf(it) },
                     onScreenAwakeToggle = { viewModel.setKeepScreenAwake(it) },
+                  )
+                }
+                item {
+                  LanSecurityAndBatteryCard(
+                    uiState = uiState,
+                    onPinLockToggle = { enabled ->
+                      if (!viewModel.setPinLockEnabled(enabled)) {
+                        showToastMessage("Enter a 4–12 character PIN and tap Save PIN first.")
+                      } else {
+                        showToastMessage(if (enabled) "LAN PIN lock enabled" else "LAN PIN lock disabled")
+                      }
+                    },
+                    onSavePin = { pin ->
+                      val (_, msg) = viewModel.savePinCode(pin)
+                      showToastMessage(msg)
+                    },
+                    onClearPin = {
+                      viewModel.clearPinCode()
+                      showToastMessage("Saved PIN cleared; LAN access unlocked")
+                    },
+                    onSelectBatteryThreshold = { pct ->
+                      viewModel.setLowBatteryThreshold(pct)
+                      showToastMessage(
+                        if (pct == 0) "Low-battery auto-stop turned off"
+                        else "Low-battery safeguard set to $pct%"
+                      )
+                    },
+                    onSelectBatteryAction = { action ->
+                      viewModel.setLowBatteryAction(action)
+                    },
                   )
                 }
                 item {

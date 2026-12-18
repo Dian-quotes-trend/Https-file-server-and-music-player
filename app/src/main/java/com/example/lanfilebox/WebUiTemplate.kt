@@ -3,6 +3,198 @@ package com.example.lanfilebox
 import android.os.Build
 
 object WebUiTemplate {
+  fun buildPinGateHtml(errorMessage: String = ""): String {
+    val safeErr = escapeHtml(errorMessage)
+    return """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="LAN FileBox">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon-precomposed.png">
+<title>Unlock LAN FileBox</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background-color: #0f141b;
+    color: #e6edf5;
+    font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-size: 14px;
+  }
+  .gate-wrap {
+    max-width: 390px;
+    margin: 42px auto;
+    padding: 0 16px;
+  }
+  .gate-card {
+    background-color: #141d28;
+    border: 1px solid #28384d;
+    border-radius: 18px;
+    padding: 20px;
+    text-align: center;
+  }
+  .gate-title {
+    font-size: 20px;
+    font-weight: bold;
+    color: #f8fafc;
+    margin: 0 0 6px 0;
+  }
+  .gate-sub {
+    font-size: 12px;
+    color: #93a8c1;
+    margin: 0 0 14px 0;
+  }
+  .pin-input {
+    width: 100%;
+    padding: 12px 14px;
+    font-size: 22px;
+    letter-spacing: 5px;
+    text-align: center;
+    background-color: #0b1119;
+    border: 1px solid #2f435e;
+    border-radius: 12px;
+    color: #f8fafc;
+    margin-bottom: 12px;
+  }
+  .pin-pad {
+    width: 230px;
+    margin: 0 auto 12px auto;
+    border-collapse: separate;
+    border-spacing: 8px;
+  }
+  .pad-btn {
+    width: 60px;
+    height: 52px;
+    border-radius: 14px;
+    background-color: #1c293a;
+    border: 1px solid #2f435e;
+    color: #f8fafc;
+    font-size: 20px;
+    font-weight: bold;
+    cursor: pointer;
+  }
+  .unlock-btn {
+    width: 100%;
+    padding: 12px 16px;
+    border-radius: 12px;
+    border: 1px solid #38bdf8;
+    background-color: #0284c7;
+    color: #ffffff;
+    font-size: 15px;
+    font-weight: bold;
+    cursor: pointer;
+  }
+  .gate-err {
+    margin-top: 10px;
+    font-size: 12px;
+    color: #fda4af;
+    min-height: 16px;
+  }
+  .gate-brand {
+    margin-top: 14px;
+    font-size: 11px;
+    color: #7f94ad;
+  }
+</style>
+</head>
+<body>
+  <div class="gate-wrap">
+    <div class="gate-card">
+      <h1 class="gate-title">LAN FileBox Locked</h1>
+      <p class="gate-sub">Enter host access PIN to open files, media &amp; controls.</p>
+      <form id="pinGateForm" action="/api/auth/login" method="POST">
+        <input type="password" id="pinInput" name="pin" class="pin-input" placeholder="••••" autocomplete="off">
+        <table class="pin-pad">
+          <tr>
+            <td><button type="button" class="pad-btn" data-pin-ch="1">1</button></td>
+            <td><button type="button" class="pad-btn" data-pin-ch="2">2</button></td>
+            <td><button type="button" class="pad-btn" data-pin-ch="3">3</button></td>
+          </tr>
+          <tr>
+            <td><button type="button" class="pad-btn" data-pin-ch="4">4</button></td>
+            <td><button type="button" class="pad-btn" data-pin-ch="5">5</button></td>
+            <td><button type="button" class="pad-btn" data-pin-ch="6">6</button></td>
+          </tr>
+          <tr>
+            <td><button type="button" class="pad-btn" data-pin-ch="7">7</button></td>
+            <td><button type="button" class="pad-btn" data-pin-ch="8">8</button></td>
+            <td><button type="button" class="pad-btn" data-pin-ch="9">9</button></td>
+          </tr>
+          <tr>
+            <td><button type="button" class="pad-btn" id="pinClearBtn">C</button></td>
+            <td><button type="button" class="pad-btn" data-pin-ch="0">0</button></td>
+            <td><button type="button" class="pad-btn" id="pinBackBtn">&larr;</button></td>
+          </tr>
+        </table>
+        <button type="submit" class="unlock-btn" id="unlockBtn">Unlock</button>
+      </form>
+      <div class="gate-err" id="gateErr">$safeErr</div>
+      <div class="gate-brand">LAN FileBox &bull; Created by diansybextech</div>
+    </div>
+  </div>
+<script>
+(function() {
+  /* Strict ES5 only */
+  function gEl(id) { return document.getElementById(id); }
+  function submitPin(evt) {
+    if (evt && evt.preventDefault) { evt.preventDefault(); }
+    var pinVal = (gEl("pinInput").value || "").replace(/^\s+|\s+$/g, "");
+    if (!pinVal) {
+      gEl("gateErr").innerHTML = "Enter PIN code first.";
+      return false;
+    }
+    var xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/auth/login", true);
+    xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+    xhr.onreadystatechange = function() {
+      if (xhr.readyState === 4) {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          window.location.href = "/";
+        } else {
+          var msg = "Incorrect PIN code.";
+          try {
+            var parsed = JSON.parse(xhr.responseText);
+            if (parsed && parsed.error) { msg = parsed.error; }
+          } catch (e) {}
+          gEl("gateErr").innerHTML = msg;
+          gEl("pinInput").value = "";
+        }
+      }
+    };
+    xhr.send("pin=" + encodeURIComponent(pinVal));
+    return false;
+  }
+  gEl("pinGateForm").onsubmit = submitPin;
+  gEl("pinClearBtn").onclick = function() { gEl("pinInput").value = ""; gEl("gateErr").innerHTML = ""; };
+  gEl("pinBackBtn").onclick = function() {
+    var v = gEl("pinInput").value || "";
+    if (v.length > 0) { gEl("pinInput").value = v.substring(0, v.length - 1); }
+  };
+  document.onclick = function(e) {
+    e = e || window.event;
+    var node = e.target || e.srcElement;
+    while (node && node !== document) {
+      if (node.getAttribute) {
+        var ch = node.getAttribute("data-pin-ch");
+        if (ch) {
+          gEl("pinInput").value = (gEl("pinInput").value || "") + ch;
+          return;
+        }
+      }
+      node = node.parentNode;
+    }
+  };
+})();
+</script>
+</body>
+</html>""".trimIndent()
+  }
+
   fun buildHtml(
     currentPath: String = "/",
     batteryPercent: Int = -1,
@@ -13,6 +205,7 @@ object WebUiTemplate {
     usedPercent: Int = 0,
     initialItemsJson: String = "[]",
     deviceModel: String = Build.MODEL.ifBlank { "Android Host" },
+    pinLockEnabled: Boolean = false,
   ): String {
     val safePath = escapeJs(normalizePath(currentPath))
     val safeItemsJson = sanitizeJsonForScript(initialItemsJson)
@@ -35,6 +228,11 @@ object WebUiTemplate {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="LAN FileBox">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon-precomposed.png">
 <title>LAN FileBox</title>
 <style>
   /* Strict iPad 2 / iOS 9.3.5 Safari CSS: no CSS Grid, no CSS custom properties */
@@ -1183,6 +1381,53 @@ object WebUiTemplate {
     padding: 2px 6px;
     border-radius: 6px;
   }
+  .grid-chk-wrap {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    background-color: rgba(11, 16, 24, 0.88);
+    border: 1px solid #324660;
+    border-radius: 7px;
+    padding: 4px 6px;
+    z-index: 4;
+    cursor: pointer;
+  }
+  .batch-bar {
+    background-color: #101925;
+    border: 1px solid #263952;
+    border-radius: 12px;
+    padding: 8px 10px;
+    margin: 0 0 10px 0;
+  }
+  .batch-bar .btn {
+    margin-bottom: 3px;
+  }
+  .batch-count-pill {
+    display: inline-block;
+    background-color: #162538;
+    border: 1px solid #2c435f;
+    color: #7dd3fc;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: bold;
+    padding: 3px 9px;
+    margin: 0 8px 3px 4px;
+    vertical-align: middle;
+  }
+  .batch-chk-cell {
+    width: 34px;
+    text-align: center;
+    vertical-align: middle;
+  }
+  .batch-chk {
+    width: 18px;
+    height: 18px;
+    vertical-align: middle;
+    cursor: pointer;
+  }
+  .btn.disabled-btn {
+    opacity: 0.45;
+  }
   .grid-body {
     padding: 9px 10px 10px 10px;
   }
@@ -1954,6 +2199,7 @@ object WebUiTemplate {
         <div class="topbar-right">
           <span class="status-pill"><span class="status-dot"></span>Online</span>
           <button type="button" class="btn btn-sm btn-slate" id="refreshStatsBtn" style="margin-left:6px;margin-bottom:0;">Refresh</button>
+          <button type="button" class="btn btn-sm btn-red" id="lockSessionBtn" style="margin-left:6px;margin-bottom:0;${if (pinLockEnabled) "" else "display:none;"}">Lock</button>
         </div>
       </div>
     </div>
@@ -2384,10 +2630,19 @@ object WebUiTemplate {
             </div>
           </div>
         </div>
+        <div class="batch-bar" id="batchActionBar">
+          <button type="button" class="btn btn-sm btn-slate" id="batchSelectAllBtn">Select All</button>
+          <button type="button" class="btn btn-sm btn-slate" id="batchClearBtn">Clear</button>
+          <span class="batch-count-pill" id="batchCountLabel">0 selected</span>
+          <button type="button" class="btn btn-sm disabled-btn" id="batchZipBtn" disabled="disabled">Download Selected ZIP</button>
+          <button type="button" class="btn btn-sm btn-red disabled-btn" id="batchDeleteBtn" disabled="disabled">Delete Selected</button>
+          <form id="batchZipForm" method="POST" action="/batch-zip" style="display:none;"></form>
+        </div>
         <div class="table-scroll" id="fileTableWrap">
           <table class="data-table">
             <thead>
               <tr>
+                <th class="batch-chk-cell"><input type="checkbox" id="batchHeaderChk" class="batch-chk" title="Select all"></th>
                 <th>Name</th>
                 <th class="meta-cell">Size</th>
                 <th class="meta-cell">Modified</th>
@@ -2602,6 +2857,7 @@ object WebUiTemplate {
 
             <div class="phone-subbar">
               <div class="phone-subcell"><button type="button" class="phone-subbtn active" id="phoneSubKeypadBtn">Keypad</button></div>
+              <div class="phone-subcell"><button type="button" class="phone-subbtn" id="phoneSubRecentBtn">Recent (<span id="phoneRecentCount">0</span>)</button></div>
               <div class="phone-subcell"><button type="button" class="phone-subbtn" id="phoneSubContactsBtn">Contacts (<span id="phoneContactCount">0</span>)</button></div>
             </div>
 
@@ -2646,6 +2902,15 @@ object WebUiTemplate {
                   <td><button type="button" class="kp-aux-btn" id="phoneBackBtn">&larr;</button></td>
                 </tr>
               </table>
+            </div>
+
+            <div id="phoneRecentPane" style="display:none;">
+              <div style="text-align:right;margin-bottom:8px;">
+                <button type="button" class="btn btn-sm btn-slate" id="clearCallHistoryBtn">Clear History</button>
+              </div>
+              <div class="contact-list-box" id="phoneRecentList">
+                <div class="queue-empty">No recent calls placed yet.</div>
+              </div>
             </div>
 
             <div id="phoneContactsPane" style="display:none;">
@@ -2723,6 +2988,9 @@ object WebUiTemplate {
       <div class="modal-top">
         <div class="modal-title" id="viewerTitle">Viewer</div>
         <div class="modal-toolbar">
+          <button type="button" class="btn btn-sm btn-slate" id="viewerPrevBtn" style="display:none;">&larr; Prev</button>
+          <button type="button" class="btn btn-sm btn-slate" id="viewerNextBtn" style="display:none;">Next &rarr;</button>
+          <button type="button" class="btn btn-sm btn-slate" id="viewerAutoPlayBtn" style="display:none;">Auto-Play: ON</button>
           <button type="button" class="btn btn-sm btn-slate" id="addSubtitleBtn" style="display:none;">Add Subtitle</button>
           <button type="button" class="btn btn-sm btn-slate" id="viewerMaxBtn" style="display:none;">Maximize</button>
           <button type="button" class="btn btn-sm btn-slate" id="toggleZoomBtn" style="display:none;">Toggle Fit / Full</button>
@@ -2756,6 +3024,15 @@ object WebUiTemplate {
   var lastSnapName = "";
   var hostToolsOpen = true;
   var activeTab = "overview";
+  var authReloadPending = false;
+  var selectedPathsMap = {};
+  var viewerAutoPlay = true;
+  var activeRecentCalls = [];
+  try {
+    if (window.localStorage && window.localStorage.getItem("lanbox_autoplay") === "0") {
+      viewerAutoPlay = false;
+    }
+  } catch (e) {}
   var initialItems = [];
   try {
     initialItems = JSON.parse('$safeItemsJson');
@@ -3023,6 +3300,110 @@ object WebUiTemplate {
       el("downloadFilesZipBtn").setAttribute("href", zipUrl(clean));
     }
   }
+  function getSelectedBatchPaths() {
+    var list = [];
+    var k;
+    for (k in selectedPathsMap) {
+      if (selectedPathsMap.hasOwnProperty(k) && selectedPathsMap[k]) {
+        list.push(k);
+      }
+    }
+    return list;
+  }
+  function updateBatchUi() {
+    var sel = getSelectedBatchPaths();
+    var count = sel.length;
+    var lbl = el("batchCountLabel");
+    var zipBtn = el("batchZipBtn");
+    var delBtn = el("batchDeleteBtn");
+    var hdrChk = el("batchHeaderChk");
+    if (lbl) {
+      lbl.innerHTML = count + " selected";
+    }
+    if (zipBtn) {
+      zipBtn.disabled = (count === 0);
+      zipBtn.className = (count === 0) ? "btn btn-sm disabled-btn" : "btn btn-sm";
+    }
+    if (delBtn) {
+      delBtn.disabled = (count === 0);
+      delBtn.className = (count === 0) ? "btn btn-sm btn-red disabled-btn" : "btn btn-sm btn-red";
+    }
+    if (hdrChk) {
+      hdrChk.checked = (currentItemsCache.length > 0 && count === currentItemsCache.length);
+    }
+  }
+  function toggleBatchPath(path, checked) {
+    if (!path) { return; }
+    if (checked) {
+      selectedPathsMap[path] = true;
+    } else {
+      delete selectedPathsMap[path];
+    }
+    updateBatchUi();
+  }
+  function selectAllBatchItems() {
+    selectedPathsMap = {};
+    var i, item, p;
+    for (i = 0; i < currentItemsCache.length; i++) {
+      item = currentItemsCache[i];
+      p = item.path || ((currentPath === "/" ? "" : currentPath) + "/" + (item.name || ""));
+      if (p) {
+        selectedPathsMap[p] = true;
+      }
+    }
+    renderRows(currentItemsCache);
+  }
+  function clearBatchSelection() {
+    selectedPathsMap = {};
+    renderRows(currentItemsCache);
+  }
+  function submitBatchZip() {
+    var sel = getSelectedBatchPaths();
+    if (sel.length === 0) {
+      setStatus("Select files or folders first.");
+      return;
+    }
+    var form = el("batchZipForm");
+    if (!form) { return; }
+    var html = "";
+    var i;
+    for (i = 0; i < sel.length; i++) {
+      html += '<input type="hidden" name="path" value="' + escapeHtml(sel[i]) + '">';
+    }
+    form.innerHTML = html;
+    form.submit();
+    setStatus("Downloading ZIP for " + sel.length + " selected item(s)...");
+  }
+  function performBatchDelete() {
+    var sel = getSelectedBatchPaths();
+    if (sel.length === 0) {
+      setStatus("Select files or folders first.");
+      return;
+    }
+    if (!window.confirm("Delete " + sel.length + " selected item(s) permanently?")) {
+      return;
+    }
+    var parts = [];
+    var i;
+    for (i = 0; i < sel.length; i++) {
+      parts.push("path=" + encodeURIComponent(sel[i]));
+    }
+    xhrRequest("POST", "/api/batch-delete", parts.join("&"), "application/x-www-form-urlencoded", function(resp) {
+      var deletedCount = sel.length;
+      try {
+        var parsed = JSON.parse(resp);
+        if (typeof parsed.deleted === "number") {
+          deletedCount = parsed.deleted;
+        }
+      } catch (e) {}
+      selectedPathsMap = {};
+      setStatus("Deleted " + deletedCount + " item(s).");
+      loadDirectory(currentPath, currentQuery);
+      refreshStats();
+    }, function(code, respText) {
+      setStatus(extractErrorText(respText, "Batch delete failed (HTTP " + code + ")."));
+    });
+  }
   function renderRows(items) {
     currentItemsCache = items || [];
     updateViewButtons();
@@ -3036,15 +3417,17 @@ object WebUiTemplate {
     } else {
       renderListItems(currentItemsCache);
     }
+    updateBatchUi();
   }
   function renderListItems(items) {
     var tbody = el("fileListBody");
     var html = "";
-    var i, item, name, itemPath, isDir, sizeLabel, modLabel, kind, showThumb, openLabel, actions, thumbCell;
+    var i, item, name, itemPath, isDir, sizeLabel, modLabel, kind, showThumb, openLabel, actions, thumbCell, isSel;
     if (currentPath && currentPath !== "/" && !currentQuery) {
       var slashIdx = currentPath.lastIndexOf("/");
       var parentPath = slashIdx > 0 ? currentPath.substring(0, slashIdx) : "/";
       html += '<tr>';
+      html += '<td class="batch-chk-cell">-</td>';
       html += '<td><div class="name-cell-wrap"><div class="name-thumb-cell"><div class="thumb-box-sm"><span class="thumb-svg-sm">' + getFileSvgHtml("up", 22) + '</span></div></div><div class="name-text-cell"><a href="#" class="dir-link" data-nav="' + escapeHtml(parentPath) + '">.. (Parent Folder)</a></div></div></td>';
       html += '<td class="meta-cell">-</td>';
       html += '<td class="meta-cell">-</td>';
@@ -3052,7 +3435,7 @@ object WebUiTemplate {
       html += '</tr>';
     }
     if (!items || items.length === 0) {
-      html += '<tr><td colspan="4" class="empty-cell">No files or folders found in this view.</td></tr>';
+      html += '<tr><td colspan="5" class="empty-cell">No files or folders found in this view.</td></tr>';
       tbody.innerHTML = html;
       return;
     }
@@ -3061,6 +3444,7 @@ object WebUiTemplate {
       name = item.name || "";
       itemPath = item.path || ((currentPath === "/" ? "" : currentPath) + "/" + name);
       isDir = !!item.isDirectory;
+      isSel = !!selectedPathsMap[itemPath];
       sizeLabel = isDir ? "Folder" : formatBytes(item.size);
       modLabel = item.modified || "-";
       kind = isDir ? "folder" : getMediaKind(name, item.kind);
@@ -3085,6 +3469,7 @@ object WebUiTemplate {
       actions += '<button type="button" class="btn btn-sm btn-slate" data-rename="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Rename</button>';
       actions += '<button type="button" class="btn btn-sm btn-red" data-del="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Delete</button>';
       html += '<tr>';
+      html += '<td class="batch-chk-cell"><input type="checkbox" class="batch-chk" data-batch-path="' + escapeHtml(itemPath) + '"' + (isSel ? ' checked="checked"' : '') + '></td>';
       if (isDir) {
         html += '<td><div class="name-cell-wrap"><div class="name-thumb-cell">' + thumbCell + '</div><div class="name-text-cell"><a href="#" class="dir-link" data-nav="' + escapeHtml(itemPath) + '">' + escapeHtml(name) + '</a></div></div></td>';
       } else {
@@ -3101,7 +3486,7 @@ object WebUiTemplate {
   function renderGridItems(items) {
     var grid = el("fileGridWrap");
     var html = "";
-    var i, item, name, itemPath, isDir, sizeLabel, kind, showThumb, openLabel, actions, mediaAttr, mediaInner, titleHtml;
+    var i, item, name, itemPath, isDir, sizeLabel, kind, showThumb, openLabel, actions, mediaAttr, mediaInner, titleHtml, isSel;
     if (currentPath && currentPath !== "/" && !currentQuery) {
       var slashIdx = currentPath.lastIndexOf("/");
       var parentPath = slashIdx > 0 ? currentPath.substring(0, slashIdx) : "/";
@@ -3120,6 +3505,7 @@ object WebUiTemplate {
       name = item.name || "";
       itemPath = item.path || ((currentPath === "/" ? "" : currentPath) + "/" + name);
       isDir = !!item.isDirectory;
+      isSel = !!selectedPathsMap[itemPath];
       sizeLabel = isDir ? "Folder" : formatBytes(item.size);
       kind = isDir ? "folder" : getMediaKind(name, item.kind);
       showThumb = !isDir && (item.hasThumb || kind === "image" || kind === "video" || kind === "audio");
@@ -3131,7 +3517,8 @@ object WebUiTemplate {
       } else if (kind === "video" || kind === "image" || kind === "pdf" || kind === "text") {
         mediaAttr = ' data-open="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '"';
       }
-      mediaInner = '<span class="grid-svg-box">' + getFileSvgHtml(kind, 52) + '</span>';
+      mediaInner = '<label class="grid-chk-wrap" data-batch-wrap="1"><input type="checkbox" class="batch-chk" data-batch-path="' + escapeHtml(itemPath) + '"' + (isSel ? ' checked="checked"' : '') + '></label>';
+      mediaInner += '<span class="grid-svg-box">' + getFileSvgHtml(kind, 52) + '</span>';
       if (showThumb) {
         mediaInner += '<img class="grid-thumb-img" src="' + escapeHtml(thumbUrl(itemPath)) + '" alt="">';
       }
@@ -3169,6 +3556,11 @@ object WebUiTemplate {
     }
     xhr.onreadystatechange = function() {
       if (xhr.readyState === 4) {
+        if (xhr.status === 401 && !authReloadPending) {
+          authReloadPending = true;
+          window.location.reload();
+          return;
+        }
         if (xhr.status >= 200 && xhr.status < 300) {
           if (onDone) {
             onDone(xhr.responseText);
@@ -3194,6 +3586,7 @@ object WebUiTemplate {
   function loadDirectory(path, query) {
     currentPath = path || "/";
     currentQuery = query || "";
+    selectedPathsMap = {};
     renderBreadcrumbs(currentPath);
     var url = "/api/list?path=" + encodeURIComponent(currentPath);
     if (currentQuery) {
@@ -3292,6 +3685,9 @@ object WebUiTemplate {
         el("teleTrafficSub").innerHTML = escapeHtml((s.requestsHandled || 0) + " requests served");
         el("heroReqCount").innerHTML = escapeHtml((s.requestsHandled || 0) + " requests") + " &bull; " + escapeHtml(formatBytes(s.bytesServed || 0) + " served");
         el("svcLogSummary").innerHTML = escapeHtml((s.requestsHandled || 0) + " requests") + " &bull; Up " + escapeHtml(s.serverUptimeLabel || "--");
+        if (el("lockSessionBtn")) {
+          el("lockSessionBtn").style.display = s.pinLockEnabled ? "inline-block" : "none";
+        }
 
         var logs = s.recentRequests || [];
         var logBox = el("reqLogBox");
@@ -3891,11 +4287,94 @@ object WebUiTemplate {
     });
   }
 
+  function getViewableFolderItems() {
+    var list = [];
+    var i, item, nm, p, k;
+    for (i = 0; i < currentItemsCache.length; i++) {
+      item = currentItemsCache[i];
+      if (!item || item.isDirectory) { continue; }
+      nm = item.name || "";
+      p = item.path || ((currentPath === "/" ? "" : currentPath) + "/" + nm);
+      k = getMediaKind(nm, item.kind);
+      if (k === "video" || k === "image" || k === "pdf" || k === "text") {
+        list.push({ path: p, name: nm, kind: k });
+      }
+    }
+    return list;
+  }
+  function findNextVideoItem(curPath) {
+    var items = getViewableFolderItems();
+    var i, foundIdx = -1;
+    for (i = 0; i < items.length; i++) {
+      if (items[i].path === curPath) {
+        foundIdx = i;
+        break;
+      }
+    }
+    if (foundIdx < 0) { return null; }
+    for (i = foundIdx + 1; i < items.length; i++) {
+      if (items[i].kind === "video") {
+        return items[i];
+      }
+    }
+    return null;
+  }
+  function stepViewer(delta) {
+    var items = getViewableFolderItems();
+    var i, curIdx = -1;
+    for (i = 0; i < items.length; i++) {
+      if (items[i].path === activeViewerPath) {
+        curIdx = i;
+        break;
+      }
+    }
+    if (curIdx < 0) { return; }
+    var targetIdx = curIdx + delta;
+    if (targetIdx >= 0 && targetIdx < items.length) {
+      openViewer(items[targetIdx].path, items[targetIdx].name);
+    }
+  }
+  function updateViewerNavUi(kind) {
+    var prevBtn = el("viewerPrevBtn");
+    var nextBtn = el("viewerNextBtn");
+    var autoBtn = el("viewerAutoPlayBtn");
+    var items = getViewableFolderItems();
+    var i, curIdx = -1;
+    for (i = 0; i < items.length; i++) {
+      if (items[i].path === activeViewerPath) {
+        curIdx = i;
+        break;
+      }
+    }
+    if (prevBtn) {
+      prevBtn.style.display = items.length > 1 ? "inline-block" : "none";
+      prevBtn.disabled = (curIdx <= 0);
+      prevBtn.className = (curIdx <= 0) ? "btn btn-sm btn-slate disabled-btn" : "btn btn-sm btn-slate";
+    }
+    if (nextBtn) {
+      nextBtn.style.display = items.length > 1 ? "inline-block" : "none";
+      nextBtn.disabled = (curIdx < 0 || curIdx >= items.length - 1);
+      nextBtn.className = (curIdx < 0 || curIdx >= items.length - 1) ? "btn btn-sm btn-slate disabled-btn" : "btn btn-sm btn-slate";
+    }
+    if (autoBtn) {
+      autoBtn.style.display = (kind === "video") ? "inline-block" : "none";
+      autoBtn.innerHTML = viewerAutoPlay ? "Auto-Play: ON" : "Auto-Play: OFF";
+      autoBtn.className = viewerAutoPlay ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+    }
+  }
   function wireVideoSubtitleEvents() {
     var vid = el("activeVideoEl");
     if (vid) {
       vid.ontimeupdate = updateSubtitleOverlay;
       vid.onseeked = updateSubtitleOverlay;
+      vid.onended = function() {
+        if (!viewerAutoPlay) { return; }
+        var nextVid = findNextVideoItem(activeViewerPath);
+        if (nextVid) {
+          setStatus("Auto-playing next video: " + nextVid.name);
+          openViewer(nextVid.path, nextVid.name);
+        }
+      };
     }
     var toggleBtn = el("subToggleBtn");
     if (toggleBtn) {
@@ -3963,6 +4442,7 @@ object WebUiTemplate {
     zoomBtn.style.display = "none";
     addSubBtn.style.display = "none";
     maxBtn.style.display = "none";
+    updateViewerNavUi(kind);
     el("viewerTitle").innerHTML = escapeHtml(fileName);
     el("viewerDownloadBtn").setAttribute("href", downloadUrl(filePath));
     if (kind === "video") {
@@ -4017,6 +4497,9 @@ object WebUiTemplate {
     applyViewerMaximizeState();
     el("addSubtitleBtn").style.display = "none";
     el("viewerMaxBtn").style.display = "none";
+    if (el("viewerPrevBtn")) { el("viewerPrevBtn").style.display = "none"; }
+    if (el("viewerNextBtn")) { el("viewerNextBtn").style.display = "none"; }
+    if (el("viewerAutoPlayBtn")) { el("viewerAutoPlayBtn").style.display = "none"; }
     activeViewerPath = "";
     activeViewerName = "";
     el("viewerModal").style.display = "none";
@@ -4100,11 +4583,44 @@ object WebUiTemplate {
     note.innerHTML = escapeHtml(msg || "Ready to dial via host phone.");
   }
   function switchPhoneSubTab(mode) {
-    var isContacts = (mode === "contacts");
-    el("phoneKeypadPane").style.display = isContacts ? "none" : "block";
-    el("phoneContactsPane").style.display = isContacts ? "block" : "none";
-    el("phoneSubKeypadBtn").className = isContacts ? "phone-subbtn" : "phone-subbtn active";
-    el("phoneSubContactsBtn").className = isContacts ? "phone-subbtn active" : "phone-subbtn";
+    var m = (mode === "contacts" || mode === "recent") ? mode : "keypad";
+    el("phoneKeypadPane").style.display = (m === "keypad") ? "block" : "none";
+    if (el("phoneRecentPane")) {
+      el("phoneRecentPane").style.display = (m === "recent") ? "block" : "none";
+    }
+    el("phoneContactsPane").style.display = (m === "contacts") ? "block" : "none";
+    el("phoneSubKeypadBtn").className = (m === "keypad") ? "phone-subbtn active" : "phone-subbtn";
+    if (el("phoneSubRecentBtn")) {
+      el("phoneSubRecentBtn").className = (m === "recent") ? "phone-subbtn active" : "phone-subbtn";
+    }
+    el("phoneSubContactsBtn").className = (m === "contacts") ? "phone-subbtn active" : "phone-subbtn";
+  }
+  function renderRecentCallsList() {
+    var listEl = el("phoneRecentList");
+    if (!listEl) { return; }
+    if (!activeRecentCalls || activeRecentCalls.length === 0) {
+      listEl.innerHTML = '<div class="queue-empty">No recent calls placed yet. Calls dialed here or on host appear here.</div>';
+      return;
+    }
+    var html = "";
+    var i, r, title, sub, initials;
+    for (i = 0; i < activeRecentCalls.length; i++) {
+      r = activeRecentCalls[i];
+      title = r.contactName ? r.contactName : r.number;
+      sub = (r.contactName ? (r.number + " • ") : "") + (r.simLabel || "Default SIM") + (r.timestampLabel ? (" • " + r.timestampLabel) : "");
+      initials = (title || "#").substring(0, 1).toUpperCase();
+      html += '<div class="contact-row">' +
+        '<div class="contact-av-cell"><span class="contact-av">' + escapeHtml(initials) + '</span></div>' +
+        '<div class="contact-info-cell">' +
+          '<div class="contact-name">' + escapeHtml(title) + '</div>' +
+          '<div class="contact-num">' + escapeHtml(sub) + '</div>' +
+        '</div>' +
+        '<div class="contact-act-cell">' +
+          '<button type="button" class="btn btn-sm btn-green" data-dial-num="' + escapeHtml(r.number) + '">Redial</button>' +
+        '</div>' +
+      '</div>';
+    }
+    listEl.innerHTML = html;
   }
   function renderContactsList() {
     var listEl = el("phoneContactsList");
@@ -4178,6 +4694,11 @@ object WebUiTemplate {
       el("phoneContactCount").innerHTML = String(activePhoneContacts.length);
     }
     renderContactsList();
+    activeRecentCalls = p.recentCalls || [];
+    if (el("phoneRecentCount")) {
+      el("phoneRecentCount").innerHTML = String(activeRecentCalls.length);
+    }
+    renderRecentCallsList();
     if (p.lastError) {
       setPhoneNote(p.lastError, true);
     } else if (p.lastMessage) {
@@ -4364,7 +4885,13 @@ object WebUiTemplate {
   /* Wire Phone App & Bluetooth Controls */
   el("phoneRefreshBtn").onclick = function() { pollPhoneStatus(); };
   el("phoneSubKeypadBtn").onclick = function() { switchPhoneSubTab("keypad"); };
+  if (el("phoneSubRecentBtn")) {
+    el("phoneSubRecentBtn").onclick = function() { switchPhoneSubTab("recent"); };
+  }
   el("phoneSubContactsBtn").onclick = function() { switchPhoneSubTab("contacts"); };
+  if (el("clearCallHistoryBtn")) {
+    el("clearCallHistoryBtn").onclick = function() { sendPhoneCommand("POST", "history/clear", ""); };
+  }
   el("phonePlusBtn").onclick = function() {
     el("phoneDialInput").value = (el("phoneDialInput").value || "") + "+";
   };
@@ -4586,6 +5113,36 @@ object WebUiTemplate {
   el("refreshStatsBtn").onclick = function() {
     refreshStats();
   };
+  if (el("lockSessionBtn")) {
+    el("lockSessionBtn").onclick = function() {
+      xhrRequest("POST", "/api/auth/logout", "", "application/x-www-form-urlencoded", function() {
+        window.location.reload();
+      }, function() {
+        window.location.reload();
+      });
+    };
+  }
+  if (el("batchSelectAllBtn")) {
+    el("batchSelectAllBtn").onclick = selectAllBatchItems;
+  }
+  if (el("batchClearBtn")) {
+    el("batchClearBtn").onclick = clearBatchSelection;
+  }
+  if (el("batchZipBtn")) {
+    el("batchZipBtn").onclick = submitBatchZip;
+  }
+  if (el("batchDeleteBtn")) {
+    el("batchDeleteBtn").onclick = performBatchDelete;
+  }
+  if (el("batchHeaderChk")) {
+    el("batchHeaderChk").onclick = function() {
+      if (el("batchHeaderChk").checked) {
+        selectAllBatchItems();
+      } else {
+        clearBatchSelection();
+      }
+    };
+  }
   el("searchBtn").onclick = function() {
     loadDirectory(currentPath, el("searchInput").value);
   };
@@ -4634,6 +5191,23 @@ object WebUiTemplate {
     viewerMaximized = !viewerMaximized;
     applyViewerMaximizeState();
   };
+  if (el("viewerPrevBtn")) {
+    el("viewerPrevBtn").onclick = function() { stepViewer(-1); };
+  }
+  if (el("viewerNextBtn")) {
+    el("viewerNextBtn").onclick = function() { stepViewer(1); };
+  }
+  if (el("viewerAutoPlayBtn")) {
+    el("viewerAutoPlayBtn").onclick = function() {
+      viewerAutoPlay = !viewerAutoPlay;
+      try {
+        if (window.localStorage) {
+          window.localStorage.setItem("lanbox_autoplay", viewerAutoPlay ? "1" : "0");
+        }
+      } catch (e) {}
+      updateViewerNavUi("video");
+    };
+  }
   el("clearSubtitleBtn").onclick = function() {
     activeSubCues = [];
     activeSubName = "";
@@ -4671,6 +5245,20 @@ object WebUiTemplate {
     var node = e.target || e.srcElement;
     while (node && node !== document) {
       if (node.getAttribute) {
+        var batchPath = node.getAttribute("data-batch-path");
+        if (batchPath) {
+          toggleBatchPath(batchPath, !!node.checked);
+          return;
+        }
+        if (node.getAttribute("data-batch-wrap") === "1") {
+          var innerChks = node.getElementsByTagName("input");
+          if (innerChks && innerChks.length > 0) {
+            innerChks[0].checked = !innerChks[0].checked;
+            toggleBatchPath(innerChks[0].getAttribute("data-batch-path"), !!innerChks[0].checked);
+          }
+          if (e.preventDefault) { e.preventDefault(); }
+          return;
+        }
         var subPath = node.getAttribute("data-sub-path");
         if (subPath) {
           var subName = node.getAttribute("data-sub-name") || subPath;

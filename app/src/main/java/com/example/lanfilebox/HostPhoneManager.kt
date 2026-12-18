@@ -14,6 +14,9 @@ import android.telecom.TelecomManager
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +28,14 @@ data class HostContact(
   val id: String,
   val name: String,
   val phoneNumber: String,
+)
+
+data class RecentCallEntry(
+  val id: String,
+  val number: String,
+  val contactName: String,
+  val simLabel: String,
+  val timestampLabel: String,
 )
 
 data class SimSlotInfo(
@@ -44,6 +55,7 @@ data class HostPhoneStatus(
   val lastDialed: String = "",
   val lastDialedSimLabel: String = "",
   val contacts: List<HostContact> = emptyList(),
+  val recentCalls: List<RecentCallEntry> = emptyList(),
   val lastMessage: String = "",
   val lastError: String = "",
 )
@@ -53,6 +65,8 @@ object HostPhoneManager {
   private const val PREFS_NAME = "lan_filebox_phone"
   private const val KEY_CONTACTS = "contacts_json"
   private const val KEY_SELECTED_SIM_ID = "selected_sim_id"
+  private const val KEY_RECENT_CALLS = "recent_calls_json"
+  private const val MAX_RECENT_CALLS = 20
 
   private val lock = Any()
   private var lastDialed: String = ""
@@ -192,6 +206,21 @@ object HostPhoneManager {
     }
   }
 
+  fun clearCallHistory(context: Context): Pair<Int, String> {
+    val appCtx = context.applicationContext
+    synchronized(lock) {
+      val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      prefs.edit().remove(KEY_RECENT_CALLS).apply()
+      lastDialed = ""
+      lastDialedSimLabel = ""
+      lastError = ""
+      lastMessage = "Cleared recent dial history"
+      val st = buildStatusLocked(appCtx)
+      _statusState.value = st
+      return 200 to toJson(st, ok = true)
+    }
+  }
+
   fun importPickedPhoneContact(context: Context, dataUri: Uri): Pair<Boolean, String> {
     return runCatching {
       val projection =
@@ -299,6 +328,7 @@ object HostPhoneManager {
       if (placed) {
         lastDialed = sanitized
         lastDialedSimLabel = simLabel
+        recordRecentCallLocked(appCtx, sanitized, simLabel)
         lastError = ""
         lastMessage = "Dialing $sanitized via $simLabel on host phone (audio stays on phone)"
         val st = buildStatusLocked(appCtx)
@@ -324,6 +354,9 @@ object HostPhoneManager {
       savedSimId = slots.first().id
       prefs.edit().putString(KEY_SELECTED_SIM_ID, savedSimId).apply()
     }
+    val history = loadRecentCallsLocked(context)
+    val effectiveLastDialed = lastDialed.ifBlank { history.firstOrNull()?.number.orEmpty() }
+    val effectiveLastSim = lastDialedSimLabel.ifBlank { history.firstOrNull()?.simLabel.orEmpty() }
     return HostPhoneStatus(
       telephonySupported = telephonyOk,
       callPermissionGranted = callPerm,
@@ -331,9 +364,10 @@ object HostPhoneManager {
       simSlots = slots,
       selectedSimId = savedSimId,
       callState = readCallStateLabel(context, phoneStatePerm),
-      lastDialed = lastDialed,
-      lastDialedSimLabel = lastDialedSimLabel,
+      lastDialed = effectiveLastDialed,
+      lastDialedSimLabel = effectiveLastSim,
       contacts = loadContactsLocked(context),
+      recentCalls = history,
       lastMessage = lastMessage,
       lastError = lastError,
     )
@@ -460,6 +494,76 @@ object HostPhoneManager {
     prefs.edit().putString(KEY_CONTACTS, arr.toString()).apply()
   }
 
+  fun recordRecentCallForTest(context: Context, number: String, simLabel: String = "SIM 1") {
+    synchronized(lock) {
+      recordRecentCallLocked(context.applicationContext, sanitizeDialInput(number), simLabel)
+      _statusState.value = buildStatusLocked(context.applicationContext)
+    }
+  }
+
+  private fun recordRecentCallLocked(context: Context, number: String, simLabel: String) {
+    if (number.isBlank()) return
+    val contacts = loadContactsLocked(context)
+    val matchedName =
+      contacts.firstOrNull { it.phoneNumber == number }?.name.orEmpty()
+    val stamp = SimpleDateFormat("HH:mm • MMM dd", Locale.US).format(Date())
+    val entry =
+      RecentCallEntry(
+        id = UUID.randomUUID().toString(),
+        number = number,
+        contactName = matchedName,
+        simLabel = simLabel,
+        timestampLabel = stamp,
+      )
+    val current = loadRecentCallsLocked(context)
+    val updated = (listOf(entry) + current).take(MAX_RECENT_CALLS)
+    saveRecentCallsLocked(context, updated)
+  }
+
+  private fun loadRecentCallsLocked(context: Context): List<RecentCallEntry> {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val raw = prefs.getString(KEY_RECENT_CALLS, "[]").orEmpty()
+    val result = mutableListOf<RecentCallEntry>()
+    runCatching {
+      val arr = JSONArray(raw)
+      for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        val id = obj.optString("id").trim()
+        val number = obj.optString("number").trim()
+        val contactName = obj.optString("contactName").trim()
+        val simLabel = obj.optString("simLabel").trim()
+        val timestampLabel = obj.optString("timestampLabel").trim()
+        if (id.isNotEmpty() && number.isNotEmpty()) {
+          result.add(
+            RecentCallEntry(
+              id = id,
+              number = number,
+              contactName = contactName,
+              simLabel = simLabel,
+              timestampLabel = timestampLabel,
+            )
+          )
+        }
+      }
+    }
+    return result
+  }
+
+  private fun saveRecentCallsLocked(context: Context, items: List<RecentCallEntry>) {
+    val arr = JSONArray()
+    for (item in items) {
+      val obj = JSONObject()
+      obj.put("id", item.id)
+      obj.put("number", item.number)
+      obj.put("contactName", item.contactName)
+      obj.put("simLabel", item.simLabel)
+      obj.put("timestampLabel", item.timestampLabel)
+      arr.put(obj)
+    }
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    prefs.edit().putString(KEY_RECENT_CALLS, arr.toString()).apply()
+  }
+
   fun hasCallPermission(context: Context): Boolean {
     return ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) ==
       PackageManager.PERMISSION_GRANTED
@@ -514,6 +618,18 @@ object HostPhoneManager {
       contactsArr.put(cObj)
     }
     obj.put("contacts", contactsArr)
+
+    val recentArr = JSONArray()
+    for (r in status.recentCalls) {
+      val rObj = JSONObject()
+      rObj.put("id", r.id)
+      rObj.put("number", r.number)
+      rObj.put("contactName", r.contactName)
+      rObj.put("simLabel", r.simLabel)
+      rObj.put("timestampLabel", r.timestampLabel)
+      recentArr.put(rObj)
+    }
+    obj.put("recentCalls", recentArr)
     return obj.toString()
   }
 }

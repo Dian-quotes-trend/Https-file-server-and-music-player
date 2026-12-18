@@ -16,6 +16,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
+interface LanPinAuthenticator {
+  fun isPinLockEnabled(): Boolean
+  fun verifyPin(candidate: String): Boolean
+  fun isSessionCookieValid(cookieValue: String?): Boolean
+  fun createSessionToken(): String
+  fun invalidateSessions()
+}
+
 class FileServerEngine(
   private val rootDir: File,
   private val port: Int,
@@ -68,10 +76,16 @@ class FileServerEngine(
       bodyParams: Map<String, String>,
     ) -> Pair<Int, String>)? =
     null,
+  private val pinAuthenticator: LanPinAuthenticator? = null,
 ) {
   private val isRunning = AtomicBoolean(false)
   private var serverSocket: ServerSocket? = null
   private var pool: ExecutorService? = null
+  private val authLock = Any()
+  private var failedPinAttempts = 0
+  private var pinLockoutUntilMs = 0L
+
+  @Volatile private var cachedTouchIconBytes: ByteArray? = null
 
   fun start() {
     if (isRunning.getAndSet(true)) return
@@ -157,6 +171,144 @@ class FileServerEngine(
 
         fun finishMetric(code: Int, bytes: Long) {
           onRequestCompleted?.invoke(method, path, code, bytes)
+        }
+
+        // Public icon assets and auth endpoints bypass session check
+        if (method == "GET" && (path == "/apple-touch-icon.png" || path == "/apple-touch-icon-precomposed.png")) {
+          val iconBytes = getOrBuildAppleTouchIconPng()
+          val extra =
+            listOf(
+              "Content-Type: image/png",
+              "Content-Length: ${iconBytes.size}",
+              "Cache-Control: public, max-age=86400",
+              "Connection: close",
+            )
+          sendHeaderOnly(out, 200, "OK", extra)
+          out.write(iconBytes)
+          out.flush()
+          finishMetric(200, iconBytes.size.toLong())
+          return
+        }
+
+        if (method == "POST" && path == "/api/auth/login") {
+          val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(16 * 1024))
+          val bodyParams = parseQuery(String(bodyBytes, Charsets.UTF_8))
+          val candidate = bodyParams["pin"] ?: queryParams["pin"] ?: ""
+          val auth = pinAuthenticator
+          if (auth == null || !auth.isPinLockEnabled()) {
+            val sent =
+              sendUtf8Response(
+                out,
+                200,
+                "OK",
+                "application/json; charset=utf-8",
+                """{"ok":true,"pinLockEnabled":false}""",
+              )
+            finishMetric(200, sent)
+            return
+          }
+          val now = System.currentTimeMillis()
+          val lockoutRemainingSec =
+            synchronized(authLock) {
+              if (now < pinLockoutUntilMs) ((pinLockoutUntilMs - now + 999L) / 1000L).toInt() else 0
+            }
+          if (lockoutRemainingSec > 0) {
+            val sent =
+              sendUtf8Response(
+                out,
+                429,
+                "Too Many Requests",
+                "application/json; charset=utf-8",
+                """{"ok":false,"error":"Too many wrong PIN attempts. Wait ${lockoutRemainingSec}s.","authRequired":true,"retryAfterSec":$lockoutRemainingSec}""",
+              )
+            finishMetric(429, sent)
+            return
+          }
+          if (auth.verifyPin(candidate)) {
+            synchronized(authLock) {
+              failedPinAttempts = 0
+              pinLockoutUntilMs = 0L
+            }
+            val token = auth.createSessionToken()
+            val sent =
+              sendUtf8Response(
+                out,
+                200,
+                "OK",
+                "application/json; charset=utf-8",
+                """{"ok":true,"pinLockEnabled":true}""",
+                listOf("Set-Cookie: $AUTH_COOKIE_NAME=$token; Path=/; HttpOnly"),
+              )
+            finishMetric(200, sent)
+          } else {
+            val triggeredLockout =
+              synchronized(authLock) {
+                failedPinAttempts++
+                if (failedPinAttempts >= MAX_PIN_ATTEMPTS) {
+                  failedPinAttempts = 0
+                  pinLockoutUntilMs = now + PIN_LOCKOUT_MS
+                  true
+                } else {
+                  false
+                }
+              }
+            val msg =
+              if (triggeredLockout) {
+                """{"ok":false,"error":"Incorrect PIN. Too many attempts — locked for 30s.","authRequired":true}"""
+              } else {
+                """{"ok":false,"error":"Incorrect PIN code.","authRequired":true}"""
+              }
+            val code = if (triggeredLockout) 429 else 401
+            val statusText = if (triggeredLockout) "Too Many Requests" else "Unauthorized"
+            val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
+            finishMetric(code, sent)
+          }
+          return
+        }
+
+        if (method == "POST" && path == "/api/auth/logout") {
+          pinAuthenticator?.invalidateSessions()
+          val sent =
+            sendUtf8Response(
+              out,
+              200,
+              "OK",
+              "application/json; charset=utf-8",
+              """{"ok":true}""",
+              listOf("Set-Cookie: $AUTH_COOKIE_NAME=; Path=/; Max-Age=0; HttpOnly"),
+            )
+          finishMetric(200, sent)
+          return
+        }
+
+        val authGuard = pinAuthenticator
+        if (authGuard != null && authGuard.isPinLockEnabled()) {
+          val sessionCookie = extractCookieValue(headers["cookie"], AUTH_COOKIE_NAME)
+          if (!authGuard.isSessionCookieValid(sessionCookie)) {
+            when {
+              method == "HEAD" -> {
+                sendHeaderOnly(out, 401, "Unauthorized", listOf("Connection: close"))
+                finishMetric(401, 0L)
+              }
+              method == "GET" && path == "/" -> {
+                val gateHtml = WebUiTemplate.buildPinGateHtml()
+                val sent = sendUtf8Response(out, 401, "Unauthorized", "text/html; charset=utf-8", gateHtml)
+                finishMetric(401, sent)
+              }
+              else -> {
+                val sent =
+                  sendUtf8Response(
+                    out,
+                    401,
+                    "Unauthorized",
+                    "application/json; charset=utf-8",
+                    """{"ok":false,"error":"PIN unlock required.","authRequired":true}""",
+                  )
+                finishMetric(401, sent)
+              }
+            }
+            return
+          }
         }
 
         when {
@@ -284,6 +436,59 @@ class FileServerEngine(
             StorageOperations.streamFolderAsZip(targetDir, countingOut)
             out.flush()
             finishMetric(200, countingOut.bytesWritten)
+          }
+          (method == "POST" || method == "GET") && (path == "/batch-zip" || path == "/api/batch-zip") -> {
+            val bodyStr =
+              if (method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(2 * 1024 * 1024))
+                String(bodyBytes, Charsets.UTF_8)
+              } else {
+                ""
+              }
+            val selectedPaths = extractBatchPaths(rawQuery, bodyStr)
+            if (selectedPaths.isEmpty()) {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  400,
+                  "Bad Request",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"No items selected for ZIP download"}""",
+                )
+              finishMetric(400, sent)
+              return
+            }
+            val extraHeaders =
+              listOf(
+                "Content-Type: application/zip",
+                "Content-Disposition: attachment; filename=\"LANFileBox_Selected.zip\"",
+                "Cache-Control: no-store",
+                "Connection: close",
+              )
+            sendHeaderOnly(out, 200, "OK", extraHeaders)
+            val countingOut = CountingOutputStream(out)
+            StorageOperations.streamBatchZip(
+              rootDir = rootDir,
+              resolveSafe = { p -> resolveSafeFile(p) },
+              paths = selectedPaths,
+              out = countingOut,
+            )
+            out.flush()
+            finishMetric(200, countingOut.bytesWritten)
+          }
+          method == "POST" && path == "/api/batch-delete" -> {
+            val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(2 * 1024 * 1024))
+            val bodyStr = String(bodyBytes, Charsets.UTF_8)
+            val selectedPaths = extractBatchPaths(rawQuery, bodyStr)
+            val (code, msg) =
+              StorageOperations.batchDelete(
+                rootDir = rootDir,
+                resolveSafe = { p -> resolveSafeFile(p) },
+                paths = selectedPaths,
+              )
+            val statusText = if (code in 200..299) "OK" else "Error"
+            val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
+            finishMetric(code, sent)
           }
           method == "POST" && path == "/api/delete" -> {
             val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(1024 * 1024))
@@ -611,15 +816,17 @@ class FileServerEngine(
     statusText: String,
     contentType: String,
     body: String,
+    extraHeaders: List<String> = emptyList(),
   ): Long {
     val bytes = body.toByteArray(Charsets.UTF_8)
     val headers =
-      listOf(
-        "Content-Type: $contentType",
-        "Content-Length: ${bytes.size}",
-        "Cache-Control: no-store",
-        "Connection: close",
-      )
+      buildList {
+        add("Content-Type: $contentType")
+        add("Content-Length: ${bytes.size}")
+        add("Cache-Control: no-store")
+        addAll(extraHeaders)
+        add("Connection: close")
+      }
     sendHeaderOnly(out, code, statusText, headers)
     out.write(bytes)
     out.flush()
@@ -717,5 +924,175 @@ class FileServerEngine(
       }
     }
     return map
+  }
+
+  private fun parseMultiParams(raw: String): Map<String, List<String>> {
+    if (raw.isEmpty()) return emptyMap()
+    val map = linkedMapOf<String, MutableList<String>>()
+    for (pair in raw.split("&")) {
+      if (pair.isEmpty()) continue
+      val eq = pair.indexOf('=')
+      val key = urlDecode(if (eq >= 0) pair.substring(0, eq) else pair)
+      val value = urlDecode(if (eq >= 0) pair.substring(eq + 1) else "")
+      map.getOrPut(key) { mutableListOf() }.add(value)
+    }
+    return map
+  }
+
+  private fun extractBatchPaths(rawQuery: String, rawBody: String): List<String> {
+    val result = mutableListOf<String>()
+    val trimmedBody = rawBody.trim()
+    if (trimmedBody.startsWith("{")) {
+      runCatching {
+        val obj = org.json.JSONObject(trimmedBody)
+        val arr = obj.optJSONArray("paths")
+        if (arr != null) {
+          for (i in 0 until arr.length()) {
+            val s = arr.optString(i).trim()
+            if (s.isNotEmpty()) result.add(s)
+          }
+        }
+      }
+    } else if (trimmedBody.startsWith("[")) {
+      runCatching {
+        val arr = org.json.JSONArray(trimmedBody)
+        for (i in 0 until arr.length()) {
+          val s = arr.optString(i).trim()
+          if (s.isNotEmpty()) result.add(s)
+        }
+      }
+    } else if (trimmedBody.isNotEmpty()) {
+      val multi = parseMultiParams(trimmedBody)
+      result.addAll(multi["path"].orEmpty())
+      result.addAll(multi["paths"].orEmpty())
+      result.addAll(multi["paths[]"].orEmpty())
+    }
+    if (rawQuery.isNotEmpty()) {
+      val multiQ = parseMultiParams(rawQuery)
+      result.addAll(multiQ["path"].orEmpty())
+      result.addAll(multiQ["paths"].orEmpty())
+      result.addAll(multiQ["paths[]"].orEmpty())
+    }
+    return result.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+  }
+
+  private fun extractCookieValue(cookieHeader: String?, targetName: String): String? {
+    if (cookieHeader.isNullOrBlank()) return null
+    for (part in cookieHeader.split(';')) {
+      val trimmed = part.trim()
+      val eq = trimmed.indexOf('=')
+      if (eq > 0 && trimmed.substring(0, eq).trim() == targetName) {
+        return trimmed.substring(eq + 1).trim()
+      }
+    }
+    return null
+  }
+
+  private fun getOrBuildAppleTouchIconPng(): ByteArray {
+    cachedTouchIconBytes?.let { return it }
+    val generated = buildAppleTouchIconPngBytes()
+    cachedTouchIconBytes = generated
+    return generated
+  }
+
+  private fun buildAppleTouchIconPngBytes(): ByteArray {
+    return runCatching {
+      val size = 180
+      val bmp =
+        android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+      val canvas = android.graphics.Canvas(bmp)
+      val bgPaint =
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+          color = 0xFF0F172A.toInt()
+          style = android.graphics.Paint.Style.FILL
+        }
+      canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bgPaint)
+
+      val cardPaint =
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+          color = 0xFF162234.toInt()
+          style = android.graphics.Paint.Style.FILL
+        }
+      canvas.drawRoundRect(
+        android.graphics.RectF(16f, 16f, 164f, 164f),
+        28f,
+        28f,
+        cardPaint,
+      )
+
+      val borderPaint =
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+          color = 0xFF38BDF8.toInt()
+          style = android.graphics.Paint.Style.STROKE
+          strokeWidth = 4f
+        }
+      canvas.drawRoundRect(
+        android.graphics.RectF(18f, 18f, 162f, 162f),
+        28f,
+        28f,
+        borderPaint,
+      )
+
+      val tabPaint =
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+          color = 0xFF0284C7.toInt()
+          style = android.graphics.Paint.Style.FILL
+        }
+      canvas.drawRoundRect(
+        android.graphics.RectF(36f, 44f, 96f, 74f),
+        10f,
+        10f,
+        tabPaint,
+      )
+
+      val folderPaint =
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+          color = 0xFF38BDF8.toInt()
+          style = android.graphics.Paint.Style.FILL
+        }
+      canvas.drawRoundRect(
+        android.graphics.RectF(36f, 58f, 144f, 134f),
+        14f,
+        14f,
+        folderPaint,
+      )
+
+      val linePaint =
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+          color = 0xFF0F172A.toInt()
+          style = android.graphics.Paint.Style.STROKE
+          strokeWidth = 6f
+          strokeCap = android.graphics.Paint.Cap.ROUND
+        }
+      canvas.drawLine(58f, 90f, 122f, 90f, linePaint)
+      canvas.drawLine(58f, 108f, 104f, 108f, linePaint)
+
+      val baos = java.io.ByteArrayOutputStream()
+      bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, baos)
+      bmp.recycle()
+      baos.toByteArray()
+    }.getOrElse {
+      FALLBACK_1PX_PNG
+    }
+  }
+
+  companion object {
+    private const val AUTH_COOKIE_NAME = "lanbox_auth"
+    private const val MAX_PIN_ATTEMPTS = 5
+    private const val PIN_LOCKOUT_MS = 30_000L
+
+    // Minimal valid 1x1 PNG fallback
+    private val FALLBACK_1PX_PNG =
+      byteArrayOf(
+        0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4.toByte(), 0x89.toByte(),
+        0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54,
+        0x78, 0x9C.toByte(), 0x63, 0x00, 0x01, 0x00, 0x00, 0x05,
+        0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4.toByte(),
+        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44,
+        0xAE.toByte(), 0x42, 0x60, 0x82.toByte(),
+      )
   }
 }

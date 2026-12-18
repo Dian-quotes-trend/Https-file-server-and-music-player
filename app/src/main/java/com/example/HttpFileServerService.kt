@@ -5,14 +5,17 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -27,6 +30,7 @@ import com.example.lanfilebox.HostAudioManager
 import com.example.lanfilebox.HostBluetoothManager
 import com.example.lanfilebox.HostPhoneManager
 import com.example.lanfilebox.HostUtilitiesManager
+import com.example.lanfilebox.LanPinAuthenticator
 import com.example.lanfilebox.ServerAddressAnnouncer
 import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.ThumbnailManager
@@ -82,6 +86,28 @@ class HttpFileServerService : Service() {
         context.startService(intent)
       }
     }
+
+    enum class BatterySafeguardDecision {
+      NONE,
+      DISABLE_SCREEN_ONLY,
+      STOP_SERVER,
+    }
+
+    fun evaluateBatterySafeguard(
+      percent: Int,
+      isCharging: Boolean,
+      thresholdPercent: Int,
+      action: String,
+    ): BatterySafeguardDecision {
+      if (isCharging || thresholdPercent <= 0 || percent < 0 || percent > thresholdPercent) {
+        return BatterySafeguardDecision.NONE
+      }
+      return if (action == ServerPreferences.ACTION_SCREEN_ONLY) {
+        BatterySafeguardDecision.DISABLE_SCREEN_ONLY
+      } else {
+        BatterySafeguardDecision.STOP_SERVER
+      }
+    }
   }
 
   private lateinit var prefs: ServerPreferences
@@ -94,6 +120,21 @@ class HttpFileServerService : Service() {
   private var screenWakeLock: PowerManager.WakeLock? = null
   private var wifiLock: WifiManager.WifiLock? = null
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
+  private var batteryReceiver: BroadcastReceiver? = null
+
+  private val pinAuthenticator =
+    object : LanPinAuthenticator {
+      override fun isPinLockEnabled(): Boolean = prefs.isPinLockActive()
+
+      override fun verifyPin(candidate: String): Boolean = prefs.verifyPinCode(candidate)
+
+      override fun isSessionCookieValid(cookieValue: String?): Boolean =
+        prefs.isSessionTokenValid(cookieValue)
+
+      override fun createSessionToken(): String = prefs.createSessionToken()
+
+      override fun invalidateSessions() = prefs.bumpAuthEpoch()
+    }
 
   override fun onCreate() {
     super.onCreate()
@@ -147,6 +188,7 @@ class HttpFileServerService : Service() {
   }
 
   override fun onDestroy() {
+    unregisterBatteryWatcher()
     unregisterNetworkWatcher()
     stopEngine()
     addressAnnouncer.release()
@@ -216,6 +258,7 @@ class HttpFileServerService : Service() {
             usedPercent = stats.usedPercent,
             initialItemsJson = itemsJson,
             deviceModel = stats.deviceModel,
+            pinLockEnabled = prefs.isPinLockActive(),
           )
         },
         onListJson = { relPath, query ->
@@ -231,6 +274,7 @@ class HttpFileServerService : Service() {
             rootDir = rootDir,
             runtime = ServerRuntimeBus.state.value,
             thumbStats = ThumbnailManager.getCacheStats(cacheDir),
+            prefs = prefs,
           )
         },
         onDeletePost = { relPath ->
@@ -277,6 +321,7 @@ class HttpFileServerService : Service() {
         onBluetoothApi = { method, path, queryParams, bodyParams ->
           handleBluetoothApi(method, path, queryParams, bodyParams)
         },
+        pinAuthenticator = pinAuthenticator,
       )
     }
 
@@ -307,6 +352,7 @@ class HttpFileServerService : Service() {
     val activePrimaryIp = resolveDisplayIp(effectiveBindIp, ips)
     applyPowerAndWifiLocks()
     registerNetworkWatcher()
+    registerBatteryWatcher()
     val url = "http://$activePrimaryIp:$port"
     updateNotification("Serving at $url")
     ServerRuntimeBus.update {
@@ -561,6 +607,9 @@ class HttpFileServerService : Service() {
       method == "POST" && path == "/api/phone/contacts/delete" -> {
         HostPhoneManager.deleteContact(ctx, param("id"))
       }
+      method == "POST" && path == "/api/phone/history/clear" -> {
+        HostPhoneManager.clearCallHistory(ctx)
+      }
       else -> {
         404 to """{"ok":false,"error":"Unknown phone endpoint"}"""
       }
@@ -645,6 +694,93 @@ class HttpFileServerService : Service() {
     runCatching { cm.unregisterNetworkCallback(callback) }
   }
 
+  private fun registerBatteryWatcher() {
+    if (batteryReceiver != null) return
+    val receiver =
+      object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+          if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
+          val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+          val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+          if (level < 0 || scale <= 0) return
+          val percent = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+          val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+          val isCharging =
+            status == BatteryManager.BATTERY_STATUS_CHARGING ||
+              status == BatteryManager.BATTERY_STATUS_FULL
+          handleBatterySafeguard(percent, isCharging)
+        }
+      }
+    try {
+      ContextCompat.registerReceiver(
+        this,
+        receiver,
+        IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+        ContextCompat.RECEIVER_NOT_EXPORTED,
+      )
+      batteryReceiver = receiver
+    } catch (e: Exception) {
+      Log.w(TAG, "Unable to register battery receiver", e)
+    }
+  }
+
+  private fun unregisterBatteryWatcher() {
+    val receiver = batteryReceiver ?: return
+    batteryReceiver = null
+    runCatching { unregisterReceiver(receiver) }
+  }
+
+  private fun handleBatterySafeguard(percent: Int, isCharging: Boolean) {
+    if (engine?.isActive() != true) return
+    val threshold = prefs.getLowBatteryThresholdPercent()
+    val action = prefs.getLowBatteryAction()
+    when (evaluateBatterySafeguard(percent, isCharging, threshold, action)) {
+      BatterySafeguardDecision.NONE -> Unit
+      BatterySafeguardDecision.DISABLE_SCREEN_ONLY -> {
+        if (prefs.isKeepScreenAwakeEnabled()) {
+          HostUtilitiesManager.setKeepScreenAwake(applicationContext, false)
+          ServerRuntimeBus.update {
+            it.copy(lastActivity = "Auto-disabled Keep Screen Awake at $percent% battery")
+          }
+          updateNotification("Screen awake off at $percent% battery")
+        }
+      }
+      BatterySafeguardDecision.STOP_SERVER -> {
+        ServerRuntimeBus.update {
+          it.copy(lastActivity = "Low-battery auto-stop triggered at $percent%")
+        }
+        postBatteryAutoStopNotice(percent)
+        stopServerAndSelf(userStopped = false)
+      }
+    }
+  }
+
+  private fun postBatteryAutoStopNotice(percent: Int) {
+    runCatching {
+      val openIntent =
+        Intent(this, MainActivity::class.java).apply {
+          flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+      val openPendingIntent =
+        PendingIntent.getActivity(
+          this,
+          2,
+          openIntent,
+          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+      val notice =
+        NotificationCompat.Builder(this, CHANNEL_ID)
+          .setSmallIcon(R.drawable.ic_launcher_foreground)
+          .setContentTitle(getString(R.string.app_name))
+          .setContentText("Server stopped automatically at $percent% battery.")
+          .setAutoCancel(true)
+          .setContentIntent(openPendingIntent)
+          .build()
+      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      nm.notify(NOTIFICATION_ID + 1, notice)
+    }
+  }
+
   private fun scheduleNetworkRefresh() {
     mainHandler.post {
       if (engine?.isActive() == true) {
@@ -679,6 +815,7 @@ class HttpFileServerService : Service() {
   }
 
   private fun stopServerAndSelf(userStopped: Boolean) {
+    unregisterBatteryWatcher()
     unregisterNetworkWatcher()
     stopEngine()
     releaseLocks()

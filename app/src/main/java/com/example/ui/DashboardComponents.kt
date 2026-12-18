@@ -41,6 +41,7 @@ import androidx.compose.material.icons.outlined.FlashlightOff
 import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
@@ -80,7 +81,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,6 +100,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.DeviceStats
@@ -1394,6 +1399,152 @@ fun HostUtilitiesCard(
             if (utilities.lastError.isNotBlank()) RoseError
             else MaterialTheme.colorScheme.primary,
         )
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LanSecurityAndBatteryCard(
+  uiState: MainUiState,
+  onPinLockToggle: (Boolean) -> Unit,
+  onSavePin: (String) -> Unit,
+  onClearPin: () -> Unit,
+  onSelectBatteryThreshold: (Int) -> Unit,
+  onSelectBatteryAction: (String) -> Unit,
+) {
+  var pinInput by rememberSaveable { mutableStateOf("") }
+  val settings = uiState.settings
+
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth().testTag("lan_security_battery_card"),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = stringResource(R.string.section_pin_lock),
+          style = MaterialTheme.typography.titleMedium,
+        )
+        StatusMiniPill(
+          label =
+            when {
+              settings.pinLockEnabled && settings.pinConfigured -> "PIN Active"
+              settings.pinConfigured -> "PIN Saved (Off)"
+              else -> "Unprotected"
+            },
+          active = settings.pinLockEnabled && settings.pinConfigured,
+        )
+      }
+
+      ToggleSettingRow(
+        icon = Icons.Outlined.Lock,
+        title = stringResource(R.string.label_pin_lock),
+        subtitle = stringResource(R.string.desc_pin_lock),
+        checked = settings.pinLockEnabled && settings.pinConfigured,
+        onCheckedChange = onPinLockToggle,
+        testTag = "pin_lock_switch",
+      )
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top,
+      ) {
+        OutlinedTextField(
+          value = pinInput,
+          onValueChange = { raw -> pinInput = raw.filter { it.isDigit() || it.isLetter() }.take(12) },
+          label = { Text(if (settings.pinConfigured) "New PIN (4–12 chars)" else "Set PIN (4–12 chars)") },
+          singleLine = true,
+          visualTransformation = PasswordVisualTransformation(),
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+          keyboardActions =
+            KeyboardActions(
+              onDone = {
+                if (pinInput.isNotBlank()) {
+                  onSavePin(pinInput)
+                  pinInput = ""
+                }
+              }
+            ),
+          modifier = Modifier.weight(1f).testTag("pin_code_input"),
+        )
+        Button(
+          onClick = {
+            onSavePin(pinInput)
+            if (pinInput.trim().length >= com.example.ServerPreferences.MIN_PIN_LEN) {
+              pinInput = ""
+            }
+          },
+          modifier = Modifier.padding(top = 6.dp).testTag("save_pin_button"),
+        ) {
+          Text("Save PIN")
+        }
+      }
+
+      if (settings.pinConfigured) {
+        OutlinedButton(
+          onClick = onClearPin,
+          modifier = Modifier.testTag("clear_pin_button"),
+        ) {
+          Text("Clear Saved PIN & Unlock LAN")
+        }
+      }
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+          text = stringResource(R.string.section_low_battery),
+          style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+          text = stringResource(R.string.desc_low_battery),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          com.example.ServerPreferences.VALID_LOW_BATTERY_THRESHOLDS.forEach { pct ->
+            val label = if (pct == 0) "Off" else "$pct%"
+            FilterChip(
+              selected = settings.lowBatteryThresholdPercent == pct,
+              onClick = { onSelectBatteryThreshold(pct) },
+              label = { Text(label) },
+              modifier = Modifier.testTag("low_bat_chip_$pct"),
+            )
+          }
+        }
+        if (settings.lowBatteryThresholdPercent > 0) {
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            FilterChip(
+              selected = settings.lowBatteryAction == com.example.ServerPreferences.ACTION_STOP_SERVER,
+              onClick = { onSelectBatteryAction(com.example.ServerPreferences.ACTION_STOP_SERVER) },
+              label = { Text("Stop Server") },
+              modifier = Modifier.testTag("low_bat_action_stop"),
+            )
+            FilterChip(
+              selected = settings.lowBatteryAction == com.example.ServerPreferences.ACTION_SCREEN_ONLY,
+              onClick = { onSelectBatteryAction(com.example.ServerPreferences.ACTION_SCREEN_ONLY) },
+              label = { Text("Screen Awake Off Only") },
+              modifier = Modifier.testTag("low_bat_action_screen"),
+            )
+          }
+        }
       }
     }
   }

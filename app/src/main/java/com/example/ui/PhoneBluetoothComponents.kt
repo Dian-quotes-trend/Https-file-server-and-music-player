@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Settings
@@ -66,6 +67,7 @@ import com.example.lanfilebox.BtDeviceInfo
 import com.example.lanfilebox.HostBluetoothStatus
 import com.example.lanfilebox.HostContact
 import com.example.lanfilebox.HostPhoneStatus
+import com.example.lanfilebox.RecentCallEntry
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.EmeraldOnline
 import com.example.ui.theme.RoseError
@@ -287,6 +289,115 @@ fun HostPhoneDialerCard(
         style = MaterialTheme.typography.bodySmall,
         color = if (phone.lastError.isNotBlank()) RoseError else MaterialTheme.colorScheme.onSurfaceVariant,
       )
+    }
+  }
+}
+
+@Composable
+fun HostRecentCallsCard(
+  recentCalls: List<RecentCallEntry>,
+  selectedSimId: String,
+  onDialNumber: (String, String) -> Unit,
+  onClearHistory: () -> Unit,
+) {
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth().testTag("host_recent_calls_card"),
+    shape = RoundedCornerShape(20.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.History,
+            contentDescription = stringResource(R.string.section_recent_calls),
+            tint = MaterialTheme.colorScheme.primary,
+          )
+          Text(
+            text = "${stringResource(R.string.section_recent_calls)} (${recentCalls.size})",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+          )
+        }
+        if (recentCalls.isNotEmpty()) {
+          OutlinedButton(
+            onClick = onClearHistory,
+            modifier = Modifier.testTag("clear_call_history_button"),
+          ) {
+            Text("Clear")
+          }
+        }
+      }
+
+      if (recentCalls.isEmpty()) {
+        Text(
+          text = "No recent calls placed yet. Calls dialed here or from Web UI appear for one-tap redial.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      } else {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          recentCalls.forEachIndexed { idx, entry ->
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = entry.contactName.ifBlank { entry.number },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  val subtitle = buildString {
+                    if (entry.contactName.isNotBlank()) {
+                      append(entry.number).append(" • ")
+                    }
+                    append(entry.simLabel.ifBlank { "Default SIM" })
+                    if (entry.timestampLabel.isNotBlank()) {
+                      append(" • ").append(entry.timestampLabel)
+                    }
+                  }
+                  Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                IconButton(
+                  onClick = { onDialNumber(entry.number, selectedSimId) },
+                  modifier = Modifier.testTag("redial_button_$idx"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.Call,
+                    contentDescription = "Redial ${entry.number}",
+                    tint = EmeraldOnline,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

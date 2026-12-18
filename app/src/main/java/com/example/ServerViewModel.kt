@@ -358,6 +358,49 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     HostBluetoothManager.openBluetoothSettings(appContext)
   }
 
+  fun setPinLockEnabled(enabled: Boolean): Boolean {
+    if (enabled && !prefs.isPinConfigured()) {
+      return false
+    }
+    prefs.setPinLockEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    return true
+  }
+
+  fun savePinCode(rawPin: String): Pair<Boolean, String> {
+    val clean = rawPin.trim()
+    if (clean.length !in ServerPreferences.MIN_PIN_LEN..ServerPreferences.MAX_PIN_LEN) {
+      return false to
+        "PIN must be ${ServerPreferences.MIN_PIN_LEN}–${ServerPreferences.MAX_PIN_LEN} characters."
+    }
+    val ok = prefs.setPinCode(clean)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    return if (ok) {
+      true to "LAN PIN lock enabled."
+    } else {
+      false to "Unable to save PIN."
+    }
+  }
+
+  fun clearPinCode() {
+    prefs.clearPinCode()
+    _uiState.update { it.copy(settings = prefs.load()) }
+  }
+
+  fun setLowBatteryThreshold(percent: Int) {
+    prefs.setLowBatteryThresholdPercent(percent)
+    _uiState.update { it.copy(settings = prefs.load()) }
+  }
+
+  fun setLowBatteryAction(action: String) {
+    prefs.setLowBatteryAction(action)
+    _uiState.update { it.copy(settings = prefs.load()) }
+  }
+
+  fun clearRecentCalls() {
+    HostPhoneManager.clearCallHistory(appContext)
+  }
+
 
   private fun checkStoragePermission(): Boolean {
     return ServerPreferences.hasSharedStorageWriteAccess(appContext)

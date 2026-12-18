@@ -56,4 +56,10 @@
     <string name="action_scan_bt">Scan Nearby</string>
     <string name="action_stop_scan_bt">Stop Scan</string>
     <string name="action_open_bt_settings">BT Settings</string>
+    <string name="section_pin_lock">LAN Access PIN Lock</string>
+    <string name="label_pin_lock">Require PIN for Web UI</string>
+    <string name="desc_pin_lock">Protect files, camera snapshots, and phone dialer from other devices on shared Wi-Fi</string>
+    <string name="section_low_battery">Low-Battery Auto-Stop</string>
+    <string name="desc_low_battery">Automatically protect battery when unplugged below threshold</string>
+    <string name="section_recent_calls">Recent Dialed</string>
 </resources>

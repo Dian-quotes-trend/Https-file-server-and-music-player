@@ -98,6 +98,12 @@ class LanFileBoxUiTest {
     scrollAndAssertVisible("settings_lazy_list", "wake_lock_switch")
     scrollAndAssertVisible("settings_lazy_list", "wifi_lock_switch")
     scrollAndAssertVisible("settings_lazy_list", "screen_awake_switch")
+    scrollAndAssertVisible("settings_lazy_list", "lan_security_battery_card")
+    scrollAndAssertVisible("settings_lazy_list", "pin_lock_switch")
+    scrollAndAssertVisible("settings_lazy_list", "pin_code_input")
+    scrollAndAssertVisible("settings_lazy_list", "save_pin_button")
+    scrollAndAssertVisible("settings_lazy_list", "low_bat_chip_0")
+    scrollAndAssertVisible("settings_lazy_list", "low_bat_chip_15")
     scrollAndAssertVisible("settings_lazy_list", "boot_diagnostics_card")
     scrollAndAssertVisible("settings_lazy_list", "storage_permission_button")
     scrollAndAssertVisible("settings_lazy_list", "camera_permission_button")
@@ -136,11 +142,17 @@ class LanFileBoxUiTest {
   }
 
   @Test
-  fun `phone and bluetooth tab renders dual sim dialer ussd preset contacts and bluetooth controls`() {
+  fun `phone and bluetooth tab renders dual sim dialer ussd preset contacts recent calls and bluetooth controls`() {
     assertEquals(2, BuildConfig.VERSION_CODE)
     assertEquals("2.0", BuildConfig.VERSION_NAME)
 
     composeTestRule.waitForIdle()
+    com.example.lanfilebox.HostPhoneManager.recordRecentCallForTest(
+      composeTestRule.activity.applicationContext,
+      "*100#",
+      "SIM 1",
+    )
+
     composeTestRule.onNodeWithTag("nav_tab_phone_bt").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("top_bar_title").assertTextEquals("Phone & Bluetooth")
@@ -150,6 +162,12 @@ class LanFileBoxUiTest {
     scrollAndAssertVisible("phone_bt_lazy_list", "phone_dial_input")
     scrollAndAssertVisible("phone_bt_lazy_list", "phone_ussd_preset_button")
     composeTestRule.onNodeWithTag("phone_ussd_preset_button").performClick()
+    composeTestRule.waitForIdle()
+
+    scrollAndAssertVisible("phone_bt_lazy_list", "host_recent_calls_card")
+    scrollAndAssertVisible("phone_bt_lazy_list", "redial_button_0")
+    scrollAndAssertVisible("phone_bt_lazy_list", "clear_call_history_button")
+    composeTestRule.onNodeWithTag("clear_call_history_button").performClick()
     composeTestRule.waitForIdle()
 
     scrollAndAssertVisible("phone_bt_lazy_list", "host_contacts_card")
