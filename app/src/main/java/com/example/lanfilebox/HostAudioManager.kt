@@ -16,6 +16,8 @@ import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
@@ -49,6 +51,9 @@ data class HostAudioStatus(
   val volumePercent: Int = 70,
   val shuffleEnabled: Boolean = false,
   val repeatMode: RepeatMode = RepeatMode.OFF,
+  val sleepTimerActive: Boolean = false,
+  val sleepTimerRemainingSec: Int = 0,
+  val sleepTimerEndsAtMs: Long = 0L,
   val error: String = "",
 )
 
@@ -83,6 +88,9 @@ object HostAudioManager {
   private var mediaSession: MediaSession? = null
   private var mediaActionReceiver: BroadcastReceiver? = null
   private var mediaChannelCreated: Boolean = false
+  private val sleepHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
+  private var sleepRunnable: Runnable? = null
+  private var sleepTimerEndsAtMs: Long = 0L
 
   private val _statusState = MutableStateFlow(HostAudioStatus())
   val statusState: StateFlow<HostAudioStatus> = _statusState.asStateFlow()
@@ -456,9 +464,43 @@ object HostAudioManager {
     }
   }
 
+  fun setSleepTimer(context: Context, minutes: Int): Pair<Int, String> {
+    synchronized(lock) {
+      val appCtx = context.applicationContext
+      appContextRef = appCtx
+      if (minutes < 0 || minutes > 240) {
+        currentError = "Sleep timer must be between 0 and 240 minutes."
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        return 400 to toJson(st, ok = false)
+      }
+      cancelSleepTimerLocked()
+      if (minutes > 0) {
+        val delayMs = minutes * 60_000L
+        sleepTimerEndsAtMs = System.currentTimeMillis() + delayMs
+        val task = Runnable {
+          stop(appCtx, clearQueue = false)
+        }
+        sleepRunnable = task
+        sleepHandler.postDelayed(task, delayMs)
+      }
+      currentError = ""
+      val st = buildStatusLocked(appCtx)
+      _statusState.value = st
+      return 200 to toJson(st, ok = true)
+    }
+  }
+
+  private fun cancelSleepTimerLocked() {
+    sleepRunnable?.let { sleepHandler.removeCallbacks(it) }
+    sleepRunnable = null
+    sleepTimerEndsAtMs = 0L
+  }
+
   fun stop(context: Context? = null, clearQueue: Boolean = false): Pair<Int, String> {
     synchronized(lock) {
       val appCtx = context?.applicationContext ?: appContextRef
+      cancelSleepTimerLocked()
       releasePlayerLocked(appCtx)
       currentState = HostPlaybackState.STOPPED
       currentError = ""
@@ -937,6 +979,13 @@ object HostAudioManager {
         ""
       }
     val volumePct = readVolumePercent(appCtx)
+    val nowMs = System.currentTimeMillis()
+    val remMs = sleepTimerEndsAtMs - nowMs
+    val timerActive = sleepTimerEndsAtMs > 0L && remMs > 0L
+    if (sleepTimerEndsAtMs > 0L && !timerActive) {
+      cancelSleepTimerLocked()
+    }
+    val remSec = if (timerActive) ((remMs + 999L) / 1000L).toInt().coerceAtLeast(1) else 0
     return HostAudioStatus(
       state = currentState,
       trackName = track?.name ?: "",
@@ -948,6 +997,9 @@ object HostAudioManager {
       volumePercent = volumePct,
       shuffleEnabled = shuffleEnabled,
       repeatMode = repeatMode,
+      sleepTimerActive = timerActive,
+      sleepTimerRemainingSec = remSec,
+      sleepTimerEndsAtMs = if (timerActive) sleepTimerEndsAtMs else 0L,
       error = currentError,
     )
   }
@@ -1016,6 +1068,9 @@ object HostAudioManager {
       append(",\"volumePercent\":").append(status.volumePercent)
       append(",\"shuffle\":").append(status.shuffleEnabled)
       append(",\"repeat\":\"").append(repeatToString(status.repeatMode)).append('"')
+      append(",\"sleepTimerActive\":").append(status.sleepTimerActive)
+      append(",\"sleepTimerRemainingSec\":").append(status.sleepTimerRemainingSec)
+      append(",\"sleepTimerEndsAtMs\":").append(status.sleepTimerEndsAtMs)
       append(",\"error\":\"").append(escapeJson(status.error)).append('"')
       append('}')
     }

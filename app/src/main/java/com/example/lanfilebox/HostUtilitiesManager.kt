@@ -623,6 +623,117 @@ object HostUtilitiesManager {
     }
   }
 
+  fun applyVolumeProfile(context: Context, profile: String): Pair<Int, String> {
+    init(context)
+    val appCtx = context.applicationContext
+    val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    if (am == null) {
+      synchronized(lock) {
+        lastError = "Audio service unavailable."
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        return 500 to toJson(st, ok = false)
+      }
+    }
+
+    val cleanProfile = profile.trim().lowercase(Locale.US)
+    val mediaPct: Int
+    val ringPct: Int
+    val alarmPct: Int? // null keeps Alarm unchanged for safety on Mute
+    val desiredRinger: Int
+    val label: String
+
+    when (cleanProfile) {
+      "mute" -> {
+        mediaPct = 0
+        ringPct = 0
+        alarmPct = null
+        desiredRinger = AudioManager.RINGER_MODE_SILENT
+        label = "Mute"
+      }
+      "night" -> {
+        mediaPct = 20
+        ringPct = 20
+        alarmPct = 50
+        desiredRinger = AudioManager.RINGER_MODE_NORMAL
+        label = "Night"
+      }
+      "normal" -> {
+        mediaPct = 55
+        ringPct = 65
+        alarmPct = 75
+        desiredRinger = AudioManager.RINGER_MODE_NORMAL
+        label = "Normal"
+      }
+      "loud" -> {
+        mediaPct = 90
+        ringPct = 100
+        alarmPct = 100
+        desiredRinger = AudioManager.RINGER_MODE_NORMAL
+        label = "Loud"
+      }
+      else -> {
+        synchronized(lock) {
+          lastError = "Unknown volume profile '$profile'."
+          val st = buildStatusLocked(appCtx)
+          _statusState.value = st
+          return 400 to toJson(st, ok = false)
+        }
+      }
+    }
+
+    if (am.isVolumeFixed) {
+      synchronized(lock) {
+        lastError = "Host device volume is fixed by hardware policy."
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        return 400 to toJson(st, ok = false)
+      }
+    }
+
+    fun setStreamPercent(streamType: Int, pct: Int) {
+      val minVol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) am.getStreamMinVolume(streamType) else 0
+      val maxVol = am.getStreamMaxVolume(streamType).coerceAtLeast(1)
+      val target = minVol + Math.round(((maxVol - minVol) * pct.coerceIn(0, 100)) / 100.0).toInt()
+      am.setStreamVolume(streamType, target, 0)
+    }
+
+    val dndGranted = isDndPolicyGranted(appCtx)
+    val notes = ArrayList<String>()
+
+    runCatching { setStreamPercent(AudioManager.STREAM_MUSIC, mediaPct) }
+    if (alarmPct != null) {
+      runCatching { setStreamPercent(AudioManager.STREAM_ALARM, alarmPct) }
+    }
+
+    if (desiredRinger == AudioManager.RINGER_MODE_SILENT) {
+      if (dndGranted) {
+        runCatching { am.ringerMode = AudioManager.RINGER_MODE_SILENT }
+        notes.add("Alarms kept unchanged")
+      } else {
+        runCatching { am.ringerMode = AudioManager.RINGER_MODE_VIBRATE }
+        notes.add("Vibrate set (grant DND Access for full Silent); alarms unchanged")
+      }
+    } else {
+      val ringerOk = runCatching { am.ringerMode = desiredRinger }.isSuccess
+      if (!ringerOk) notes.add("Ringer mode locked by DND")
+      val ringVolOk = runCatching { setStreamPercent(AudioManager.STREAM_RING, ringPct) }.isSuccess
+      if (!ringVolOk && !dndGranted) notes.add("Grant DND Access to adjust Ringtone")
+    }
+
+    val summary =
+      if (notes.isEmpty()) "Applied $label volume profile."
+      else "Applied $label profile — ${notes.joinToString("; ")}."
+
+    synchronized(lock) {
+      lastError = ""
+      lastMessage = summary
+      val st = buildStatusLocked(appCtx)
+      _statusState.value = st
+      return 200 to toJson(st, ok = true)
+    }
+  }
+
   fun sendHostAlert(
     context: Context,
     title: String,

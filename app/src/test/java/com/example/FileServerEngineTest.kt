@@ -210,6 +210,8 @@ class FileServerEngineTest {
               HostAudioManager.cycleRepeat(context)
             method == "POST" && path == "/api/audio/select" ->
               HostAudioManager.selectTrack(context, param("index").toIntOrNull() ?: -1)
+            method == "POST" && path == "/api/audio/sleep-timer" ->
+              HostAudioManager.setSleepTimer(context, param("minutes").toIntOrNull() ?: -1)
             else -> 404 to """{"ok":false,"error":"Unknown audio endpoint"}"""
           }
         },
@@ -259,6 +261,8 @@ class FileServerEngineTest {
                 }
               HostUtilitiesManager.setKeepScreenAwake(context, desired)
             }
+            method == "POST" && path == "/api/host/volume-profile" ->
+              HostUtilitiesManager.applyVolumeProfile(context, param("profile"))
             else -> 404 to """{"ok":false,"error":"Unknown host endpoint"}"""
           }
         },
@@ -456,7 +460,7 @@ class FileServerEngineTest {
     assertTrue("Should include extended telemetry and stream/ringer/alert/screen controls", html.contains("telemetryCard") && html.contains("mediaVolUpBtn") && html.contains("ringerSilentBtn") && html.contains("sendAlertBtn") && html.contains("screenAwakeBtn"))
     assertTrue("Should include new folder and ZIP folder tools", html.contains("newFolderBtn") && html.contains("downloadCurrentZipBtn") && html.contains("downloadFilesZipBtn"))
     assertTrue("Should include 3-tab Web UI navigation and Overview vitals/services/quick-actions/tools", html.contains("tabOverviewBtn") && html.contains("tabFilesBtn") && html.contains("tabControlsBtn") && html.contains("tabOverviewPanel") && html.contains("tabFilesPanel") && html.contains("tabControlsPanel") && html.contains("vitalBatVal") && html.contains("vitalTempVal") && html.contains("vitalCpuVal") && html.contains("vitalRamVal") && html.contains("vitalStoVal") && html.contains("vitalNetVal") && html.contains("svcFilesRow") && html.contains("svcAudioRow") && html.contains("quickTorchTile") && html.contains("quickRingTile") && html.contains("screenAwakeCtrlBtn"))
-    assertTrue("Web UI should allow configuring Built-in vs Host audio playback", html.contains("audioTargetBrowserBtn") && html.contains("audioTargetHostBtn") && html.contains("ctrlAudioTargetBrowserBtn") && html.contains("ctrlAudioTargetHostBtn") && html.contains("viewerPlayOnHostBtn") && html.contains("lanbox_audio_target") && html.contains("data-audio-play") && html.contains("<audio id=\"activeAudioEl\""))
+    assertTrue("Web UI should allow configuring iPad UI vs Host audio playback", html.contains("audioTargetBrowserBtn") && html.contains("audioTargetHostBtn") && html.contains("ctrlAudioTargetBrowserBtn") && html.contains("ctrlAudioTargetHostBtn") && html.contains("viewerPlayOnHostBtn") && html.contains("lanbox_audio_target") && html.contains("data-audio-play") && html.contains("<audio id=\"persistentAudioEl\""))
     assertFalse("Spoken server URL announcer must have no UI", html.contains("announceUrl") || html.contains("Announce URL"))
     assertTrue("Should include diansybextech branding", html.contains("Created by diansybextech"))
     assertTrue("Should pre-render notes.txt", html.contains("notes.txt"))
@@ -1913,5 +1917,114 @@ class FileServerEngineTest {
     assertFalse(js.contains(".includes("))
     assertFalse(js.contains(".startsWith("))
     assertFalse(js.contains("Object.assign"))
+  }
+
+  @Test
+  fun `v3 audio sleep timer sets cancels validates bounds and respects pin lock`() {
+    fun postSleep(body: String): Pair<Int, String> {
+      val conn =
+        (URL("http://127.0.0.1:$port/api/audio/sleep-timer").openConnection() as HttpURLConnection)
+          .apply {
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+          }
+      val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+      return conn.responseCode to stream?.bufferedReader()?.readText().orEmpty()
+    }
+
+    val (setCode, setJson) = postSleep("minutes=15")
+    assertEquals(200, setCode)
+    val setObj = org.json.JSONObject(setJson)
+    assertTrue(setObj.getBoolean("sleepTimerActive"))
+    assertTrue(setObj.getInt("sleepTimerRemainingSec") in 890..900)
+
+    val (cancelCode, cancelJson) = postSleep("minutes=0")
+    assertEquals(200, cancelCode)
+    val cancelObj = org.json.JSONObject(cancelJson)
+    assertFalse(cancelObj.getBoolean("sleepTimerActive"))
+    assertEquals(0, cancelObj.getInt("sleepTimerRemainingSec"))
+
+    val (badCode, _) = postSleep("minutes=999")
+    assertEquals(400, badCode)
+
+    prefs.setPinCode("4321")
+    val (lockedCode, _) = postSleep("minutes=15")
+    assertEquals(401, lockedCode)
+    prefs.clearPinCode()
+  }
+
+  @Test
+  fun `v3 host volume profiles apply valid presets reject unknown and respect pin lock`() {
+    fun postProfile(profile: String): Pair<Int, String> {
+      val conn =
+        (URL("http://127.0.0.1:$port/api/host/volume-profile").openConnection() as HttpURLConnection)
+          .apply {
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            outputStream.use { it.write("profile=$profile".toByteArray(StandardCharsets.UTF_8)) }
+          }
+      val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+      return conn.responseCode to stream?.bufferedReader()?.readText().orEmpty()
+    }
+
+    val (nightCode, nightJson) = postProfile("night")
+    assertEquals(200, nightCode)
+    assertTrue(org.json.JSONObject(nightJson).getBoolean("ok"))
+
+    val (muteCode, muteJson) = postProfile("mute")
+    assertEquals(200, muteCode)
+    assertTrue(org.json.JSONObject(muteJson).getBoolean("ok"))
+
+    val (normalCode, normalJson) = postProfile("normal")
+    assertEquals(200, normalCode)
+    assertTrue(org.json.JSONObject(normalJson).getBoolean("ok"))
+
+    val (loudCode, loudJson) = postProfile("loud")
+    assertEquals(200, loudCode)
+    assertTrue(org.json.JSONObject(loudJson).getBoolean("ok"))
+
+    val (badCode, _) = postProfile("turbo")
+    assertEquals(400, badCode)
+
+    prefs.setPinCode("4321")
+    val (lockedCode, _) = postProfile("night")
+    assertEquals(401, lockedCode)
+    prefs.clearPinCode()
+  }
+
+  @Test
+  fun `v3 web ui includes mini player favorites resume slideshow sleep profiles and reply draft guard`() {
+    val html =
+      WebUiTemplate.buildHtml(
+        currentPath = "/",
+        batteryPercent = 85,
+        isCharging = false,
+        usedText = "10 GB",
+        totalText = "64 GB",
+        freeText = "54 GB",
+        usedPercent = 16,
+        initialItemsJson = "[]",
+      )
+    assertTrue(html.contains("id=\"persistentAudioEl\""))
+    assertTrue(html.contains("id=\"miniPlayerBar\""))
+    assertTrue(html.contains("id=\"miniHandoffBtn\""))
+    assertTrue(html.contains("id=\"miniToggleBtn\""))
+    assertTrue(html.contains("id=\"favFoldersBar\""))
+    assertTrue(html.contains("id=\"pinCurrentFolderBtn\""))
+    assertTrue(html.contains("id=\"viewerSlideshowBtn\""))
+    assertTrue(html.contains("id=\"viewerSlideIntervalSelect\""))
+    assertTrue(html.contains("id=\"viewerStartOverBtn\""))
+    assertTrue(html.contains("id=\"audioSleepSelect\""))
+    assertTrue(html.contains("id=\"volProfileMuteBtn\""))
+    assertTrue(html.contains("id=\"volProfileNightBtn\""))
+    assertTrue(html.contains("id=\"volProfileNormalBtn\""))
+    assertTrue(html.contains("id=\"volProfileLoudBtn\""))
+    assertTrue(html.contains("iPad UI"))
+    assertTrue(html.contains("alertsReplyDrafts"))
+    assertTrue(html.contains("isAlertsReplyFocused"))
+    assertTrue(html.contains("mediaResumeMap"))
   }
 }

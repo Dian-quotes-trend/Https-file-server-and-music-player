@@ -510,6 +510,10 @@ class HttpFileServerService : Service() {
         val index = param("index").toIntOrNull() ?: -1
         HostAudioManager.selectTrack(ctx, index)
       }
+      method == "POST" && path == "/api/audio/sleep-timer" -> {
+        val minutes = param("minutes").toIntOrNull() ?: -1
+        HostAudioManager.setSleepTimer(ctx, minutes)
+      }
       else -> {
         404 to """{"ok":false,"error":"Unknown audio endpoint"}"""
       }
@@ -584,6 +588,9 @@ class HttpFileServerService : Service() {
       }
       method == "POST" && path == "/api/host/ringer" -> {
         HostUtilitiesManager.setRingerMode(ctx, param("mode"))
+      }
+      method == "POST" && path == "/api/host/volume-profile" -> {
+        HostUtilitiesManager.applyVolumeProfile(ctx, param("profile"))
       }
       method == "POST" && path == "/api/host/alert" -> {
         HostUtilitiesManager.sendHostAlert(
