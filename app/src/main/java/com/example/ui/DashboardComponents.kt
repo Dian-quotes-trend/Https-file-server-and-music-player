@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
@@ -58,7 +59,9 @@ import androidx.compose.material.icons.outlined.SettingsEthernet
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -782,6 +785,10 @@ fun PermissionsAndBatteryCard(
   onRequestCamera: () -> Unit,
   onOpenBatterySettings: () -> Unit,
   onOpenDndSettings: () -> Unit = {},
+  onOpenNotificationListenerSettings: () -> Unit = {},
+  onRequestSms: () -> Unit = {},
+  onRequestLocation: () -> Unit = {},
+  onOpenWriteSettings: () -> Unit = {},
 ) {
   ElevatedCard(
     modifier = Modifier.fillMaxWidth(),
@@ -837,6 +844,52 @@ fun PermissionsAndBatteryCard(
         actionLabel = if (uiState.hostUtilities.dndPolicyGranted) "Granted" else "Configure",
         onClick = onOpenDndSettings,
         testTag = "dnd_permission_button",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      PermissionActionRow(
+        icon = Icons.Outlined.NotificationsActive,
+        title =
+          stringResource(R.string.label_notification_listener) +
+            if (uiState.notificationListenerGranted) " (${uiState.notificationCount})" else "",
+        granted = uiState.notificationListenerGranted,
+        actionLabel = if (uiState.notificationListenerGranted) "Enabled" else "Enable",
+        onClick = onOpenNotificationListenerSettings,
+        testTag = "notification_listener_button",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      PermissionActionRow(
+        icon = Icons.Outlined.Sms,
+        title = stringResource(R.string.label_sms_access),
+        granted = uiState.smsPermissionGranted,
+        actionLabel = if (uiState.smsPermissionGranted) "Allowed" else "Grant",
+        onClick = onRequestSms,
+        testTag = "sms_permission_button",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      PermissionActionRow(
+        icon = Icons.Outlined.LocationOn,
+        title = stringResource(R.string.label_location_access),
+        granted = uiState.locationPermissionGranted,
+        actionLabel = if (uiState.locationPermissionGranted) "Allowed" else "Grant",
+        onClick = onRequestLocation,
+        testTag = "location_permission_button",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      PermissionActionRow(
+        icon = Icons.Outlined.Tune,
+        title = stringResource(R.string.label_write_settings),
+        granted = uiState.writeSettingsGranted,
+        actionLabel = if (uiState.writeSettingsGranted) "Enabled" else "Configure",
+        onClick = onOpenWriteSettings,
+        testTag = "write_settings_button",
       )
 
       HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)

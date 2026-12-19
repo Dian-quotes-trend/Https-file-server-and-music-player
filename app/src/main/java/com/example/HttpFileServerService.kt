@@ -26,9 +26,14 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.lanfilebox.FileServerEngine
+import com.example.lanfilebox.HostAppsManager
 import com.example.lanfilebox.HostAudioManager
 import com.example.lanfilebox.HostBluetoothManager
+import com.example.lanfilebox.HostDisplayManager
+import com.example.lanfilebox.HostLocationManager
+import com.example.lanfilebox.HostNotificationManager
 import com.example.lanfilebox.HostPhoneManager
+import com.example.lanfilebox.HostSmsManager
 import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.LanPinAuthenticator
 import com.example.lanfilebox.ServerAddressAnnouncer
@@ -36,6 +41,8 @@ import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.ThumbnailManager
 import com.example.lanfilebox.WebUiTemplate
 import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
 
 class HttpFileServerService : Service() {
 
@@ -320,6 +327,24 @@ class HttpFileServerService : Service() {
         },
         onBluetoothApi = { method, path, queryParams, bodyParams ->
           handleBluetoothApi(method, path, queryParams, bodyParams)
+        },
+        onNotificationsApi = { method, path, queryParams, bodyParams ->
+          handleNotificationsApi(method, path, queryParams, bodyParams)
+        },
+        onSmsApi = { method, path, queryParams, bodyParams ->
+          handleSmsApi(method, path, queryParams, bodyParams)
+        },
+        onDisplayApi = { method, path, queryParams, bodyParams ->
+          handleDisplayApi(method, path, queryParams, bodyParams)
+        },
+        onAppsApi = { method, path, queryParams, bodyParams ->
+          handleAppsApi(method, path, queryParams, bodyParams)
+        },
+        onLocationApi = { method, path, queryParams, bodyParams ->
+          handleLocationApi(method, path, queryParams, bodyParams)
+        },
+        onAdminApi = { method, path, queryParams, bodyParams ->
+          handleAdminApi(method, path, queryParams, bodyParams)
         },
         pinAuthenticator = pinAuthenticator,
       )
@@ -610,10 +635,227 @@ class HttpFileServerService : Service() {
       method == "POST" && path == "/api/phone/history/clear" -> {
         HostPhoneManager.clearCallHistory(ctx)
       }
+      method == "GET" && path == "/api/phone/call-logs" -> {
+        200 to HostPhoneManager.getTodayCallLogsJson(ctx, param("type"))
+      }
+      method == "GET" && path == "/api/phone/host-contacts" -> {
+        val offset = param("offset").toIntOrNull() ?: 0
+        val limit = param("limit").toIntOrNull() ?: 100
+        200 to HostPhoneManager.searchHostContactsJson(ctx, param("q"), offset, limit)
+      }
       else -> {
         404 to """{"ok":false,"error":"Unknown phone endpoint"}"""
       }
     }
+  }
+
+  private fun handleNotificationsApi(
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+    val ctx = applicationContext
+    return when {
+      method == "GET" && path == "/api/notifications" -> {
+        val clearableOnly = param("clearable") == "1" || param("clearable").equals("true", ignoreCase = true)
+        200 to HostNotificationManager.getStatusJson(ctx, param("q"), param("pkg"), clearableOnly)
+      }
+      method == "POST" && path == "/api/notifications/dismiss" -> {
+        HostNotificationManager.dismissByKey(ctx, param("key"))
+      }
+      method == "POST" && path == "/api/notifications/clear" -> {
+        HostNotificationManager.clearDismissible(ctx)
+      }
+      method == "POST" && path == "/api/notifications/action" -> {
+        val idx = param("index").toIntOrNull() ?: -1
+        val reply = bodyParams["reply"] ?: queryParams["reply"]
+        HostNotificationManager.triggerAction(ctx, param("key"), idx, reply)
+      }
+      else -> {
+        404 to """{"ok":false,"error":"Unknown notifications endpoint"}"""
+      }
+    }
+  }
+
+  private fun handleSmsApi(
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+    val ctx = applicationContext
+    return when {
+      method == "GET" && path == "/api/sms/inbox" -> {
+        val offset = param("offset").toIntOrNull() ?: 0
+        val limit = param("limit").toIntOrNull() ?: 50
+        HostSmsManager.getSmsInboxJson(ctx, param("q"), offset, limit)
+      }
+      method == "POST" && path == "/api/sms/send" -> {
+        val simId = HostSmsManager.resolveSubscriptionId(ctx, param("simId"))
+        HostSmsManager.sendSms(ctx, param("number"), param("body"), simId)
+      }
+      else -> {
+        404 to """{"ok":false,"error":"Unknown SMS endpoint"}"""
+      }
+    }
+  }
+
+  private fun handleDisplayApi(
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+    val ctx = applicationContext
+    return when {
+      method == "GET" && path == "/api/display/status" -> {
+        200 to HostDisplayManager.getStatusJson(ctx)
+      }
+      method == "POST" && path == "/api/display/brightness" -> {
+        val percent = param("percent").toIntOrNull()
+        val auto =
+          when (param("auto").lowercase()) {
+            "1", "true" -> true
+            "0", "false" -> false
+            else -> null
+          }
+        HostDisplayManager.setBrightness(ctx, percent, auto)
+      }
+      method == "POST" && path == "/api/display/rotate" -> {
+        val enabled =
+          when (param("enabled").lowercase()) {
+            "1", "true" -> true
+            "0", "false" -> false
+            else -> !HostDisplayManager.getStatus(ctx).autoRotate
+          }
+        HostDisplayManager.setAutoRotate(ctx, enabled)
+      }
+      method == "POST" && path == "/api/display/timeout" -> {
+        val timeoutMs = param("timeoutMs").toIntOrNull() ?: -1
+        HostDisplayManager.setScreenTimeout(ctx, timeoutMs)
+      }
+      else -> {
+        404 to """{"ok":false,"error":"Unknown display endpoint"}"""
+      }
+    }
+  }
+
+  private fun handleAppsApi(
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+    val ctx = applicationContext
+    return when {
+      method == "GET" && path == "/api/apps/list" -> {
+        val includeSystem = param("system") != "0" && !param("system").equals("false", ignoreCase = true)
+        200 to HostAppsManager.getInstalledAppsJson(ctx, param("q"), includeSystem)
+      }
+      method == "POST" && path == "/api/apps/launch" -> {
+        HostAppsManager.launchApp(ctx, param("packageName"))
+      }
+      else -> {
+        404 to """{"ok":false,"error":"Unknown apps endpoint"}"""
+      }
+    }
+  }
+
+  private fun handleLocationApi(
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    val refresh = (bodyParams["refresh"] ?: queryParams["refresh"]) == "1"
+    return HostLocationManager.getLocationJson(applicationContext, refresh)
+  }
+
+  private fun handleAdminApi(
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+    return when {
+      method == "GET" && path == "/api/admin/status" -> {
+        200 to buildAdminStatusJson()
+      }
+      method == "POST" && path == "/api/admin/locks" -> {
+        val wakeParam = param("wake").lowercase()
+        val wifiParam = param("wifi").lowercase()
+        val screenParam = param("screen").lowercase()
+        if (wakeParam == "1" || wakeParam == "true") prefs.setKeepCpuAwakeEnabled(true)
+        if (wakeParam == "0" || wakeParam == "false") prefs.setKeepCpuAwakeEnabled(false)
+        if (wifiParam == "1" || wifiParam == "true") prefs.setKeepWifiHighPerfEnabled(true)
+        if (wifiParam == "0" || wifiParam == "false") prefs.setKeepWifiHighPerfEnabled(false)
+        if (screenParam == "1" || screenParam == "true") prefs.setKeepScreenAwakeEnabled(true)
+        if (screenParam == "0" || screenParam == "false") prefs.setKeepScreenAwakeEnabled(false)
+        mainHandler.post { applyPowerAndWifiLocks() }
+        200 to buildAdminStatusJson(message = "Server locks updated.")
+      }
+      method == "POST" && path == "/api/admin/battery" -> {
+        val thresholdParam = param("threshold").toIntOrNull()
+        val actionParam = param("action").trim()
+        if (thresholdParam != null) {
+          prefs.setLowBatteryThresholdPercent(thresholdParam)
+        }
+        if (actionParam.isNotEmpty()) {
+          prefs.setLowBatteryAction(actionParam)
+        }
+        200 to buildAdminStatusJson(message = "Battery rule updated.")
+      }
+      method == "POST" && path == "/api/admin/restart" -> {
+        mainHandler.postDelayed({ restartService(applicationContext) }, 350L)
+        200 to buildAdminStatusJson(message = "Restarting LAN FileBox server...")
+      }
+      else -> {
+        404 to """{"ok":false,"error":"Unknown admin endpoint"}"""
+      }
+    }
+  }
+
+  private fun buildAdminStatusJson(message: String = ""): String {
+    val runtime = ServerRuntimeBus.state.value
+    val obj = JSONObject()
+    obj.put("ok", true)
+    obj.put("versionName", BuildConfig.VERSION_NAME)
+    obj.put("versionCode", BuildConfig.VERSION_CODE)
+    obj.put("status", runtime.status.name)
+    obj.put("port", runtime.port)
+    obj.put("primaryUrl", runtime.primaryUrl)
+    obj.put("requestsHandled", runtime.requestsHandled)
+    obj.put("bytesServed", runtime.bytesServed)
+    obj.put("uptimeMs", runtime.currentUptimeMs())
+    obj.put("keepCpuAwake", prefs.isKeepCpuAwakeEnabled())
+    obj.put("keepWifiHighPerf", prefs.isKeepWifiHighPerfEnabled())
+    obj.put("keepScreenAwake", prefs.isKeepScreenAwakeEnabled())
+    obj.put("wakeLockHeld", runtime.wakeLockHeld)
+    obj.put("wifiLockHeld", runtime.wifiLockHeld)
+    obj.put("screenWakeLockHeld", runtime.screenWakeLockHeld)
+    obj.put("pinLockEnabled", prefs.isPinLockActive())
+    obj.put("lowBatteryThresholdPercent", prefs.getLowBatteryThresholdPercent())
+    obj.put("lowBatteryAction", prefs.getLowBatteryAction())
+    if (message.isNotEmpty()) obj.put("message", message)
+
+    val logsArr = JSONArray()
+    for (entry in runtime.recentRequests) {
+      val row = JSONObject()
+      row.put("time", entry.time)
+      row.put("method", entry.method)
+      row.put("path", entry.path)
+      row.put("statusCode", entry.statusCode)
+      row.put("bytes", entry.bytes)
+      logsArr.put(row)
+    }
+    obj.put("recentRequests", logsArr)
+    return obj.toString()
   }
 
   private fun handleBluetoothApi(
@@ -850,7 +1092,7 @@ class HttpFileServerService : Service() {
             }
         }
         if (wakeLock?.isHeld == false) {
-          wakeLock?.acquire()
+          wakeLock?.acquire(24L * 60L * 60L * 1000L)
         }
       } else {
         if (wakeLock?.isHeld == true) {
@@ -872,7 +1114,7 @@ class HttpFileServerService : Service() {
             ).apply { setReferenceCounted(false) }
         }
         if (screenWakeLock?.isHeld == false) {
-          screenWakeLock?.acquire()
+          screenWakeLock?.acquire(24L * 60L * 60L * 1000L)
         }
       } else {
         if (screenWakeLock?.isHeld == true) {

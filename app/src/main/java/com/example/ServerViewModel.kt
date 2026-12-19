@@ -14,9 +14,13 @@ import com.example.lanfilebox.HostAudioManager
 import com.example.lanfilebox.HostAudioStatus
 import com.example.lanfilebox.HostBluetoothManager
 import com.example.lanfilebox.HostBluetoothStatus
+import com.example.lanfilebox.HostDisplayManager
+import com.example.lanfilebox.HostLocationManager
+import com.example.lanfilebox.HostNotificationManager
 import com.example.lanfilebox.HostPhoneManager
 import com.example.lanfilebox.HostPhoneStatus
 import com.example.lanfilebox.HostPlaybackState
+import com.example.lanfilebox.HostSmsManager
 import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.HostUtilitiesStatus
 import java.io.File
@@ -39,7 +43,12 @@ data class MainUiState(
   val portError: String? = null,
   val storagePermissionGranted: Boolean = false,
   val notificationPermissionGranted: Boolean = true,
+  val notificationListenerGranted: Boolean = false,
+  val notificationCount: Int = 0,
   val cameraPermissionGranted: Boolean = false,
+  val smsPermissionGranted: Boolean = false,
+  val locationPermissionGranted: Boolean = false,
+  val writeSettingsGranted: Boolean = false,
   val batteryOptimizationIgnored: Boolean = false,
   val showQrCode: Boolean = true,
   val showSetupGuide: Boolean = false,
@@ -102,6 +111,16 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(hostBluetooth = bt) }
       }
     }
+    viewModelScope.launch {
+      HostNotificationManager.state.collect { snap ->
+        _uiState.update {
+          it.copy(
+            notificationListenerGranted = snap.accessGranted,
+            notificationCount = snap.items.size,
+          )
+        }
+      }
+    }
     ensureAutoStartedOnLaunch()
     viewModelScope.launch {
       while (isActive) {
@@ -141,7 +160,11 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
       portInput = settings.port.toString(),
       storagePermissionGranted = checkStoragePermission(),
       notificationPermissionGranted = checkNotificationPermission(),
+      notificationListenerGranted = HostNotificationManager.isAccessGranted(appContext),
       cameraPermissionGranted = checkCameraPermission(),
+      smsPermissionGranted = HostSmsManager.hasSmsPermissions(appContext),
+      locationPermissionGranted = HostLocationManager.hasLocationPermission(appContext),
+      writeSettingsGranted = HostDisplayManager.canWriteSettings(appContext),
       batteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
       rootPresets = buildRootPresets(),
     )
@@ -154,6 +177,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     HostUtilitiesManager.refreshStatus(appContext)
     HostPhoneManager.refreshStatus(appContext)
     HostBluetoothManager.refreshStatus(appContext)
+    val notifSnap = HostNotificationManager.refreshSnapshot(appContext)
     _uiState.update {
       it.copy(
         settings = currentSettings,
@@ -161,7 +185,12 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         discoveredIps = ips,
         storagePermissionGranted = checkStoragePermission(),
         notificationPermissionGranted = checkNotificationPermission(),
+        notificationListenerGranted = notifSnap.accessGranted,
+        notificationCount = notifSnap.items.size,
         cameraPermissionGranted = checkCameraPermission(),
+        smsPermissionGranted = HostSmsManager.hasSmsPermissions(appContext),
+        locationPermissionGranted = HostLocationManager.hasLocationPermission(appContext),
+        writeSettingsGranted = HostDisplayManager.canWriteSettings(appContext),
         batteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
       )
     }

@@ -1,12 +1,25 @@
 package com.example.lanfilebox
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaMetadata
 import android.media.MediaPlayer
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Build
 import android.os.PowerManager
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +57,12 @@ object HostAudioManager {
   private const val MAX_SCAN_TRACKS = 500
   private const val MAX_SCAN_DEPTH = 8
   private const val DEFAULT_SEEK_STEP_MS = 15_000
+  private const val MEDIA_CHANNEL_ID = "lan_filebox_media_channel"
+  private const val MEDIA_NOTIFICATION_ID = 4085
+  private const val ACTION_MEDIA_PREV = "com.example.lanfilebox.MEDIA_PREV"
+  private const val ACTION_MEDIA_TOGGLE = "com.example.lanfilebox.MEDIA_TOGGLE"
+  private const val ACTION_MEDIA_NEXT = "com.example.lanfilebox.MEDIA_NEXT"
+  private const val ACTION_MEDIA_STOP = "com.example.lanfilebox.MEDIA_STOP"
 
   private val audioExtensions =
     setOf("mp3", "m4a", "aac", "wav", "ogg", "flac", "opus")
@@ -61,9 +80,31 @@ object HostAudioManager {
   private var cachedDurationMs: Int = 0
   private var appContextRef: Context? = null
   private var focusRequest: AudioFocusRequest? = null
+  private var mediaSession: MediaSession? = null
+  private var mediaActionReceiver: BroadcastReceiver? = null
+  private var mediaChannelCreated: Boolean = false
 
   private val _statusState = MutableStateFlow(HostAudioStatus())
   val statusState: StateFlow<HostAudioStatus> = _statusState.asStateFlow()
+
+  fun isMediaSessionActive(): Boolean = synchronized(lock) { mediaSession?.isActive == true }
+
+  fun dispatchMediaButtonAction(context: Context, action: String) {
+    val appCtx = context.applicationContext
+    when (action) {
+      "play" -> resume(appCtx)
+      "pause" -> pause(appCtx)
+      "toggle" -> {
+        val root = synchronized(lock) { activeRootDir } ?: appCtx.filesDir
+        toggle(appCtx, root, root)
+      }
+      "next" -> next(appCtx)
+      "prev", "previous" -> previous(appCtx)
+      "ff", "forward" -> seekBy(appCtx, DEFAULT_SEEK_STEP_MS)
+      "rew", "rewind", "back" -> seekBy(appCtx, -DEFAULT_SEEK_STEP_MS)
+      "stop" -> stop(appCtx, clearQueue = false)
+    }
+  }
 
   private val focusListener =
     AudioManager.OnAudioFocusChangeListener { focusChange ->
@@ -193,6 +234,7 @@ object HostAudioManager {
       currentError = ""
       val st = buildStatusLocked(appCtx)
       _statusState.value = st
+      syncMediaSessionLocked(appCtx, st)
       return 200 to toJson(st, ok = true)
     }
   }
@@ -266,6 +308,7 @@ object HostAudioManager {
       currentError = ""
       val st = buildStatusLocked(appCtx)
       _statusState.value = st
+      syncMediaSessionLocked(appCtx, st)
       return 200 to toJson(st, ok = true)
     }
   }
@@ -288,6 +331,7 @@ object HostAudioManager {
       currentError = ""
       val st = buildStatusLocked(appCtx)
       _statusState.value = st
+      syncMediaSessionLocked(appCtx, st)
       return 200 to toJson(st, ok = true)
     }
   }
@@ -426,6 +470,11 @@ object HostAudioManager {
       }
       val st = buildStatusLocked(appCtx)
       _statusState.value = st
+      if (clearQueue) {
+        releaseMediaSessionLocked(appCtx)
+      } else if (appCtx != null) {
+        syncMediaSessionLocked(appCtx, st)
+      }
       return 200 to toJson(st, ok = true)
     }
   }
@@ -453,6 +502,7 @@ object HostAudioManager {
       currentError = ""
       val st = buildStatusLocked(appCtx)
       _statusState.value = st
+      syncMediaSessionLocked(appCtx, st)
       200 to toJson(st, ok = true)
     } catch (e: Exception) {
       currentError = e.message ?: "Unable to resume playback"
@@ -531,6 +581,7 @@ object HostAudioManager {
       currentError = ""
       val st = buildStatusLocked(appCtx)
       _statusState.value = st
+      syncMediaSessionLocked(appCtx, st)
       200 to toJson(st, ok = true)
     } catch (e: Exception) {
       runCatching { player.release() }
@@ -607,7 +658,273 @@ object HostAudioManager {
   }
 
   private fun publishLocked(appCtx: Context?) {
-    _statusState.value = buildStatusLocked(appCtx)
+    val st = buildStatusLocked(appCtx)
+    _statusState.value = st
+    if (appCtx != null) {
+      syncMediaSessionLocked(appCtx, st)
+    }
+  }
+
+  private fun ensureMediaSessionLocked(appCtx: Context): MediaSession? {
+    mediaSession?.let { return it }
+    return runCatching {
+      val session =
+        MediaSession(appCtx, "LANFileBoxAudio").apply {
+          setCallback(
+            object : MediaSession.Callback() {
+              override fun onPlay() {
+                dispatchMediaButtonAction(appCtx, "play")
+              }
+
+              override fun onPause() {
+                dispatchMediaButtonAction(appCtx, "pause")
+              }
+
+              override fun onSkipToNext() {
+                dispatchMediaButtonAction(appCtx, "next")
+              }
+
+              override fun onSkipToPrevious() {
+                dispatchMediaButtonAction(appCtx, "prev")
+              }
+
+              override fun onFastForward() {
+                dispatchMediaButtonAction(appCtx, "ff")
+              }
+
+              override fun onRewind() {
+                dispatchMediaButtonAction(appCtx, "rew")
+              }
+
+              override fun onSeekTo(pos: Long) {
+                seekTo(appCtx, pos.toInt().coerceAtLeast(0))
+              }
+
+              override fun onStop() {
+                dispatchMediaButtonAction(appCtx, "stop")
+              }
+            }
+          )
+        }
+      mediaSession = session
+      registerMediaActionReceiverLocked(appCtx)
+      session
+    }.getOrNull()
+  }
+
+  private fun registerMediaActionReceiverLocked(appCtx: Context) {
+    if (mediaActionReceiver != null) return
+    val receiver =
+      object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+          val action = intent?.action ?: return
+          when (action) {
+            ACTION_MEDIA_PREV -> dispatchMediaButtonAction(appCtx, "prev")
+            ACTION_MEDIA_TOGGLE -> dispatchMediaButtonAction(appCtx, "toggle")
+            ACTION_MEDIA_NEXT -> dispatchMediaButtonAction(appCtx, "next")
+            ACTION_MEDIA_STOP -> dispatchMediaButtonAction(appCtx, "stop")
+          }
+        }
+      }
+    val filter =
+      IntentFilter().apply {
+        addAction(ACTION_MEDIA_PREV)
+        addAction(ACTION_MEDIA_TOGGLE)
+        addAction(ACTION_MEDIA_NEXT)
+        addAction(ACTION_MEDIA_STOP)
+      }
+    runCatching {
+      ContextCompat.registerReceiver(
+        appCtx,
+        receiver,
+        filter,
+        ContextCompat.RECEIVER_NOT_EXPORTED,
+      )
+      mediaActionReceiver = receiver
+    }
+  }
+
+  private fun ensureMediaChannelLocked(appCtx: Context) {
+    if (mediaChannelCreated || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    runCatching {
+      val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+      val channel =
+        NotificationChannel(
+            MEDIA_CHANNEL_ID,
+            appCtx.getString(R.string.media_notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
+          )
+          .apply {
+            description = appCtx.getString(R.string.media_notification_channel_desc)
+            setShowBadge(false)
+          }
+      nm.createNotificationChannel(channel)
+      mediaChannelCreated = true
+    }
+  }
+
+  private fun syncMediaSessionLocked(appCtx: Context, status: HostAudioStatus) {
+    val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    if (status.state == HostPlaybackState.STOPPED) {
+      mediaSession?.let { session ->
+        runCatching {
+          session.setPlaybackState(
+            PlaybackState.Builder()
+              .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE)
+              .setState(PlaybackState.STATE_STOPPED, 0L, 0f)
+              .build()
+          )
+          session.isActive = false
+        }
+      }
+      runCatching { nm?.cancel(MEDIA_NOTIFICATION_ID) }
+      return
+    }
+
+    val session = ensureMediaSessionLocked(appCtx) ?: return
+    val track = queue.getOrNull(queueIndex)
+    val cleanTitle =
+      status.trackName.substringBeforeLast('.').ifBlank { "Host Audio" }
+    val folderSubtitle =
+      track?.parentFile?.name?.ifBlank { "LAN FileBox Audio" } ?: "LAN FileBox Audio"
+    val queueLabel =
+      if (status.queueCount > 0 && status.queueIndex >= 0) {
+        "Track ${status.queueIndex + 1} of ${status.queueCount}"
+      } else {
+        "LAN FileBox"
+      }
+
+    val pbState =
+      if (status.state == HostPlaybackState.PLAYING) {
+        PlaybackState.STATE_PLAYING
+      } else {
+        PlaybackState.STATE_PAUSED
+      }
+    val actionsMask =
+      PlaybackState.ACTION_PLAY or
+        PlaybackState.ACTION_PAUSE or
+        PlaybackState.ACTION_PLAY_PAUSE or
+        PlaybackState.ACTION_SKIP_TO_NEXT or
+        PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+        PlaybackState.ACTION_STOP or
+        PlaybackState.ACTION_SEEK_TO or
+        PlaybackState.ACTION_FAST_FORWARD or
+        PlaybackState.ACTION_REWIND
+
+    runCatching {
+      session.setMetadata(
+        MediaMetadata.Builder()
+          .putString(MediaMetadata.METADATA_KEY_TITLE, cleanTitle)
+          .putString(MediaMetadata.METADATA_KEY_ARTIST, folderSubtitle)
+          .putString(MediaMetadata.METADATA_KEY_ALBUM, queueLabel)
+          .putLong(MediaMetadata.METADATA_KEY_DURATION, status.durationMs.toLong().coerceAtLeast(0L))
+          .build()
+      )
+      session.setPlaybackState(
+        PlaybackState.Builder()
+          .setActions(actionsMask)
+          .setState(
+            pbState,
+            status.positionMs.toLong().coerceAtLeast(0L),
+            if (status.state == HostPlaybackState.PLAYING) 1f else 0f,
+          )
+          .build()
+      )
+      session.isActive = true
+    }
+
+    if (nm != null) {
+      ensureMediaChannelLocked(appCtx)
+      runCatching {
+        val openIntent =
+          Intent(appCtx, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+          }
+        val openPending =
+          PendingIntent.getActivity(
+            appCtx,
+            10,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+          )
+        fun actionPending(action: String, reqCode: Int): PendingIntent {
+          val i = Intent(action).apply { setPackage(appCtx.packageName) }
+          return PendingIntent.getBroadcast(
+            appCtx,
+            reqCode,
+            i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+          )
+        }
+        val isPlaying = status.state == HostPlaybackState.PLAYING
+        val builder =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(appCtx, MEDIA_CHANNEL_ID)
+          } else {
+            @Suppress("DEPRECATION") Notification.Builder(appCtx)
+          }
+        builder
+          .setSmallIcon(R.drawable.ic_launcher_foreground)
+          .setContentTitle(cleanTitle)
+          .setContentText("$folderSubtitle • $queueLabel")
+          .setContentIntent(openPending)
+          .setOngoing(isPlaying)
+          .setOnlyAlertOnce(true)
+          .setVisibility(Notification.VISIBILITY_PUBLIC)
+          .addAction(
+            Notification.Action.Builder(
+              android.R.drawable.ic_media_previous,
+              "Previous",
+              actionPending(ACTION_MEDIA_PREV, 11),
+            ).build()
+          )
+          .addAction(
+            Notification.Action.Builder(
+              if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+              if (isPlaying) "Pause" else "Play",
+              actionPending(ACTION_MEDIA_TOGGLE, 12),
+            ).build()
+          )
+          .addAction(
+            Notification.Action.Builder(
+              android.R.drawable.ic_media_next,
+              "Next",
+              actionPending(ACTION_MEDIA_NEXT, 13),
+            ).build()
+          )
+          .addAction(
+            Notification.Action.Builder(
+              android.R.drawable.ic_menu_close_clear_cancel,
+              "Stop",
+              actionPending(ACTION_MEDIA_STOP, 14),
+            ).build()
+          )
+          .setStyle(
+            Notification.MediaStyle()
+              .setMediaSession(session.sessionToken)
+              .setShowActionsInCompactView(0, 1, 2)
+          )
+        nm.notify(MEDIA_NOTIFICATION_ID, builder.build())
+      }
+    }
+  }
+
+  private fun releaseMediaSessionLocked(appCtx: Context?) {
+    if (appCtx != null) {
+      val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+      runCatching { nm?.cancel(MEDIA_NOTIFICATION_ID) }
+      mediaActionReceiver?.let { receiver ->
+        runCatching { appCtx.unregisterReceiver(receiver) }
+      }
+    }
+    mediaActionReceiver = null
+    mediaSession?.let { session ->
+      runCatching {
+        session.isActive = false
+        session.release()
+      }
+    }
+    mediaSession = null
   }
 
   private fun buildStatusLocked(appCtx: Context?): HostAudioStatus {

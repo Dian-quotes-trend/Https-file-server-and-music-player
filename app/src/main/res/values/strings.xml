@@ -1,7 +1,5 @@
 <resources>
     <string name="app_name">LAN FileBox</string>
-    <string name="server_title">LAN FileBox Server</string>
-    <string name="server_subtitle">Created by diansybextech</string>
     <string name="brand_credit">Created by diansybextech</string>
     <string name="status_running">Server Online</string>
     <string name="status_stopped">Server Stopped</string>
@@ -38,7 +36,6 @@
     <string name="desc_screen_awake">Keep the host display lit while the server runs so Safari controls stay responsive</string>
     <string name="label_dnd_access">Do Not Disturb Access</string>
     <string name="action_dismiss">Dismiss</string>
-    <string name="section_telemetry">Host System Telemetry</string>
     <string name="status_running_short">Online</string>
     <string name="status_stopped_short">Stopped</string>
     <string name="nav_overview">Overview</string>
@@ -62,4 +59,12 @@
     <string name="section_low_battery">Low-Battery Auto-Stop</string>
     <string name="desc_low_battery">Automatically protect battery when unplugged below threshold</string>
     <string name="section_recent_calls">Recent Dialed</string>
+    <string name="notification_listener_label">LAN FileBox Alerts Bridge</string>
+    <string name="media_notification_channel_name">LAN FileBox Media Controls</string>
+    <string name="media_notification_channel_desc">Playback controls for host audio player and Bluetooth AVRCP buttons</string>
+    <string name="label_notification_listener">Notification Listener Access</string>
+    <string name="section_today_calls">Today\'s Call Log</string>
+    <string name="label_sms_access">SMS Inbox &amp; Send Access</string>
+    <string name="label_location_access">GPS Location Access</string>
+    <string name="label_write_settings">Modify System Settings</string>
 </resources>

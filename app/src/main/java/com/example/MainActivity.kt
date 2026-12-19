@@ -87,6 +87,7 @@ import com.example.ui.HostBluetoothCard
 import com.example.ui.HostContactsCard
 import com.example.ui.HostPhoneDialerCard
 import com.example.ui.HostRecentCallsCard
+import com.example.ui.HostTodayCallsCard
 import com.example.ui.HostUtilitiesCard
 import com.example.ui.LanSecurityAndBatteryCard
 import com.example.ui.OverviewHeroCard
@@ -241,6 +242,11 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
       viewModel.refreshEnvironment()
     }
 
+  val directoryPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+      viewModel.refreshEnvironment()
+    }
+
   val btPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
       viewModel.refreshEnvironment()
@@ -276,6 +282,34 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
       arrayOf(
         Manifest.permission.CALL_PHONE,
         Manifest.permission.READ_PHONE_STATE,
+        Manifest.permission.READ_CALL_LOG,
+        Manifest.permission.READ_CONTACTS,
+      )
+    )
+  }
+
+  fun requestCallLogPermission() {
+    directoryPermissionLauncher.launch(arrayOf(Manifest.permission.READ_CALL_LOG))
+  }
+
+  fun requestContactsPermission() {
+    directoryPermissionLauncher.launch(arrayOf(Manifest.permission.READ_CONTACTS))
+  }
+
+  fun requestSmsPermissions() {
+    directoryPermissionLauncher.launch(
+      arrayOf(
+        Manifest.permission.READ_SMS,
+        Manifest.permission.SEND_SMS,
+      )
+    )
+  }
+
+  fun requestLocationPermissions() {
+    directoryPermissionLauncher.launch(
+      arrayOf(
+        Manifest.permission.ACCESS_FINE_LOCATION,
+        Manifest.permission.ACCESS_COARSE_LOCATION,
       )
     )
   }
@@ -322,14 +356,10 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
       }
     } else {
       val perms =
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
-          arrayOf(
-            Manifest.permission.READ_EXTERNAL_STORAGE,
-            Manifest.permission.WRITE_EXTERNAL_STORAGE,
-          )
-        } else {
-          arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
+        arrayOf(
+          Manifest.permission.READ_EXTERNAL_STORAGE,
+          Manifest.permission.WRITE_EXTERNAL_STORAGE,
+        )
       legacyStorageLauncher.launch(perms)
     }
   }
@@ -360,14 +390,7 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
   }
 
   fun openDndPolicySettings() {
-    val intent =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
-      } else {
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-          data = Uri.parse("package:${context.packageName}")
-        }
-      }
+    val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
     val fallbackIntent =
       Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
         data = Uri.parse("package:${context.packageName}")
@@ -375,6 +398,35 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
     runCatching { context.startActivity(intent) }.onFailure {
       runCatching { context.startActivity(fallbackIntent) }.onFailure {
         showToastMessage("Open system Do Not Disturb access settings for LAN FileBox.")
+      }
+    }
+  }
+
+  fun openNotificationListenerSettings() {
+    val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+    val fallbackIntent =
+      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.parse("package:${context.packageName}")
+      }
+    runCatching { context.startActivity(intent) }.onFailure {
+      runCatching { context.startActivity(fallbackIntent) }.onFailure {
+        showToastMessage("Open system Notification Access settings to enable LAN FileBox Alerts Bridge.")
+      }
+    }
+  }
+
+  fun openWriteSettings() {
+    val intent =
+      Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS).apply {
+        data = Uri.parse("package:${context.packageName}")
+      }
+    val fallbackIntent =
+      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.parse("package:${context.packageName}")
+      }
+    runCatching { context.startActivity(intent) }.onFailure {
+      runCatching { context.startActivity(fallbackIntent) }.onFailure {
+        showToastMessage("Open system Settings to allow modifying display settings.")
       }
     }
   }
@@ -632,6 +684,17 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                   )
                 }
                 item {
+                  HostTodayCallsCard(
+                    callLogPermissionGranted = uiState.hostPhone.callLogPermissionGranted,
+                    todayCallLogs = uiState.hostPhone.todayCallLogs,
+                    selectedSimId = uiState.hostPhone.selectedSimId,
+                    onRequestCallLogPermission = ::requestCallLogPermission,
+                    onDialNumber = { num, simId ->
+                      viewModel.dialPhoneNumber(num, simId)
+                    },
+                  )
+                }
+                item {
                   HostRecentCallsCard(
                     recentCalls = uiState.hostPhone.recentCalls,
                     selectedSimId = uiState.hostPhone.selectedSimId,
@@ -648,6 +711,8 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                   HostContactsCard(
                     contacts = uiState.hostPhone.contacts,
                     selectedSimId = uiState.hostPhone.selectedSimId,
+                    contactsPermissionGranted = uiState.hostPhone.contactsPermissionGranted,
+                    onRequestContactsPermission = ::requestContactsPermission,
                     onAddContact = { name, number ->
                       viewModel.addPhoneContact(name, number)
                       showToastMessage("Saved contact $name")
@@ -763,6 +828,10 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                     onRequestCamera = ::requestCameraAccess,
                     onOpenBatterySettings = ::openBatteryOptimizationSettings,
                     onOpenDndSettings = ::openDndPolicySettings,
+                    onOpenNotificationListenerSettings = ::openNotificationListenerSettings,
+                    onRequestSms = ::requestSmsPermissions,
+                    onRequestLocation = ::requestLocationPermissions,
+                    onOpenWriteSettings = ::openWriteSettings,
                   )
                 }
                 item {

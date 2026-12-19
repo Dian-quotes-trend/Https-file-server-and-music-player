@@ -1,6 +1,7 @@
 package com.example.lanfilebox
 
 import android.os.Build
+import com.example.BuildConfig
 
 object WebUiTemplate {
   fun buildPinGateHtml(errorMessage: String = ""): String {
@@ -1728,6 +1729,54 @@ object WebUiTemplate {
     font-weight: bold;
     margin-bottom: 8px;
   }
+  .viewer-audio-wrap {
+    max-width: 560px;
+    margin: 26px auto;
+    padding: 20px 18px;
+    background-color: #161f2b;
+    border: 1px solid #2b3a4f;
+    border-radius: 10px;
+    text-align: center;
+  }
+  .viewer-audio-icon {
+    font-size: 13px;
+    font-weight: bold;
+    letter-spacing: 0.08em;
+    color: #4ade80;
+    margin-bottom: 8px;
+    text-transform: uppercase;
+  }
+  .viewer-audio-title {
+    font-size: 15px;
+    font-weight: bold;
+    color: #e2e8f0;
+    margin-bottom: 14px;
+    word-wrap: break-word;
+  }
+  .modal-stage audio.viewer-audio {
+    width: 100%;
+    max-width: 480px;
+    display: block;
+    margin: 0 auto;
+  }
+  .viewer-audio-hint {
+    font-size: 12px;
+    color: #94a3b8;
+    margin-top: 10px;
+  }
+  .audio-target-group {
+    display: inline-block;
+    white-space: nowrap;
+    margin-right: 6px;
+    vertical-align: middle;
+  }
+  .audio-target-lbl {
+    font-size: 11px;
+    color: #94a3b8;
+    font-weight: bold;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
   .modal-stage pre.viewer-text {
     text-align: left;
     margin: 0;
@@ -2172,6 +2221,326 @@ object WebUiTemplate {
       margin: 0 0 10px 0;
     }
   }
+  .alert-badge {
+    display: inline-block;
+    min-width: 18px;
+    padding: 1px 5px;
+    margin-left: 4px;
+    border-radius: 10px;
+    background-color: #ef4444;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: bold;
+    line-height: 1.4;
+    vertical-align: middle;
+  }
+  .alert-card {
+    background-color: #161f2b;
+    border: 1px solid #26364b;
+    border-radius: 14px;
+    padding: 12px 14px;
+    margin-bottom: 10px;
+  }
+  .alert-head-table {
+    display: table;
+    width: 100%;
+    margin-bottom: 6px;
+  }
+  .alert-head-left {
+    display: table-cell;
+    vertical-align: top;
+  }
+  .alert-head-right {
+    display: table-cell;
+    vertical-align: top;
+    text-align: right;
+    white-space: nowrap;
+    padding-left: 8px;
+  }
+  .alert-app {
+    font-size: 12px;
+    font-weight: bold;
+    color: #7dd3fc;
+  }
+  .alert-time {
+    font-size: 11px;
+    color: #8ea3bc;
+    margin-left: 6px;
+  }
+  .alert-title {
+    font-size: 15px;
+    font-weight: bold;
+    color: #f8fafc;
+    margin-bottom: 3px;
+  }
+  .alert-body {
+    font-size: 13px;
+    color: #cbd5e1;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    margin-bottom: 8px;
+  }
+  .alert-chip {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: bold;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background-color: #1e2d40;
+    color: #93c5fd;
+    border: 1px solid #2d425d;
+    margin: 0 4px 4px 0;
+  }
+  .alert-chip.ongoing {
+    background-color: #3f2b14;
+    color: #fcd34d;
+    border-color: #78350f;
+  }
+  .alert-chip.clearable {
+    background-color: #113328;
+    color: #6ee7b7;
+    border-color: #166534;
+  }
+  .alert-meta-box {
+    margin-top: 8px;
+    background-color: #0d141d;
+    border: 1px solid #223044;
+    border-radius: 10px;
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+  .alert-meta-table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .alert-meta-table td {
+    padding: 3px 4px;
+    border-bottom: 1px solid #1b2838;
+    vertical-align: top;
+    word-break: break-all;
+  }
+  .alert-meta-table td.mk {
+    width: 34%;
+    color: #8ea3bc;
+    font-weight: bold;
+  }
+  .alert-meta-table td.mv {
+    color: #e2e8f0;
+  }
+  .alert-banner-warn {
+    background-color: #382510;
+    border: 1px solid #92400e;
+    border-radius: 12px;
+    padding: 10px 12px;
+    color: #fde68a;
+    font-size: 13px;
+    margin-bottom: 12px;
+  }
+  .alert-filter-select {
+    width: 100%;
+    background-color: #0d141d;
+    color: #e6edf5;
+    border: 1px solid #2b3f57;
+    border-radius: 8px;
+    padding: 7px 8px;
+    font-size: 13px;
+  }
+  .call-type-pill {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: bold;
+    text-transform: uppercase;
+    padding: 1px 6px;
+    border-radius: 999px;
+    margin-right: 5px;
+  }
+  .call-type-missed, .call-type-rejected, .call-type-blocked {
+    background-color: #451a1a;
+    color: #fca5a5;
+  }
+  .call-type-incoming {
+    background-color: #113328;
+    color: #6ee7b7;
+  }
+  .call-type-outgoing {
+    background-color: #152b47;
+    color: #7dd3fc;
+  }
+  .call-type-other, .call-type-voicemail {
+    background-color: #273244;
+    color: #cbd5e1;
+  }
+  .contact-mode-bar {
+    display: table;
+    width: 100%;
+    table-layout: fixed;
+    margin-bottom: 8px;
+    background-color: #0d141d;
+    border: 1px solid #233348;
+    border-radius: 8px;
+    padding: 2px;
+  }
+  .contact-mode-cell {
+    display: table-cell;
+  }
+  .contact-mode-btn {
+    display: block;
+    width: 100%;
+    background: transparent;
+    border: none;
+    border-radius: 6px;
+    color: #8ea3bc;
+    font-size: 12px;
+    font-weight: bold;
+    padding: 6px;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .contact-mode-btn.active {
+    background-color: #1c2d42;
+    color: #7dd3fc;
+  }
+  .filter-pill-row {
+    margin-bottom: 8px;
+  }
+  .filter-pill-btn {
+    display: inline-block;
+    background-color: #142030;
+    border: 1px solid #2a3e56;
+    border-radius: 999px;
+    color: #9bb1cb;
+    font-size: 12px;
+    font-weight: bold;
+    padding: 5px 10px;
+    margin: 0 5px 5px 0;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .filter-pill-btn.active {
+    background-color: #0284c7;
+    border-color: #38bdf8;
+    color: #ffffff;
+  }
+  .load-more-wrap {
+    text-align: center;
+    padding: 8px 0 2px 0;
+  }
+  .ctrl-card-gap {
+    margin-top: 12px;
+  }
+  .ctrl-row-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 6px;
+  }
+  .ctrl-row-table td {
+    vertical-align: middle;
+    padding: 3px 4px 3px 0;
+  }
+  .app-row, .sms-row {
+    display: table;
+    width: 100%;
+    table-layout: fixed;
+    padding: 8px;
+    border-bottom: 1px solid #1f3044;
+    background-color: #0e1826;
+  }
+  .app-info-cell {
+    display: table-cell;
+    vertical-align: middle;
+    overflow: hidden;
+  }
+  .app-act-cell {
+    display: table-cell;
+    width: 82px;
+    vertical-align: middle;
+    text-align: right;
+  }
+  .app-name {
+    font-size: 13px;
+    font-weight: bold;
+    color: #e6f0fa;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .app-pkg {
+    font-size: 11px;
+    color: #7e97b4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .sms-list-box, .apps-list-box {
+    max-height: 280px;
+    overflow-y: auto;
+    border: 1px solid #22344a;
+    border-radius: 10px;
+    background-color: #0b1420;
+    margin-top: 6px;
+  }
+  .sms-dir-pill {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: bold;
+    text-transform: uppercase;
+    padding: 2px 6px;
+    border-radius: 999px;
+    margin-right: 5px;
+    background-color: #16324f;
+    color: #7dd3fc;
+  }
+  .sms-dir-pill.sent {
+    background-color: #143627;
+    color: #86efac;
+  }
+  .sms-body {
+    font-size: 12px;
+    color: #d6e4f2;
+    margin-top: 4px;
+    word-wrap: break-word;
+    white-space: pre-wrap;
+  }
+  .loc-coords-box {
+    background-color: #0b1420;
+    border: 1px solid #22344a;
+    border-radius: 10px;
+    padding: 10px;
+    margin-top: 8px;
+    font-size: 13px;
+    color: #dcebfa;
+    word-wrap: break-word;
+  }
+  .notif-actions-wrap {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px dashed #22344a;
+  }
+  .reply-row-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 6px;
+  }
+  .reply-row-table td {
+    vertical-align: middle;
+  }
+  .admin-log-box {
+    background-color: #0b1420;
+    border: 1px solid #22344a;
+    border-radius: 8px;
+    padding: 8px;
+    margin-top: 8px;
+    font-family: monospace;
+    font-size: 11px;
+    color: #a9c4de;
+    max-height: 180px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+  }
+  .bright-slider {
+    width: 100%;
+  }
 </style>
 </head>
 <body>
@@ -2205,7 +2574,7 @@ object WebUiTemplate {
     </div>
   </div>
 
-  <!-- 4-Tab Segmented Navigation with Icons: Overview / Files / Controls / Phone & BT -->
+  <!-- 5-Tab Segmented Navigation with Icons: Overview / Files / Controls / Phone & BT / Alerts -->
   <div class="nav-shell">
     <div class="nav-bar">
       <div class="nav-item">
@@ -2226,6 +2595,11 @@ object WebUiTemplate {
       <div class="nav-item">
         <button type="button" class="nav-btn" id="tabPhoneBtBtn">
           <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M6.6 10.8a15.1 15.1 0 006.6 6.6l2.2-2.2a1 1 0 011-.24c1.12.37 2.33.57 3.6.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.27.2 2.48.57 3.6a1 1 0 01-.25 1l-2.22 2.2z" stroke="currentColor" stroke-width="1.8"/></svg></span><span class="nav-lbl">Phone &amp; BT</span>
+        </button>
+      </div>
+      <div class="nav-item">
+        <button type="button" class="nav-btn" id="tabAlertsBtn">
+          <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9z" stroke="currentColor" stroke-width="1.8"/><path d="M13.73 21a2 2 0 01-3.46 0" stroke="currentColor" stroke-width="1.8"/></svg></span><span class="nav-lbl">Alerts<span id="navAlertCount" class="alert-badge" style="display:none;">0</span></span>
         </button>
       </div>
     </div>
@@ -2557,6 +2931,54 @@ object WebUiTemplate {
           <div class="action-tile-sub" id="quickRingSub">Sound ring alert on host</div>
         </button>
       </div>
+
+      <!-- v3.0 Remote Server Admin Card -->
+      <div class="util-card ctrl-card-gap" id="adminCard">
+        <div class="player-head-table">
+          <div class="player-head-left">
+            <span class="card-title">Remote Server Admin</span>
+            <span class="player-badge playing" id="adminVersionLabel">v${escapeHtml(BuildConfig.VERSION_NAME)}</span>
+          </div>
+          <div class="player-head-right">
+            <button type="button" class="btn btn-sm btn-slate" id="adminRefreshLogsBtn">Refresh</button>
+            <button type="button" class="btn btn-sm btn-red" id="adminRestartBtn">Restart Server</button>
+          </div>
+        </div>
+        <div class="util-well">
+          <div class="util-label">Power &amp; Radio Locks</div>
+          <button type="button" class="btn btn-sm btn-slate" id="adminWakeBtn">CPU Wake: --</button>
+          <button type="button" class="btn btn-sm btn-slate" id="adminWifiBtn">Wi-Fi Lock: --</button>
+          <button type="button" class="btn btn-sm btn-slate" id="adminScreenBtn">Screen Awake: --</button>
+          <div class="util-note" id="adminStatusNote">Toggle server locks, update battery protection, or inspect live traffic logs remotely.</div>
+        </div>
+        <div class="util-well">
+          <div class="util-label">Low-Battery Auto-Protect Rule</div>
+          <table class="ctrl-row-table">
+            <tr>
+              <td style="width:36%;">
+                <select id="adminBatteryThreshold" class="select-input">
+                  <option value="0">Off</option>
+                  <option value="10">Below 10%</option>
+                  <option value="15">Below 15%</option>
+                  <option value="20">Below 20%</option>
+                  <option value="25">Below 25%</option>
+                </select>
+              </td>
+              <td style="width:40%;">
+                <select id="adminBatteryAction" class="select-input">
+                  <option value="stop_server">Stop Server</option>
+                  <option value="screen_only">Screen Awake Off</option>
+                </select>
+              </td>
+              <td style="width:24%;text-align:right;padding-right:0;">
+                <button type="button" class="btn btn-sm btn-green" id="adminApplyBatteryBtn" style="margin:0;">Save Rule</button>
+              </td>
+            </tr>
+          </table>
+        </div>
+        <div class="util-label">Recent Server Log</div>
+        <div class="admin-log-box" id="adminLogBox">Loading server admin status...</div>
+      </div>
     </div>
 
     <!-- TAB 2: FILES (Breadcrumbs, Search, New Folder, Upload, List/Grid Explorer) -->
@@ -2621,9 +3043,14 @@ object WebUiTemplate {
             <div class="explorer-head-left">
               <span class="card-title">Files &amp; Folders</span>
               <span class="count-pill" id="itemCountBadge">0 items</span>
-              <span class="section-hint">Tap folder to open &bull; Tap audio to play on host</span>
+              <span class="section-hint" id="filesAudioHint">Tap folder to open &bull; Tap audio to play on host</span>
             </div>
             <div class="explorer-head-right">
+              <span class="audio-target-group">
+                <span class="audio-target-lbl">Audio:</span>
+                <button type="button" class="btn btn-sm btn-slate" id="audioTargetBrowserBtn">Built-in</button>
+                <button type="button" class="btn btn-sm btn-active" id="audioTargetHostBtn">Host</button>
+              </span>
               <button type="button" class="btn btn-sm btn-active" id="viewListBtn">List</button>
               <button type="button" class="btn btn-sm btn-slate" id="viewGridBtn">Grid</button>
               <a class="btn btn-sm btn-slate" id="downloadFilesZipBtn" href="/download-zip?path=%2F">Download Folder ZIP</a>
@@ -2666,6 +3093,11 @@ object WebUiTemplate {
             <span class="section-hint" id="audioQueueLabel"></span>
           </div>
           <div class="player-head-right">
+            <span class="audio-target-group">
+              <span class="audio-target-lbl">Play in:</span>
+              <button type="button" class="btn btn-sm btn-slate" id="ctrlAudioTargetBrowserBtn">Built-in</button>
+              <button type="button" class="btn btn-sm btn-active" id="ctrlAudioTargetHostBtn">Host</button>
+            </span>
             <span class="vol-group">
               <button type="button" class="btn btn-sm btn-slate" id="audioVolDownBtn">Vol -</button>
               <span class="vol-label" id="audioVolLabel">Vol: --%</span>
@@ -2827,6 +3259,92 @@ object WebUiTemplate {
           </div>
         </div>
       </div>
+
+      <!-- v3.0 Display Controls, App Launcher & GPS Location Finder -->
+      <div class="util-card ctrl-card-gap" id="displayCard">
+        <div class="player-head-table">
+          <div class="player-head-left">
+            <span class="card-title">Display Controls</span>
+            <span class="player-badge" id="displayPermBadge">CHECKING</span>
+          </div>
+          <div class="player-head-right">
+            <button type="button" class="btn btn-sm btn-slate" id="displayRefreshBtn">Refresh</button>
+          </div>
+        </div>
+        <div class="util-well">
+          <div class="util-label">Screen Brightness (<span id="displayBrightnessVal">--</span>%)</div>
+          <table class="ctrl-row-table">
+            <tr>
+              <td><input type="range" id="displayBrightnessRange" class="bright-slider" min="0" max="100" value="50"></td>
+              <td style="width:90px;text-align:right;padding-right:0;">
+                <button type="button" class="btn btn-sm btn-green" id="displayBrightnessApplyBtn" style="margin:0;">Apply</button>
+              </td>
+            </tr>
+          </table>
+          <div style="margin-top:8px;">
+            <button type="button" class="btn btn-sm btn-slate" id="displayAutoBrightBtn">Auto-Brightness: --</button>
+            <button type="button" class="btn btn-sm btn-slate" id="displayAutoRotateBtn">Auto-Rotate: --</button>
+          </div>
+          <table class="ctrl-row-table" style="margin-top:6px;">
+            <tr>
+              <td style="width:36%;font-size:12px;color:#9bb1cb;">Screen Timeout</td>
+              <td>
+                <select id="displayTimeoutSelect" class="select-input">
+                  <option value="15000">15 seconds</option>
+                  <option value="30000">30 seconds</option>
+                  <option value="60000">1 minute</option>
+                  <option value="120000">2 minutes</option>
+                  <option value="300000">5 minutes</option>
+                  <option value="600000">10 minutes</option>
+                  <option value="1800000">30 minutes</option>
+                </select>
+              </td>
+            </tr>
+          </table>
+          <div class="util-note" id="displayNoteLabel">Enable Modify System Settings in LAN FileBox &rarr; Settings to control display remotely.</div>
+        </div>
+      </div>
+
+      <div class="util-card ctrl-card-gap" id="appsCard">
+        <div class="player-head-table">
+          <div class="player-head-left">
+            <span class="card-title">Host App Launcher</span>
+            <span class="player-badge" id="appsCountBadge">0</span>
+          </div>
+          <div class="player-head-right">
+            <button type="button" class="btn btn-sm btn-slate" id="appsRefreshBtn">Load Apps</button>
+          </div>
+        </div>
+        <table class="form-table">
+          <tr>
+            <td><input type="text" id="appSearchInput" class="txt-input" placeholder="Search installed apps by name or package..."></td>
+            <td class="act-cell" style="padding-left:6px;">
+              <button type="button" class="btn btn-sm" id="appSearchBtn">Filter</button>
+            </td>
+          </tr>
+        </table>
+        <div class="util-note" id="appsNoteLabel">Tap Launch to open an app directly on the host Android phone.</div>
+        <div class="apps-list-box" id="appsListBox">
+          <div class="queue-empty">Tap Load Apps to view installed host apps.</div>
+        </div>
+      </div>
+
+      <div class="util-card ctrl-card-gap" id="locationCard">
+        <div class="player-head-table">
+          <div class="player-head-left">
+            <span class="card-title">GPS Location Finder</span>
+            <span class="player-badge" id="locationStatusBadge">IDLE</span>
+          </div>
+          <div class="player-head-right">
+            <button type="button" class="btn btn-sm btn-green" id="locateNowBtn">Locate Now</button>
+          </div>
+        </div>
+        <div class="loc-coords-box" id="locationResultBox">Tap Locate Now to fetch the host phone's GPS coordinates.</div>
+        <div style="margin-top:8px;">
+          <button type="button" class="btn btn-sm btn-slate" id="copyCoordsBtn" style="display:none;">Copy Coordinates</button>
+          <a href="#" id="openMapsLink" target="_blank" class="btn btn-sm" style="display:none;text-decoration:none;">Open in Maps</a>
+        </div>
+      </div>
     </div>
 
     <!-- TAB 4: PHONE & BLUETOOTH (iPad-Style Phone App with SIM 1/2 + USSD + Contacts + Bluetooth Controls) -->
@@ -2857,8 +3375,10 @@ object WebUiTemplate {
 
             <div class="phone-subbar">
               <div class="phone-subcell"><button type="button" class="phone-subbtn active" id="phoneSubKeypadBtn">Keypad</button></div>
+              <div class="phone-subcell"><button type="button" class="phone-subbtn" id="phoneSubTodayBtn">Today (<span id="phoneTodayCount">0</span>)</button></div>
               <div class="phone-subcell"><button type="button" class="phone-subbtn" id="phoneSubRecentBtn">Recent (<span id="phoneRecentCount">0</span>)</button></div>
               <div class="phone-subcell"><button type="button" class="phone-subbtn" id="phoneSubContactsBtn">Contacts (<span id="phoneContactCount">0</span>)</button></div>
+              <div class="phone-subcell"><button type="button" class="phone-subbtn" id="phoneSubSmsBtn">SMS</button></div>
             </div>
 
             <div id="phoneKeypadPane">
@@ -2904,6 +3424,22 @@ object WebUiTemplate {
               </table>
             </div>
 
+            <div id="phoneTodayPane" style="display:none;">
+              <div class="alert-banner-warn" id="callLogPermBanner" style="display:none;">
+                Call Log permission not granted yet. Open <strong>LAN FileBox</strong> on the host phone and tap <strong>Grant</strong> in Phone &amp; BT to load all of today's calls.
+              </div>
+              <div class="filter-pill-row" id="todayCallsFilterRow">
+                <button type="button" class="filter-pill-btn active" data-call-filter="all" id="callFilterAllBtn">All (0)</button>
+                <button type="button" class="filter-pill-btn" data-call-filter="missed" id="callFilterMissedBtn">Missed (0)</button>
+                <button type="button" class="filter-pill-btn" data-call-filter="incoming" id="callFilterIncomingBtn">Incoming (0)</button>
+                <button type="button" class="filter-pill-btn" data-call-filter="outgoing" id="callFilterOutgoingBtn">Outgoing (0)</button>
+                <button type="button" class="btn btn-sm btn-slate" id="todayCallsRefreshBtn" style="float:right;margin-bottom:4px;">Refresh</button>
+              </div>
+              <div class="contact-list-box" id="phoneTodayList">
+                <div class="queue-empty">Loading today's call log...</div>
+              </div>
+            </div>
+
             <div id="phoneRecentPane" style="display:none;">
               <div style="text-align:right;margin-bottom:8px;">
                 <button type="button" class="btn btn-sm btn-slate" id="clearCallHistoryBtn">Clear History</button>
@@ -2914,25 +3450,83 @@ object WebUiTemplate {
             </div>
 
             <div id="phoneContactsPane" style="display:none;">
-              <table class="form-table">
-                <tr>
-                  <td><input type="text" id="contactSearchInput" class="txt-input" placeholder="Filter saved contacts..."></td>
-                  <td class="act-cell" style="padding-left:6px;"><button type="button" class="btn btn-sm btn-green" id="toggleAddContactBtn">+ Add</button></td>
-                </tr>
-              </table>
-              <div class="util-well" id="addContactFormBox" style="display:none;">
-                <div class="util-label">Add In-App Contact</div>
+              <div class="contact-mode-bar">
+                <div class="contact-mode-cell"><button type="button" class="contact-mode-btn active" id="contactsModeHostBtn">Host Contacts (100/pg)</button></div>
+                <div class="contact-mode-cell"><button type="button" class="contact-mode-btn" id="contactsModeSavedBtn">Saved Shortcuts</button></div>
+              </div>
+              <div id="hostContactsSection">
+                <div class="alert-banner-warn" id="contactsPermBanner" style="display:none;">
+                  Contacts permission not granted yet. Open <strong>LAN FileBox</strong> on the host phone and tap <strong>Grant</strong> in Phone &amp; BT to search all phone contacts.
+                </div>
                 <table class="form-table">
-                  <tr><td><input type="text" id="newContactNameInput" class="txt-input" placeholder="Name (e.g. Home)"></td></tr>
-                  <tr><td><input type="text" id="newContactNumInput" class="txt-input" placeholder="Number or code (e.g. +256... or *100#)"></td></tr>
+                  <tr>
+                    <td><input type="text" id="hostContactSearchInput" class="txt-input" placeholder="Search 11,000+ host contacts by name or number..."></td>
+                    <td class="act-cell" style="padding-left:6px;"><button type="button" class="btn btn-sm btn-slate" id="hostContactSearchBtn">Search</button></td>
+                  </tr>
                 </table>
-                <div style="margin-top:6px;">
-                  <button type="button" class="btn btn-sm btn-green" id="saveContactBtn">Save Contact</button>
-                  <button type="button" class="btn btn-sm btn-slate" id="cancelContactBtn">Cancel</button>
+                <div class="util-note" id="hostContactsSummary" style="margin:6px 0;">Type to search or browse 100 contacts per page.</div>
+                <div class="contact-list-box" id="hostContactsList">
+                  <div class="queue-empty">Open Host Contacts to load the first 100 entries.</div>
+                </div>
+                <div class="load-more-wrap">
+                  <button type="button" class="btn btn-sm" id="hostContactsLoadMoreBtn" style="display:none;">Load Next 100</button>
                 </div>
               </div>
-              <div class="contact-list-box" id="phoneContactsList">
-                <div class="queue-empty">No contacts saved yet.</div>
+              <div id="savedContactsSection" style="display:none;">
+                <table class="form-table">
+                  <tr>
+                    <td><input type="text" id="contactSearchInput" class="txt-input" placeholder="Filter saved shortcuts..."></td>
+                    <td class="act-cell" style="padding-left:6px;"><button type="button" class="btn btn-sm btn-green" id="toggleAddContactBtn">+ Add</button></td>
+                  </tr>
+                </table>
+                <div class="util-well" id="addContactFormBox" style="display:none;">
+                  <div class="util-label">Add In-App Contact</div>
+                  <table class="form-table">
+                    <tr><td><input type="text" id="newContactNameInput" class="txt-input" placeholder="Name (e.g. Home)"></td></tr>
+                    <tr><td><input type="text" id="newContactNumInput" class="txt-input" placeholder="Number or code (e.g. +256... or *100#)"></td></tr>
+                  </table>
+                  <div style="margin-top:6px;">
+                    <button type="button" class="btn btn-sm btn-green" id="saveContactBtn">Save Contact</button>
+                    <button type="button" class="btn btn-sm btn-slate" id="cancelContactBtn">Cancel</button>
+                  </div>
+                </div>
+                <div class="contact-list-box" id="phoneContactsList">
+                  <div class="queue-empty">No contacts saved yet.</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- v3.0 SMS Inbox & Sender Pane -->
+            <div id="phoneSmsPane" style="display:none;">
+              <div class="alert-banner-warn" id="smsPermBanner" style="display:none;">
+                SMS permission is not granted yet. Open <strong>LAN FileBox &rarr; Settings &rarr; SMS Inbox &amp; Send Access</strong> on the host phone to read and send SMS remotely.
+              </div>
+              <div class="util-well">
+                <div class="util-label">Compose SMS via Host SIM</div>
+                <table class="form-table">
+                  <tr><td><input type="text" id="smsToInput" class="txt-input" placeholder="Recipient phone number..."></td></tr>
+                  <tr><td><textarea id="smsBodyInput" class="txt-input" rows="2" placeholder="Write SMS message..."></textarea></td></tr>
+                </table>
+                <div style="margin-top:6px;">
+                  <button type="button" class="btn btn-sm btn-green" id="smsSendBtn">Send SMS</button>
+                  <span class="section-hint" id="smsStatusNote" style="margin-left:6px;">Uses currently selected host SIM.</span>
+                </div>
+              </div>
+              <table class="form-table">
+                <tr>
+                  <td><input type="text" id="smsSearchInput" class="txt-input" placeholder="Search SMS sender or message..."></td>
+                  <td class="act-cell" style="padding-left:6px;">
+                    <button type="button" class="btn btn-sm" id="smsSearchBtn">Search</button>
+                    <button type="button" class="btn btn-sm btn-slate" id="smsRefreshBtn">Refresh</button>
+                  </td>
+                </tr>
+              </table>
+              <div class="util-note" id="smsSummaryLabel" style="margin-top:4px;">Loading SMS inbox...</div>
+              <div class="sms-list-box" id="smsListContainer">
+                <div class="queue-empty">No messages loaded yet.</div>
+              </div>
+              <div class="load-more-wrap">
+                <button type="button" class="btn btn-sm btn-slate" id="smsLoadMoreBtn" style="display:none;">Load More</button>
               </div>
             </div>
 
@@ -2979,6 +3573,46 @@ object WebUiTemplate {
       </div>
     </div>
 
+    <!-- TAB 5: ALERTS (Device Notifications with Full Metadata, Filter & Remote Dismiss) -->
+    <div id="tabAlertsPanel" style="display:none;">
+      <div class="card">
+        <div class="player-head-table">
+          <div class="player-head-left">
+            <span class="card-title">Host Device Notifications</span>
+            <span class="player-badge" id="alertsStatusBadge">CHECKING</span>
+          </div>
+          <div class="player-head-right">
+            <button type="button" class="btn btn-sm btn-slate" id="alertRefreshBtn">Refresh</button>
+            <button type="button" class="btn btn-sm btn-red" id="alertClearAllBtn">Clear Dismissible</button>
+          </div>
+        </div>
+
+        <div class="alert-banner-warn" id="alertsAccessBanner" style="display:none;">
+          Notification Listener Access is disabled on the host phone. Open <strong>LAN FileBox &rarr; Settings &rarr; Notification Listener Access</strong> and enable <strong>LAN FileBox Alerts Bridge</strong> to view and dismiss device notifications remotely.
+        </div>
+
+        <table class="form-table" style="margin-bottom:8px;">
+          <tr>
+            <td style="width:45%;padding-right:6px;">
+              <input type="text" id="alertSearchInput" class="txt-input" placeholder="Search title, text, channel, app...">
+            </td>
+            <td style="width:35%;padding-right:6px;">
+              <select id="alertAppFilter" class="alert-filter-select">
+                <option value="">All Apps</option>
+              </select>
+            </td>
+            <td style="width:20%;text-align:right;white-space:nowrap;">
+              <button type="button" class="btn btn-sm btn-slate" id="alertClearableBtn" style="margin-bottom:0;">Clearable: OFF</button>
+            </td>
+          </tr>
+        </table>
+        <div class="util-note" id="alertsSummaryNote" style="margin-bottom:10px;">Loading host notifications...</div>
+        <div id="alertsListContainer">
+          <div class="queue-empty">No notifications loaded yet.</div>
+        </div>
+      </div>
+    </div>
+
     <div class="footer-brand">LAN FileBox &bull; Created by diansybextech</div>
   </div>
 
@@ -2991,6 +3625,7 @@ object WebUiTemplate {
           <button type="button" class="btn btn-sm btn-slate" id="viewerPrevBtn" style="display:none;">&larr; Prev</button>
           <button type="button" class="btn btn-sm btn-slate" id="viewerNextBtn" style="display:none;">Next &rarr;</button>
           <button type="button" class="btn btn-sm btn-slate" id="viewerAutoPlayBtn" style="display:none;">Auto-Play: ON</button>
+          <button type="button" class="btn btn-sm btn-green" id="viewerPlayOnHostBtn" style="display:none;">Play on Host</button>
           <button type="button" class="btn btn-sm btn-slate" id="addSubtitleBtn" style="display:none;">Add Subtitle</button>
           <button type="button" class="btn btn-sm btn-slate" id="viewerMaxBtn" style="display:none;">Maximize</button>
           <button type="button" class="btn btn-sm btn-slate" id="toggleZoomBtn" style="display:none;">Toggle Fit / Full</button>
@@ -3028,6 +3663,39 @@ object WebUiTemplate {
   var selectedPathsMap = {};
   var viewerAutoPlay = true;
   var activeRecentCalls = [];
+  var activeCallLogFilter = "all";
+  var callLogPollBusy = false;
+  var contactsMode = "host";
+  var hostContactsQuery = "";
+  var hostContactsOffset = 0;
+  var hostContactsTotal = 0;
+  var hostContactsHasMore = false;
+  var hostContactsItems = [];
+  var hostContactsBusy = false;
+  var hostContactDebounceTimer = null;
+  var alertsPollBusy = false;
+  var alertsClearableOnly = false;
+  var alertsPkgFilter = "";
+  var alertsExpandedKeys = {};
+  var activeAlertsItems = [];
+  var alertsSearchTimer = null;
+  var smsOffset = 0;
+  var smsTotal = 0;
+  var smsHasMore = false;
+  var smsItems = [];
+  var smsBusy = false;
+  var appsLoaded = false;
+  var lastCoordsText = "";
+  var displayAutoBrightCache = false;
+  var displayAutoRotateCache = false;
+  var adminLocksCache = { wake: true, wifi: true, screen: false };
+  var audioPlaybackTarget = "host";
+  try {
+    var savedAudioTarget = window.localStorage && window.localStorage.getItem("lanbox_audio_target");
+    if (savedAudioTarget === "browser" || savedAudioTarget === "host") {
+      audioPlaybackTarget = savedAudioTarget;
+    }
+  } catch (e) {}
   try {
     if (window.localStorage && window.localStorage.getItem("lanbox_autoplay") === "0") {
       viewerAutoPlay = false;
@@ -3068,20 +3736,34 @@ object WebUiTemplate {
     ring.setAttribute("stroke-dashoffset", String(100 - p));
   }
   function switchTab(tabName) {
-    var t = (tabName === "files" || tabName === "controls" || tabName === "phonebt") ? tabName : "overview";
+    var t = (tabName === "files" || tabName === "controls" || tabName === "phonebt" || tabName === "alerts") ? tabName : "overview";
     activeTab = t;
     el("tabOverviewPanel").style.display = (t === "overview") ? "block" : "none";
     el("tabFilesPanel").style.display = (t === "files") ? "block" : "none";
     el("tabControlsPanel").style.display = (t === "controls") ? "block" : "none";
     el("tabPhoneBtPanel").style.display = (t === "phonebt") ? "block" : "none";
+    if (el("tabAlertsPanel")) {
+      el("tabAlertsPanel").style.display = (t === "alerts") ? "block" : "none";
+    }
     el("tabOverviewBtn").className = (t === "overview") ? "nav-btn active" : "nav-btn";
     el("tabFilesBtn").className = (t === "files") ? "nav-btn active" : "nav-btn";
     el("tabControlsBtn").className = (t === "controls") ? "nav-btn active" : "nav-btn";
     el("tabPhoneBtBtn").className = (t === "phonebt") ? "nav-btn active" : "nav-btn";
-    el("pageSectionTitle").innerHTML = (t === "overview") ? "Overview" : ((t === "files") ? "Files" : ((t === "controls") ? "Controls" : "Phone & BT"));
-    if (t === "phonebt") {
+    if (el("tabAlertsBtn")) {
+      el("tabAlertsBtn").className = (t === "alerts") ? "nav-btn active" : "nav-btn";
+    }
+    el("pageSectionTitle").innerHTML = (t === "overview") ? "Overview" : ((t === "files") ? "Files" : ((t === "controls") ? "Controls" : ((t === "alerts") ? "Alerts" : "Phone & BT")));
+    if (t === "overview") {
+      pollAdminStatus();
+    } else if (t === "controls") {
+      pollDisplayStatus();
+      if (!appsLoaded) { loadHostApps(); }
+    } else if (t === "phonebt") {
       pollPhoneStatus();
       pollBtStatus();
+      loadTodayCallLogs();
+    } else if (t === "alerts") {
+      pollNotifications();
     }
     try {
       if (window.localStorage) {
@@ -3092,7 +3774,7 @@ object WebUiTemplate {
   try {
     if (window.localStorage) {
       var savedTab = window.localStorage.getItem("lanbox_tab");
-      if (savedTab === "files" || savedTab === "controls" || savedTab === "overview" || savedTab === "phonebt") {
+      if (savedTab === "files" || savedTab === "controls" || savedTab === "overview" || savedTab === "phonebt" || savedTab === "alerts") {
         activeTab = savedTab;
       }
     }
@@ -3459,7 +4141,7 @@ object WebUiTemplate {
         actions += '<a class="btn btn-sm btn-slate" href="' + escapeHtml(zipUrl(itemPath)) + '">ZIP</a>';
       } else {
         if (kind === "audio") {
-          actions += '<button type="button" class="btn btn-sm btn-green" data-host-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Play on Host</button>';
+          actions += '<button type="button" class="btn btn-sm btn-green" data-audio-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + (audioPlaybackTarget === "browser" ? "Play" : "Play on Host") + '</button>';
         } else if (kind === "video" || kind === "image" || kind === "pdf" || kind === "text") {
           openLabel = (kind === "video") ? "Play" : "View";
           actions += '<button type="button" class="btn btn-sm btn-green" data-open="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + openLabel + '</button>';
@@ -3513,7 +4195,7 @@ object WebUiTemplate {
       if (isDir) {
         mediaAttr = ' data-nav="' + escapeHtml(itemPath) + '"';
       } else if (kind === "audio") {
-        mediaAttr = ' data-host-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '"';
+        mediaAttr = ' data-audio-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '"';
       } else if (kind === "video" || kind === "image" || kind === "pdf" || kind === "text") {
         mediaAttr = ' data-open="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '"';
       }
@@ -3529,7 +4211,7 @@ object WebUiTemplate {
         titleHtml = '<a href="#" data-nav="' + escapeHtml(itemPath) + '">' + escapeHtml(name) + '</a>';
       } else {
         if (kind === "audio") {
-          actions += '<button type="button" class="btn btn-sm btn-green" data-host-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Play</button>';
+          actions += '<button type="button" class="btn btn-sm btn-green" data-audio-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Play</button>';
         } else if (kind === "video" || kind === "image" || kind === "pdf" || kind === "text") {
           openLabel = (kind === "video") ? "Play" : "View";
           actions += '<button type="button" class="btn btn-sm btn-green" data-open="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + openLabel + '</button>';
@@ -3753,6 +4435,13 @@ object WebUiTemplate {
       try {
         videos[i].pause();
         videos[i].src = "";
+      } catch (e) {}
+    }
+    var audios = stage.getElementsByTagName("audio");
+    for (i = 0; i < audios.length; i++) {
+      try {
+        audios[i].pause();
+        audios[i].src = "";
       } catch (e) {}
     }
   }
@@ -4296,13 +4985,13 @@ object WebUiTemplate {
       nm = item.name || "";
       p = item.path || ((currentPath === "/" ? "" : currentPath) + "/" + nm);
       k = getMediaKind(nm, item.kind);
-      if (k === "video" || k === "image" || k === "pdf" || k === "text") {
+      if (k === "video" || k === "image" || k === "pdf" || k === "text" || (k === "audio" && audioPlaybackTarget === "browser")) {
         list.push({ path: p, name: nm, kind: k });
       }
     }
     return list;
   }
-  function findNextVideoItem(curPath) {
+  function findNextMediaItem(curPath, targetKind) {
     var items = getViewableFolderItems();
     var i, foundIdx = -1;
     for (i = 0; i < items.length; i++) {
@@ -4313,11 +5002,54 @@ object WebUiTemplate {
     }
     if (foundIdx < 0) { return null; }
     for (i = foundIdx + 1; i < items.length; i++) {
-      if (items[i].kind === "video") {
+      if (items[i].kind === targetKind) {
         return items[i];
       }
     }
     return null;
+  }
+  function findNextVideoItem(curPath) {
+    return findNextMediaItem(curPath, "video");
+  }
+  function updateAudioTargetUi() {
+    var isBrowser = (audioPlaybackTarget === "browser");
+    var b1 = el("audioTargetBrowserBtn");
+    var h1 = el("audioTargetHostBtn");
+    var b2 = el("ctrlAudioTargetBrowserBtn");
+    var h2 = el("ctrlAudioTargetHostBtn");
+    if (b1) { b1.className = isBrowser ? "btn btn-sm btn-active" : "btn btn-sm btn-slate"; }
+    if (h1) { h1.className = !isBrowser ? "btn btn-sm btn-active" : "btn btn-sm btn-slate"; }
+    if (b2) { b2.className = isBrowser ? "btn btn-sm btn-active" : "btn btn-sm btn-slate"; }
+    if (h2) { h2.className = !isBrowser ? "btn btn-sm btn-active" : "btn btn-sm btn-slate"; }
+    var hint = el("filesAudioHint");
+    if (hint) {
+      hint.innerHTML = isBrowser
+        ? "Tap folder to open &bull; Tap audio to play in built-in player"
+        : "Tap folder to open &bull; Tap audio to play on host";
+    }
+  }
+  function setAudioPlaybackTarget(mode) {
+    audioPlaybackTarget = (mode === "browser") ? "browser" : "host";
+    try {
+      if (window.localStorage) {
+        window.localStorage.setItem("lanbox_audio_target", audioPlaybackTarget);
+      }
+    } catch (e) {}
+    updateAudioTargetUi();
+    if (currentItemsCache && currentItemsCache.length > 0) {
+      renderListItems(currentItemsCache);
+      renderGridItems(currentItemsCache);
+    }
+    setStatus(audioPlaybackTarget === "browser"
+      ? "Audio will play in the built-in browser player."
+      : "Audio will play on the host device.");
+  }
+  function playAudioByTarget(filePath, fileName) {
+    if (audioPlaybackTarget === "browser") {
+      openViewer(filePath, fileName);
+    } else {
+      playHostTrack(filePath, fileName);
+    }
   }
   function stepViewer(delta) {
     var items = getViewableFolderItems();
@@ -4357,7 +5089,7 @@ object WebUiTemplate {
       nextBtn.className = (curIdx < 0 || curIdx >= items.length - 1) ? "btn btn-sm btn-slate disabled-btn" : "btn btn-sm btn-slate";
     }
     if (autoBtn) {
-      autoBtn.style.display = (kind === "video") ? "inline-block" : "none";
+      autoBtn.style.display = (kind === "video" || kind === "audio") ? "inline-block" : "none";
       autoBtn.innerHTML = viewerAutoPlay ? "Auto-Play: ON" : "Auto-Play: OFF";
       autoBtn.className = viewerAutoPlay ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
     }
@@ -4425,7 +5157,7 @@ object WebUiTemplate {
   }
   function openViewer(filePath, fileName) {
     var kind = getMediaKind(fileName);
-    if (kind === "audio") {
+    if (kind === "audio" && audioPlaybackTarget !== "browser") {
       playHostTrack(filePath, fileName);
       return;
     }
@@ -4433,6 +5165,7 @@ object WebUiTemplate {
     var zoomBtn = el("toggleZoomBtn");
     var addSubBtn = el("addSubtitleBtn");
     var maxBtn = el("viewerMaxBtn");
+    var hostHandBtn = el("viewerPlayOnHostBtn");
     activeViewerPath = filePath;
     activeViewerName = fileName;
     stopMediaPlayback();
@@ -4442,10 +5175,34 @@ object WebUiTemplate {
     zoomBtn.style.display = "none";
     addSubBtn.style.display = "none";
     maxBtn.style.display = "none";
+    if (hostHandBtn) { hostHandBtn.style.display = "none"; }
     updateViewerNavUi(kind);
     el("viewerTitle").innerHTML = escapeHtml(fileName);
     el("viewerDownloadBtn").setAttribute("href", downloadUrl(filePath));
-    if (kind === "video") {
+    if (kind === "audio") {
+      if (hostHandBtn) { hostHandBtn.style.display = "inline-block"; }
+      stage.innerHTML =
+        '<div class="viewer-audio-wrap">' +
+          '<div class="viewer-audio-icon">Built-in Audio Player</div>' +
+          '<div class="viewer-audio-title">' + escapeHtml(fileName) + '</div>' +
+          '<audio id="activeAudioEl" class="viewer-audio" controls="controls" autoplay="autoplay" preload="metadata" src="' + escapeHtml(streamUrl(filePath)) + '"></audio>' +
+          '<div class="viewer-audio-hint">Playing on this device. Tap &ldquo;Play on Host&rdquo; above to switch to the host speakers/BT.</div>' +
+        '</div>';
+      var aud = el("activeAudioEl");
+      if (aud) {
+        aud.onended = function() {
+          if (!viewerAutoPlay) { return; }
+          var nextAud = findNextMediaItem(activeViewerPath, "audio");
+          if (nextAud) {
+            setStatus("Auto-playing next track: " + nextAud.name);
+            openViewer(nextAud.path, nextAud.name);
+          }
+        };
+        if (aud.play) {
+          try { aud.play(); } catch (e) {}
+        }
+      }
+    } else if (kind === "video") {
       addSubBtn.style.display = "inline-block";
       maxBtn.style.display = "inline-block";
       stage.innerHTML =
@@ -4500,6 +5257,7 @@ object WebUiTemplate {
     if (el("viewerPrevBtn")) { el("viewerPrevBtn").style.display = "none"; }
     if (el("viewerNextBtn")) { el("viewerNextBtn").style.display = "none"; }
     if (el("viewerAutoPlayBtn")) { el("viewerAutoPlayBtn").style.display = "none"; }
+    if (el("viewerPlayOnHostBtn")) { el("viewerPlayOnHostBtn").style.display = "none"; }
     activeViewerPath = "";
     activeViewerName = "";
     el("viewerModal").style.display = "none";
@@ -4583,17 +5341,703 @@ object WebUiTemplate {
     note.innerHTML = escapeHtml(msg || "Ready to dial via host phone.");
   }
   function switchPhoneSubTab(mode) {
-    var m = (mode === "contacts" || mode === "recent") ? mode : "keypad";
+    var m = (mode === "contacts" || mode === "recent" || mode === "today" || mode === "sms") ? mode : "keypad";
     el("phoneKeypadPane").style.display = (m === "keypad") ? "block" : "none";
+    if (el("phoneTodayPane")) {
+      el("phoneTodayPane").style.display = (m === "today") ? "block" : "none";
+    }
     if (el("phoneRecentPane")) {
       el("phoneRecentPane").style.display = (m === "recent") ? "block" : "none";
     }
     el("phoneContactsPane").style.display = (m === "contacts") ? "block" : "none";
+    if (el("phoneSmsPane")) {
+      el("phoneSmsPane").style.display = (m === "sms") ? "block" : "none";
+    }
     el("phoneSubKeypadBtn").className = (m === "keypad") ? "phone-subbtn active" : "phone-subbtn";
+    if (el("phoneSubTodayBtn")) {
+      el("phoneSubTodayBtn").className = (m === "today") ? "phone-subbtn active" : "phone-subbtn";
+    }
     if (el("phoneSubRecentBtn")) {
       el("phoneSubRecentBtn").className = (m === "recent") ? "phone-subbtn active" : "phone-subbtn";
     }
     el("phoneSubContactsBtn").className = (m === "contacts") ? "phone-subbtn active" : "phone-subbtn";
+    if (el("phoneSubSmsBtn")) {
+      el("phoneSubSmsBtn").className = (m === "sms") ? "phone-subbtn active" : "phone-subbtn";
+    }
+    if (m === "today") {
+      loadTodayCallLogs();
+    } else if (m === "contacts" && contactsMode === "host" && hostContactsItems.length === 0) {
+      loadHostContacts(true);
+    } else if (m === "sms" && smsItems.length === 0) {
+      loadSmsInbox(true);
+    }
+  }
+  function switchContactsMode(mode) {
+    contactsMode = (mode === "saved") ? "saved" : "host";
+    if (el("contactsModeHostBtn")) {
+      el("contactsModeHostBtn").className = (contactsMode === "host") ? "contact-mode-btn active" : "contact-mode-btn";
+    }
+    if (el("contactsModeSavedBtn")) {
+      el("contactsModeSavedBtn").className = (contactsMode === "saved") ? "contact-mode-btn active" : "contact-mode-btn";
+    }
+    if (el("hostContactsSection")) {
+      el("hostContactsSection").style.display = (contactsMode === "host") ? "block" : "none";
+    }
+    if (el("savedContactsSection")) {
+      el("savedContactsSection").style.display = (contactsMode === "saved") ? "block" : "none";
+    }
+    if (contactsMode === "host" && hostContactsItems.length === 0) {
+      loadHostContacts(true);
+    }
+  }
+  function loadTodayCallLogs() {
+    if (callLogPollBusy) { return; }
+    callLogPollBusy = true;
+    xhrRequest("GET", "/api/phone/call-logs?type=" + encodeURIComponent(activeCallLogFilter), null, null, function(text) {
+      callLogPollBusy = false;
+      try {
+        var data = JSON.parse(text);
+        renderTodayCallLogs(data);
+      } catch (e) {}
+    }, function() {
+      callLogPollBusy = false;
+    });
+  }
+  function renderTodayCallLogs(data) {
+    if (!data) { return; }
+    var banner = el("callLogPermBanner");
+    if (banner) {
+      banner.style.display = (data.callLogPermissionGranted === false) ? "block" : "none";
+    }
+    var total = data.totalCount || 0;
+    var missed = data.missedCount || 0;
+    var incoming = data.incomingCount || 0;
+    var outgoing = data.outgoingCount || 0;
+    if (el("phoneTodayCount")) { el("phoneTodayCount").innerHTML = String(total); }
+    if (el("callFilterAllBtn")) {
+      el("callFilterAllBtn").innerHTML = "All (" + total + ")";
+      el("callFilterAllBtn").className = (activeCallLogFilter === "all") ? "filter-pill-btn active" : "filter-pill-btn";
+    }
+    if (el("callFilterMissedBtn")) {
+      el("callFilterMissedBtn").innerHTML = "Missed (" + missed + ")";
+      el("callFilterMissedBtn").className = (activeCallLogFilter === "missed") ? "filter-pill-btn active" : "filter-pill-btn";
+    }
+    if (el("callFilterIncomingBtn")) {
+      el("callFilterIncomingBtn").innerHTML = "Incoming (" + incoming + ")";
+      el("callFilterIncomingBtn").className = (activeCallLogFilter === "incoming") ? "filter-pill-btn active" : "filter-pill-btn";
+    }
+    if (el("callFilterOutgoingBtn")) {
+      el("callFilterOutgoingBtn").innerHTML = "Outgoing (" + outgoing + ")";
+      el("callFilterOutgoingBtn").className = (activeCallLogFilter === "outgoing") ? "filter-pill-btn active" : "filter-pill-btn";
+    }
+    var listEl = el("phoneTodayList");
+    if (!listEl) { return; }
+    if (data.callLogPermissionGranted === false) {
+      listEl.innerHTML = '<div class="queue-empty">Grant Call Log permission on host to view all calls for today.</div>';
+      return;
+    }
+    var items = data.items || [];
+    if (items.length === 0) {
+      listEl.innerHTML = '<div class="queue-empty">No matching calls recorded today.</div>';
+      return;
+    }
+    var html = "";
+    var i, c, displayTitle, subParts, typeCls, initials;
+    for (i = 0; i < items.length; i++) {
+      c = items[i];
+      displayTitle = c.name ? c.name : (c.number || "Unknown");
+      initials = displayTitle.substring(0, 1).toUpperCase();
+      typeCls = "call-type-pill call-type-" + escapeHtml(c.type || "other");
+      subParts = '<span class="' + typeCls + '">' + escapeHtml(c.type || "other") + '</span>';
+      if (c.name && c.number) { subParts += escapeHtml(c.number) + " &bull; "; }
+      if (c.timeLabel) { subParts += escapeHtml(c.timeLabel); }
+      if (c.durationSec && c.durationSec > 0) { subParts += " &bull; " + escapeHtml(c.durationLabel || (c.durationSec + "s")); }
+      if (c.simLabel) { subParts += " &bull; " + escapeHtml(c.simLabel); }
+      html += '<div class="contact-row">' +
+        '<div class="contact-av-cell"><span class="contact-av">' + escapeHtml(initials) + '</span></div>' +
+        '<div class="contact-info-cell">' +
+          '<div class="contact-name">' + escapeHtml(displayTitle) + '</div>' +
+          '<div class="contact-num">' + subParts + '</div>' +
+        '</div>' +
+        '<div class="contact-act-cell">' +
+          (c.number ? ('<button type="button" class="btn btn-sm btn-green" data-dial-num="' + escapeHtml(c.number) + '">Call</button>') : '') +
+        '</div>' +
+      '</div>';
+    }
+    listEl.innerHTML = html;
+  }
+  function loadHostContacts(reset) {
+    if (hostContactsBusy) { return; }
+    hostContactsBusy = true;
+    if (reset) {
+      hostContactsOffset = 0;
+      hostContactsItems = [];
+      hostContactsQuery = (el("hostContactSearchInput") ? el("hostContactSearchInput").value : "") || "";
+    }
+    var url = "/api/phone/host-contacts?q=" + encodeURIComponent(hostContactsQuery) + "&offset=" + hostContactsOffset + "&limit=100";
+    var sumEl = el("hostContactsSummary");
+    if (sumEl && reset) { sumEl.innerHTML = "Searching host directory..."; }
+    xhrRequest("GET", url, null, null, function(text) {
+      hostContactsBusy = false;
+      try {
+        var data = JSON.parse(text);
+        var banner = el("contactsPermBanner");
+        if (banner) {
+          banner.style.display = (data.contactsPermissionGranted === false) ? "block" : "none";
+        }
+        hostContactsTotal = data.total || 0;
+        hostContactsHasMore = !!data.hasMore;
+        var batch = data.items || [];
+        var i;
+        if (reset) {
+          hostContactsItems = batch;
+        } else {
+          for (i = 0; i < batch.length; i++) {
+            hostContactsItems.push(batch[i]);
+          }
+        }
+        hostContactsOffset = hostContactsItems.length;
+        renderHostContactsList(data.contactsPermissionGranted !== false);
+      } catch (e) {
+        if (sumEl) { sumEl.innerHTML = "Failed to parse contacts response."; }
+      }
+    }, function(code) {
+      hostContactsBusy = false;
+      if (sumEl) { sumEl.innerHTML = "Failed to load contacts (HTTP " + code + ")."; }
+    });
+  }
+  function renderHostContactsList(permitted) {
+    var listEl = el("hostContactsList");
+    var sumEl = el("hostContactsSummary");
+    var moreBtn = el("hostContactsLoadMoreBtn");
+    if (moreBtn) {
+      moreBtn.style.display = hostContactsHasMore ? "inline-block" : "none";
+      if (hostContactsHasMore) {
+        var rem = hostContactsTotal - hostContactsItems.length;
+        moreBtn.innerHTML = "Load Next " + (rem < 100 ? rem : 100) + " (" + hostContactsItems.length + " / " + hostContactsTotal + ")";
+      }
+    }
+    if (!permitted) {
+      if (sumEl) { sumEl.innerHTML = "Contacts permission required on host phone."; }
+      if (listEl) { listEl.innerHTML = '<div class="queue-empty">Grant Contacts access in LAN FileBox on the host phone.</div>'; }
+      return;
+    }
+    if (sumEl) {
+      if (hostContactsTotal === 0) {
+        sumEl.innerHTML = hostContactsQuery ? ('No host contacts match "' + escapeHtml(hostContactsQuery) + '".') : "No phone contacts found on host.";
+      } else {
+        sumEl.innerHTML = "Showing " + hostContactsItems.length + " of " + hostContactsTotal + " host contacts" + (hostContactsQuery ? (' for "' + escapeHtml(hostContactsQuery) + '"') : "") + ".";
+      }
+    }
+    if (!listEl) { return; }
+    if (hostContactsItems.length === 0) {
+      listEl.innerHTML = '<div class="queue-empty">No matching contacts.</div>';
+      return;
+    }
+    var html = "";
+    var i, c, initials, sub;
+    for (i = 0; i < hostContactsItems.length; i++) {
+      c = hostContactsItems[i];
+      initials = (c.name || "?").substring(0, 1).toUpperCase();
+      sub = (c.number || "") + (c.label ? (" &bull; " + c.label) : "");
+      html += '<div class="contact-row">' +
+        '<div class="contact-av-cell"><span class="contact-av">' + escapeHtml(initials) + '</span></div>' +
+        '<div class="contact-info-cell">' +
+          '<div class="contact-name">' + escapeHtml(c.name || c.number) + '</div>' +
+          '<div class="contact-num">' + sub + '</div>' +
+        '</div>' +
+        '<div class="contact-act-cell">' +
+          '<button type="button" class="btn btn-sm btn-green" data-dial-num="' + escapeHtml(c.number) + '">Call</button>' +
+        '</div>' +
+      '</div>';
+    }
+    listEl.innerHTML = html;
+  }
+  function pollNotifications() {
+    if (alertsPollBusy) { return; }
+    alertsPollBusy = true;
+    var q = (el("alertSearchInput") ? el("alertSearchInput").value : "") || "";
+    var url = "/api/notifications?q=" + encodeURIComponent(q) +
+      "&pkg=" + encodeURIComponent(alertsPkgFilter) +
+      (alertsClearableOnly ? "&clearable=1" : "");
+    xhrRequest("GET", url, null, null, function(text) {
+      alertsPollBusy = false;
+      try {
+        renderNotifications(JSON.parse(text));
+      } catch (e) {}
+    }, function() {
+      alertsPollBusy = false;
+    });
+  }
+  function renderNotifications(data) {
+    if (!data) { return; }
+    var totalCount = data.totalCount || 0;
+    var navBadge = el("navAlertCount");
+    if (navBadge) {
+      if (totalCount > 0) {
+        navBadge.innerHTML = String(totalCount);
+        navBadge.style.display = "inline-block";
+      } else {
+        navBadge.style.display = "none";
+      }
+    }
+    var statusBadge = el("alertsStatusBadge");
+    if (statusBadge) {
+      if (!data.accessGranted) {
+        statusBadge.innerHTML = "ACCESS OFF";
+        statusBadge.className = "player-badge";
+      } else if (data.listenerConnected) {
+        statusBadge.innerHTML = "LIVE";
+        statusBadge.className = "player-badge playing";
+      } else {
+        statusBadge.innerHTML = "READY";
+        statusBadge.className = "player-badge";
+      }
+    }
+    var banner = el("alertsAccessBanner");
+    if (banner) {
+      banner.style.display = data.accessGranted ? "none" : "block";
+    }
+    var appSelect = el("alertAppFilter");
+    if (appSelect && data.apps) {
+      var optsHtml = '<option value="">All Apps (' + totalCount + ')</option>';
+      var ai, appObj, selAttr;
+      for (ai = 0; ai < data.apps.length; ai++) {
+        appObj = data.apps[ai];
+        selAttr = (alertsPkgFilter === appObj.packageName) ? ' selected="selected"' : '';
+        optsHtml += '<option value="' + escapeHtml(appObj.packageName) + '"' + selAttr + '>' +
+          escapeHtml(appObj.appLabel) + ' (' + (appObj.count || 0) + ')</option>';
+      }
+      appSelect.innerHTML = optsHtml;
+    }
+    var items = data.items || [];
+    activeAlertsItems = items;
+    var sumEl = el("alertsSummaryNote");
+    if (sumEl) {
+      sumEl.innerHTML = data.accessGranted
+        ? ("Showing " + items.length + " of " + totalCount + " active notifications" + (data.lastMessage ? (" &bull; " + escapeHtml(data.lastMessage)) : ""))
+        : "Enable Notification Listener Access on the host phone to inspect notifications.";
+    }
+    var container = el("alertsListContainer");
+    if (!container) { return; }
+    if (!data.accessGranted) {
+      container.innerHTML = '<div class="queue-empty">Notification access is currently disabled on the host phone.</div>';
+      return;
+    }
+    if (items.length === 0) {
+      container.innerHTML = '<div class="queue-empty">No notifications match your current filter.</div>';
+      return;
+    }
+    var html = "";
+    var i, n, bodyTxt, expanded, metaRows, actionStr, ek, extrasObj, kIdx;
+    for (i = 0; i < items.length; i++) {
+      n = items[i];
+      bodyTxt = (n.bigText && n.bigText.length > (n.text || "").length) ? n.bigText : (n.text || "");
+      expanded = !!alertsExpandedKeys[n.key];
+      html += '<div class="alert-card">' +
+        '<div class="alert-head-table">' +
+          '<div class="alert-head-left">' +
+            '<span class="alert-app">' + escapeHtml(n.appLabel || n.packageName) + '</span>' +
+            '<span class="alert-time">' + escapeHtml(n.timeLabel || "") + '</span>' +
+          '</div>' +
+          '<div class="alert-head-right">' +
+            '<button type="button" class="btn btn-sm btn-slate" data-toggle-meta="' + escapeHtml(n.key) + '">' + (expanded ? 'Hide Meta' : 'Metadata') + '</button> ' +
+            (n.isClearable ? ('<button type="button" class="btn btn-sm btn-red" data-dismiss-key="' + escapeHtml(n.key) + '">Dismiss</button>') : '') +
+          '</div>' +
+        '</div>' +
+        '<div class="alert-title">' + escapeHtml(n.title || "(No title)") + '</div>' +
+        (bodyTxt ? ('<div class="alert-body">' + escapeHtml(bodyTxt) + '</div>') : '') +
+        '<div>' +
+          '<span class="alert-chip ' + (n.isClearable ? 'clearable' : 'ongoing') + '">' + (n.isClearable ? 'Clearable' : (n.isOngoing ? 'Ongoing' : 'Pinned')) + '</span>' +
+          (n.category ? ('<span class="alert-chip">' + escapeHtml(n.category) + '</span>') : '') +
+          (n.channelId ? ('<span class="alert-chip">ch: ' + escapeHtml(n.channelId) + '</span>') : '') +
+          (n.importance ? ('<span class="alert-chip">' + escapeHtml(n.importance) + '</span>') : '') +
+        '</div>';
+      if (n.actions && n.actions.length > 0) {
+        var actBtnsHtml = "";
+        var replyHtml = "";
+        var aj, actObj, replyFieldId;
+        for (aj = 0; aj < n.actions.length; aj++) {
+          actObj = n.actions[aj];
+          if (actObj.supportsReply) {
+            replyFieldId = "replyInput_" + i + "_" + actObj.index;
+            replyHtml += '<table class="reply-row-table"><tr>' +
+              '<td><input type="text" id="' + replyFieldId + '" class="txt-input" placeholder="' + escapeHtml(actObj.replyLabel || "Reply...") + '"></td>' +
+              '<td style="width:74px;padding-left:6px;text-align:right;"><button type="button" class="btn btn-sm btn-green" style="margin:0;" data-notif-reply-key="' + escapeHtml(n.key) + '" data-notif-reply-idx="' + String(actObj.index) + '" data-notif-reply-input="' + replyFieldId + '">' + escapeHtml(actObj.title || "Reply") + '</button></td>' +
+              '</tr></table>';
+          } else {
+            actBtnsHtml += '<button type="button" class="btn btn-sm btn-slate" data-notif-action-key="' + escapeHtml(n.key) + '" data-notif-action-idx="' + String(actObj.index) + '">' + escapeHtml(actObj.title || "Action") + '</button> ';
+          }
+        }
+        html += '<div class="notif-actions-wrap">' + actBtnsHtml + replyHtml + '</div>';
+      }
+      if (expanded) {
+        actionStr = (n.actionTitles && n.actionTitles.length > 0) ? n.actionTitles.join(", ") : "";
+        metaRows = '';
+        metaRows += '<tr><td class="mk">Package</td><td class="mv">' + escapeHtml(n.packageName || "") + '</td></tr>';
+        metaRows += '<tr><td class="mk">Key</td><td class="mv">' + escapeHtml(n.key || "") + '</td></tr>';
+        metaRows += '<tr><td class="mk">ID / Tag</td><td class="mv">' + escapeHtml(String(n.id)) + (n.tag ? (' / ' + escapeHtml(n.tag)) : '') + '</td></tr>';
+        metaRows += '<tr><td class="mk">Priority</td><td class="mv">' + escapeHtml(String(n.priority)) + ' (' + escapeHtml(n.importance || "") + ')</td></tr>';
+        metaRows += '<tr><td class="mk">Post Time (ms)</td><td class="mv">' + escapeHtml(String(n.postTimeMs || 0)) + '</td></tr>';
+        if (n.subText) { metaRows += '<tr><td class="mk">SubText</td><td class="mv">' + escapeHtml(n.subText) + '</td></tr>'; }
+        if (n.infoText) { metaRows += '<tr><td class="mk">InfoText</td><td class="mv">' + escapeHtml(n.infoText) + '</td></tr>'; }
+        if (n.summaryText) { metaRows += '<tr><td class="mk">Summary</td><td class="mv">' + escapeHtml(n.summaryText) + '</td></tr>'; }
+        if (n.tickerText) { metaRows += '<tr><td class="mk">Ticker</td><td class="mv">' + escapeHtml(n.tickerText) + '</td></tr>'; }
+        if (n.groupKey) { metaRows += '<tr><td class="mk">Group Key</td><td class="mv">' + escapeHtml(n.groupKey) + (n.isGroupSummary ? ' (Summary)' : '') + '</td></tr>'; }
+        if (n.number) { metaRows += '<tr><td class="mk">Badge Number</td><td class="mv">' + escapeHtml(String(n.number)) + '</td></tr>'; }
+        if (actionStr) { metaRows += '<tr><td class="mk">Actions</td><td class="mv">' + escapeHtml(actionStr) + '</td></tr>'; }
+        extrasObj = n.extrasSummary || {};
+        for (ek in extrasObj) {
+          if (extrasObj.hasOwnProperty(ek)) {
+            metaRows += '<tr><td class="mk">extra.' + escapeHtml(ek) + '</td><td class="mv">' + escapeHtml(String(extrasObj[ek])) + '</td></tr>';
+          }
+        }
+        html += '<div class="alert-meta-box"><table class="alert-meta-table">' + metaRows + '</table></div>';
+      }
+      html += '</div>';
+    }
+    container.innerHTML = html;
+  }
+  function triggerNotificationAction(key, idx, replyText) {
+    var body = "key=" + encodeURIComponent(key) + "&index=" + encodeURIComponent(String(idx));
+    if (replyText !== null && replyText !== undefined) {
+      body += "&reply=" + encodeURIComponent(replyText);
+    }
+    xhrRequest("POST", "/api/notifications/action", body, "application/x-www-form-urlencoded", function(text) {
+      try {
+        var parsed = JSON.parse(text);
+        renderNotifications(parsed);
+        setStatus(parsed.ok ? (parsed.lastMessage || "Notification action sent.") : (parsed.error || "Action failed."));
+      } catch (e) { pollNotifications(); }
+    }, function(code) {
+      setStatus("Notification action failed (HTTP " + code + ").");
+      pollNotifications();
+    });
+  }
+  function dismissRemoteNotification(key) {
+    xhrRequest("POST", "/api/notifications/dismiss", "key=" + encodeURIComponent(key), "application/x-www-form-urlencoded", function(text) {
+      try { renderNotifications(JSON.parse(text)); } catch (e) { pollNotifications(); }
+    }, function() {
+      pollNotifications();
+    });
+  }
+  function clearDismissibleNotifications() {
+    xhrRequest("POST", "/api/notifications/clear", "", "application/x-www-form-urlencoded", function(text) {
+      try { renderNotifications(JSON.parse(text)); } catch (e) { pollNotifications(); }
+    }, function() {
+      pollNotifications();
+    });
+  }
+  /* v3.0 Remote Server Admin */
+  function pollAdminStatus() {
+    xhrRequest("GET", "/api/admin/status", null, null, function(text) {
+      try { renderAdminStatus(JSON.parse(text)); } catch (e) {}
+    });
+  }
+  function renderAdminStatus(data) {
+    if (!data) { return; }
+    if (el("adminVersionLabel") && data.versionName) {
+      el("adminVersionLabel").innerHTML = "v" + escapeHtml(data.versionName);
+    }
+    adminLocksCache.wake = !!data.keepCpuAwake;
+    adminLocksCache.wifi = !!data.keepWifiHighPerf;
+    adminLocksCache.screen = !!data.keepScreenAwake;
+    if (el("adminWakeBtn")) {
+      el("adminWakeBtn").innerHTML = "CPU Wake: " + (data.keepCpuAwake ? "ON" : "OFF");
+      el("adminWakeBtn").className = data.keepCpuAwake ? "btn btn-sm btn-green" : "btn btn-sm btn-slate";
+    }
+    if (el("adminWifiBtn")) {
+      el("adminWifiBtn").innerHTML = "Wi-Fi Lock: " + (data.keepWifiHighPerf ? "ON" : "OFF");
+      el("adminWifiBtn").className = data.keepWifiHighPerf ? "btn btn-sm btn-green" : "btn btn-sm btn-slate";
+    }
+    if (el("adminScreenBtn")) {
+      el("adminScreenBtn").innerHTML = "Screen Awake: " + (data.keepScreenAwake ? "ON" : "OFF");
+      el("adminScreenBtn").className = data.keepScreenAwake ? "btn btn-sm btn-green" : "btn btn-sm btn-slate";
+    }
+    if (el("adminBatteryThreshold") && typeof data.lowBatteryThresholdPercent === "number") {
+      el("adminBatteryThreshold").value = String(data.lowBatteryThresholdPercent);
+    }
+    if (el("adminBatteryAction") && data.lowBatteryAction) {
+      el("adminBatteryAction").value = data.lowBatteryAction;
+    }
+    if (el("adminStatusNote") && data.message) {
+      el("adminStatusNote").innerHTML = escapeHtml(data.message);
+    }
+    var logEl = el("adminLogBox");
+    if (logEl) {
+      var logs = data.recentRequests || [];
+      if (logs.length === 0) {
+        logEl.innerHTML = "No recent requests logged yet.";
+      } else {
+        var lines = [];
+        var i, row;
+        for (i = 0; i < logs.length; i++) {
+          row = logs[i];
+          lines.push("[" + (row.time || "--") + "] " + (row.method || "") + " " + (row.path || "") + " -> " + (row.statusCode || 0) + " (" + formatBytes(row.bytes || 0) + ")");
+        }
+        logEl.innerHTML = escapeHtml(lines.join("\n"));
+      }
+    }
+  }
+  function updateAdminLock(field, val) {
+    var body = field + "=" + (val ? "1" : "0");
+    xhrRequest("POST", "/api/admin/locks", body, "application/x-www-form-urlencoded", function(text) {
+      try { renderAdminStatus(JSON.parse(text)); } catch (e) { pollAdminStatus(); }
+    });
+  }
+  function applyAdminBatteryRule() {
+    var thr = el("adminBatteryThreshold") ? el("adminBatteryThreshold").value : "0";
+    var act = el("adminBatteryAction") ? el("adminBatteryAction").value : "stop_server";
+    var body = "threshold=" + encodeURIComponent(thr) + "&action=" + encodeURIComponent(act);
+    xhrRequest("POST", "/api/admin/battery", body, "application/x-www-form-urlencoded", function(text) {
+      try { renderAdminStatus(JSON.parse(text)); } catch (e) { pollAdminStatus(); }
+    });
+  }
+  function restartHostServer() {
+    if (!window.confirm("Restart the LAN FileBox HTTP server now?")) { return; }
+    xhrRequest("POST", "/api/admin/restart", "", "application/x-www-form-urlencoded", function() {
+      if (el("adminStatusNote")) {
+        el("adminStatusNote").innerHTML = "Server restarting... reconnecting shortly.";
+      }
+      window.setTimeout(pollAdminStatus, 2500);
+    });
+  }
+  /* v3.0 Display Controls */
+  function pollDisplayStatus() {
+    xhrRequest("GET", "/api/display/status", null, null, function(text) {
+      try { renderDisplayStatus(JSON.parse(text)); } catch (e) {}
+    });
+  }
+  function renderDisplayStatus(data) {
+    if (!data) { return; }
+    var badge = el("displayPermBadge");
+    if (badge) {
+      badge.innerHTML = data.writeSettingsGranted ? "READY" : "PERM OFF";
+      badge.className = data.writeSettingsGranted ? "player-badge playing" : "player-badge";
+    }
+    if (el("displayBrightnessVal") && typeof data.brightnessPercent === "number") {
+      el("displayBrightnessVal").innerHTML = String(data.brightnessPercent);
+    }
+    if (el("displayBrightnessRange") && typeof data.brightnessPercent === "number") {
+      el("displayBrightnessRange").value = String(data.brightnessPercent);
+    }
+    displayAutoBrightCache = !!data.autoBrightness;
+    displayAutoRotateCache = !!data.autoRotate;
+    if (el("displayAutoBrightBtn")) {
+      el("displayAutoBrightBtn").innerHTML = "Auto-Brightness: " + (data.autoBrightness ? "ON" : "OFF");
+      el("displayAutoBrightBtn").className = data.autoBrightness ? "btn btn-sm btn-green" : "btn btn-sm btn-slate";
+    }
+    if (el("displayAutoRotateBtn")) {
+      el("displayAutoRotateBtn").innerHTML = "Auto-Rotate: " + (data.autoRotate ? "ON" : "OFF");
+      el("displayAutoRotateBtn").className = data.autoRotate ? "btn btn-sm btn-green" : "btn btn-sm btn-slate";
+    }
+    if (el("displayTimeoutSelect") && data.screenTimeoutMs) {
+      el("displayTimeoutSelect").value = String(data.screenTimeoutMs);
+    }
+    if (el("displayNoteLabel")) {
+      if (data.error) {
+        el("displayNoteLabel").innerHTML = escapeHtml(data.error);
+      } else if (data.message) {
+        el("displayNoteLabel").innerHTML = escapeHtml(data.message);
+      } else if (!data.writeSettingsGranted) {
+        el("displayNoteLabel").innerHTML = "Enable Modify System Settings in LAN FileBox &rarr; Settings to control display remotely.";
+      } else {
+        el("displayNoteLabel").innerHTML = "Display controls ready.";
+      }
+    }
+  }
+  function sendDisplayPost(endpoint, body) {
+    xhrRequest("POST", "/api/display/" + endpoint, body, "application/x-www-form-urlencoded", function(text) {
+      try { renderDisplayStatus(JSON.parse(text)); } catch (e) { pollDisplayStatus(); }
+    }, function(code, text) {
+      try { renderDisplayStatus(JSON.parse(text)); } catch (e) {
+        if (el("displayNoteLabel")) { el("displayNoteLabel").innerHTML = "Display update failed (HTTP " + code + ")."; }
+      }
+    });
+  }
+  /* v3.0 Host App Launcher */
+  function loadHostApps() {
+    var q = (el("appSearchInput") ? el("appSearchInput").value : "") || "";
+    var listEl = el("appsListBox");
+    if (listEl) { listEl.innerHTML = '<div class="queue-empty">Loading apps...</div>'; }
+    xhrRequest("GET", "/api/apps/list?q=" + encodeURIComponent(q), null, null, function(text) {
+      appsLoaded = true;
+      try { renderHostApps(JSON.parse(text)); } catch (e) {}
+    }, function(code) {
+      if (listEl) { listEl.innerHTML = '<div class="queue-empty">Failed to load apps (HTTP ' + code + ').</div>'; }
+    });
+  }
+  function renderHostApps(data) {
+    if (!data) { return; }
+    var apps = data.apps || [];
+    if (el("appsCountBadge")) { el("appsCountBadge").innerHTML = String(apps.length); }
+    var listEl = el("appsListBox");
+    if (!listEl) { return; }
+    if (apps.length === 0) {
+      listEl.innerHTML = '<div class="queue-empty">No matching launchable apps found.</div>';
+      return;
+    }
+    var html = "";
+    var i, a;
+    for (i = 0; i < apps.length; i++) {
+      a = apps[i];
+      html += '<div class="app-row">' +
+        '<div class="app-info-cell">' +
+          '<div class="app-name">' + escapeHtml(a.label || a.packageName) + '</div>' +
+          '<div class="app-pkg">' + escapeHtml(a.packageName || "") + '</div>' +
+        '</div>' +
+        '<div class="app-act-cell">' +
+          '<button type="button" class="btn btn-sm btn-green" style="margin:0;" data-launch-pkg="' + escapeHtml(a.packageName) + '">Launch</button>' +
+        '</div>' +
+      '</div>';
+    }
+    listEl.innerHTML = html;
+  }
+  function launchHostApp(pkg) {
+    xhrRequest("POST", "/api/apps/launch", "packageName=" + encodeURIComponent(pkg), "application/x-www-form-urlencoded", function(text) {
+      try {
+        var parsed = JSON.parse(text);
+        if (el("appsNoteLabel")) {
+          el("appsNoteLabel").innerHTML = escapeHtml(parsed.ok ? (parsed.message || ("Launched " + pkg)) : (parsed.error || "Launch failed."));
+        }
+      } catch (e) {}
+    }, function(code) {
+      if (el("appsNoteLabel")) {
+        el("appsNoteLabel").innerHTML = "Launch failed (HTTP " + code + ").";
+      }
+    });
+  }
+  /* v3.0 GPS Location Finder */
+  function fetchHostLocation(refresh) {
+    var badge = el("locationStatusBadge");
+    if (badge) { badge.innerHTML = "LOCATING"; }
+    var box = el("locationResultBox");
+    if (box) { box.innerHTML = "Querying host device GPS / Network location..."; }
+    xhrRequest("GET", "/api/location" + (refresh ? "?refresh=1" : ""), null, null, function(text) {
+      try { renderHostLocation(JSON.parse(text)); } catch (e) {}
+    }, function(code, text) {
+      try { renderHostLocation(JSON.parse(text)); } catch (e) {
+        if (badge) { badge.innerHTML = "ERROR"; }
+        if (box) { box.innerHTML = "Unable to retrieve location (HTTP " + code + ")."; }
+      }
+    });
+  }
+  function renderHostLocation(data) {
+    var badge = el("locationStatusBadge");
+    var box = el("locationResultBox");
+    var copyBtn = el("copyCoordsBtn");
+    var mapLink = el("openMapsLink");
+    if (!data || !data.ok) {
+      if (badge) { badge.innerHTML = "UNAVAILABLE"; badge.className = "player-badge"; }
+      if (box) { box.innerHTML = escapeHtml((data && data.error) ? data.error : "Location unavailable."); }
+      if (copyBtn) { copyBtn.style.display = "none"; }
+      if (mapLink) { mapLink.style.display = "none"; }
+      return;
+    }
+    lastCoordsText = data.coordsText || (data.latitude + ", " + data.longitude);
+    if (badge) { badge.innerHTML = "FOUND"; badge.className = "player-badge playing"; }
+    if (box) {
+      box.innerHTML = "<strong>" + escapeHtml(lastCoordsText) + "</strong><br>" +
+        "Provider: " + escapeHtml(data.provider || "unknown") +
+        " &bull; Accuracy: ~" + Math.round(data.accuracyMeters || 0) + " m" +
+        (data.timeLabel ? (" &bull; " + escapeHtml(data.timeLabel)) : "");
+    }
+    if (copyBtn) { copyBtn.style.display = "inline-block"; }
+    if (mapLink && data.mapsUrl) {
+      mapLink.href = data.mapsUrl;
+      mapLink.style.display = "inline-block";
+    }
+  }
+  /* v3.0 SMS Inbox & Sender */
+  function loadSmsInbox(reset) {
+    if (smsBusy) { return; }
+    smsBusy = true;
+    if (reset) {
+      smsOffset = 0;
+      smsItems = [];
+    }
+    var q = (el("smsSearchInput") ? el("smsSearchInput").value : "") || "";
+    var url = "/api/sms/inbox?q=" + encodeURIComponent(q) + "&offset=" + smsOffset + "&limit=50";
+    xhrRequest("GET", url, null, null, function(text) {
+      smsBusy = false;
+      try {
+        var data = JSON.parse(text);
+        var banner = el("smsPermBanner");
+        if (banner) { banner.style.display = (data.readGranted === false) ? "block" : "none"; }
+        smsTotal = data.total || 0;
+        smsHasMore = !!data.hasMore;
+        var batch = data.items || [];
+        var i;
+        if (reset) {
+          smsItems = batch;
+        } else {
+          for (i = 0; i < batch.length; i++) { smsItems.push(batch[i]); }
+        }
+        smsOffset = smsItems.length;
+        renderSmsInbox(data.readGranted !== false, data.error || "");
+      } catch (e) {}
+    }, function(code) {
+      smsBusy = false;
+      if (el("smsSummaryLabel")) { el("smsSummaryLabel").innerHTML = "Failed to load SMS (HTTP " + code + ")."; }
+    });
+  }
+  function renderSmsInbox(permitted, errMsg) {
+    var sumEl = el("smsSummaryLabel");
+    var listEl = el("smsListContainer");
+    var moreBtn = el("smsLoadMoreBtn");
+    if (moreBtn) { moreBtn.style.display = smsHasMore ? "inline-block" : "none"; }
+    if (!permitted) {
+      if (sumEl) { sumEl.innerHTML = escapeHtml(errMsg || "SMS permission required on host."); }
+      if (listEl) { listEl.innerHTML = '<div class="queue-empty">Grant SMS permission on the host phone to read messages.</div>'; }
+      return;
+    }
+    if (sumEl) {
+      sumEl.innerHTML = "Showing " + smsItems.length + " of " + smsTotal + " messages.";
+    }
+    if (!listEl) { return; }
+    if (smsItems.length === 0) {
+      listEl.innerHTML = '<div class="queue-empty">No SMS messages found.</div>';
+      return;
+    }
+    var html = "";
+    var i, m, who, cls;
+    for (i = 0; i < smsItems.length; i++) {
+      m = smsItems[i];
+      who = m.senderName ? (m.senderName + " (" + m.address + ")") : (m.address || "Unknown");
+      cls = (m.type === "sent") ? "sms-dir-pill sent" : "sms-dir-pill";
+      html += '<div class="sms-row">' +
+        '<div><span class="' + cls + '">' + escapeHtml(m.type || "inbox") + '</span><strong>' + escapeHtml(who) + '</strong> <span class="app-pkg">' + escapeHtml(m.timeLabel || "") + '</span></div>' +
+        '<div class="sms-body">' + escapeHtml(m.body || "") + '</div>' +
+      '</div>';
+    }
+    listEl.innerHTML = html;
+  }
+  function sendHostSms() {
+    var num = el("smsToInput") ? el("smsToInput").value : "";
+    var bodyTxt = el("smsBodyInput") ? el("smsBodyInput").value : "";
+    var note = el("smsStatusNote");
+    if (note) { note.innerHTML = "Sending SMS via host SIM..."; }
+    var body = "number=" + encodeURIComponent(num) + "&body=" + encodeURIComponent(bodyTxt);
+    if (selectedSimIdCache) { body += "&simId=" + encodeURIComponent(selectedSimIdCache); }
+    xhrRequest("POST", "/api/sms/send", body, "application/x-www-form-urlencoded", function(text) {
+      try {
+        var parsed = JSON.parse(text);
+        if (parsed.ok) {
+          if (note) { note.innerHTML = escapeHtml(parsed.message || "SMS sent!"); }
+          if (el("smsBodyInput")) { el("smsBodyInput").value = ""; }
+          loadSmsInbox(true);
+        } else {
+          if (note) { note.innerHTML = escapeHtml(parsed.error || "Failed to send SMS."); }
+        }
+      } catch (e) {}
+    }, function(code, text) {
+      try {
+        var err = JSON.parse(text);
+        if (note) { note.innerHTML = escapeHtml(err.error || ("HTTP " + code)); }
+      } catch (e) {
+        if (note) { note.innerHTML = "Failed to send SMS (HTTP " + code + ")."; }
+      }
+    });
   }
   function renderRecentCallsList() {
     var listEl = el("phoneRecentList");
@@ -4699,6 +6143,9 @@ object WebUiTemplate {
       el("phoneRecentCount").innerHTML = String(activeRecentCalls.length);
     }
     renderRecentCallsList();
+    if (el("phoneTodayCount") && typeof p.todayCallCount === "number") {
+      el("phoneTodayCount").innerHTML = String(p.todayCallCount);
+    }
     if (p.lastError) {
       setPhoneNote(p.lastError, true);
     } else if (p.lastMessage) {
@@ -4857,6 +6304,9 @@ object WebUiTemplate {
   el("tabFilesBtn").onclick = function() { switchTab("files"); };
   el("tabControlsBtn").onclick = function() { switchTab("controls"); };
   el("tabPhoneBtBtn").onclick = function() { switchTab("phonebt"); };
+  if (el("tabAlertsBtn")) {
+    el("tabAlertsBtn").onclick = function() { switchTab("alerts"); };
+  }
   el("heroOpenFilesBtn").onclick = function() { switchTab("files"); };
   el("heroCopyPathBtn").onclick = function() { switchTab("files"); };
   el("heroGoControlsBtn").onclick = function() { switchTab("controls"); };
@@ -4882,13 +6332,162 @@ object WebUiTemplate {
     try { el("telemetryCard").scrollIntoView(true); } catch (e) {}
   };
 
+  /* Wire Alerts Tab Controls */
+  if (el("alertRefreshBtn")) {
+    el("alertRefreshBtn").onclick = function() { pollNotifications(); };
+  }
+  if (el("alertClearAllBtn")) {
+    el("alertClearAllBtn").onclick = function() { clearDismissibleNotifications(); };
+  }
+  if (el("alertClearableBtn")) {
+    el("alertClearableBtn").onclick = function() {
+      alertsClearableOnly = !alertsClearableOnly;
+      el("alertClearableBtn").innerHTML = alertsClearableOnly ? "Clearable: ON" : "Clearable: OFF";
+      el("alertClearableBtn").className = alertsClearableOnly ? "btn btn-sm btn-green" : "btn btn-sm btn-slate";
+      pollNotifications();
+    };
+  }
+  if (el("alertAppFilter")) {
+    el("alertAppFilter").onchange = function() {
+      alertsPkgFilter = el("alertAppFilter").value || "";
+      pollNotifications();
+    };
+  }
+  if (el("alertSearchInput")) {
+    el("alertSearchInput").onkeyup = function() {
+      if (alertsSearchTimer) { window.clearTimeout(alertsSearchTimer); }
+      alertsSearchTimer = window.setTimeout(function() { pollNotifications(); }, 300);
+    };
+  }
+
   /* Wire Phone App & Bluetooth Controls */
-  el("phoneRefreshBtn").onclick = function() { pollPhoneStatus(); };
+  el("phoneRefreshBtn").onclick = function() { pollPhoneStatus(); loadTodayCallLogs(); };
   el("phoneSubKeypadBtn").onclick = function() { switchPhoneSubTab("keypad"); };
+  if (el("phoneSubTodayBtn")) {
+    el("phoneSubTodayBtn").onclick = function() { switchPhoneSubTab("today"); };
+  }
+  if (el("todayCallsRefreshBtn")) {
+    el("todayCallsRefreshBtn").onclick = function() { loadTodayCallLogs(); };
+  }
   if (el("phoneSubRecentBtn")) {
     el("phoneSubRecentBtn").onclick = function() { switchPhoneSubTab("recent"); };
   }
   el("phoneSubContactsBtn").onclick = function() { switchPhoneSubTab("contacts"); };
+  if (el("phoneSubSmsBtn")) {
+    el("phoneSubSmsBtn").onclick = function() { switchPhoneSubTab("sms"); };
+  }
+  /* Wire v3.0 Admin, Display, Apps, Location & SMS Controls */
+  if (el("adminRefreshLogsBtn")) {
+    el("adminRefreshLogsBtn").onclick = function() { pollAdminStatus(); };
+  }
+  if (el("adminWakeBtn")) {
+    el("adminWakeBtn").onclick = function() { updateAdminLock("wake", !adminLocksCache.wake); };
+  }
+  if (el("adminWifiBtn")) {
+    el("adminWifiBtn").onclick = function() { updateAdminLock("wifi", !adminLocksCache.wifi); };
+  }
+  if (el("adminScreenBtn")) {
+    el("adminScreenBtn").onclick = function() { updateAdminLock("screen", !adminLocksCache.screen); };
+  }
+  if (el("adminApplyBatteryBtn")) {
+    el("adminApplyBatteryBtn").onclick = function() { applyAdminBatteryRule(); };
+  }
+  if (el("adminRestartBtn")) {
+    el("adminRestartBtn").onclick = function() { restartHostServer(); };
+  }
+  if (el("displayRefreshBtn")) {
+    el("displayRefreshBtn").onclick = function() { pollDisplayStatus(); };
+  }
+  if (el("displayBrightnessRange")) {
+    el("displayBrightnessRange").onchange = function() {
+      if (el("displayBrightnessVal")) { el("displayBrightnessVal").innerHTML = String(this.value); }
+    };
+  }
+  if (el("displayBrightnessApplyBtn")) {
+    el("displayBrightnessApplyBtn").onclick = function() {
+      var val = el("displayBrightnessRange") ? el("displayBrightnessRange").value : "50";
+      sendDisplayPost("brightness", "percent=" + encodeURIComponent(val) + "&auto=0");
+    };
+  }
+  if (el("displayAutoBrightBtn")) {
+    el("displayAutoBrightBtn").onclick = function() {
+      sendDisplayPost("brightness", "auto=" + (displayAutoBrightCache ? "0" : "1"));
+    };
+  }
+  if (el("displayAutoRotateBtn")) {
+    el("displayAutoRotateBtn").onclick = function() {
+      sendDisplayPost("rotate", "enabled=" + (displayAutoRotateCache ? "0" : "1"));
+    };
+  }
+  if (el("displayTimeoutSelect")) {
+    el("displayTimeoutSelect").onchange = function() {
+      sendDisplayPost("timeout", "timeoutMs=" + encodeURIComponent(this.value));
+    };
+  }
+  if (el("appsRefreshBtn")) {
+    el("appsRefreshBtn").onclick = function() { loadHostApps(); };
+  }
+  if (el("appSearchBtn")) {
+    el("appSearchBtn").onclick = function() { loadHostApps(); };
+  }
+  if (el("appSearchInput")) {
+    el("appSearchInput").onkeyup = function(e) {
+      e = e || window.event;
+      if ((e.keyCode || e.which) === 13) { loadHostApps(); }
+    };
+  }
+  if (el("locateNowBtn")) {
+    el("locateNowBtn").onclick = function() { fetchHostLocation(true); };
+  }
+  if (el("copyCoordsBtn")) {
+    el("copyCoordsBtn").onclick = function() {
+      if (lastCoordsText) {
+        if (window.prompt) { window.prompt("Copy host GPS coordinates:", lastCoordsText); }
+      }
+    };
+  }
+  if (el("smsSendBtn")) {
+    el("smsSendBtn").onclick = function() { sendHostSms(); };
+  }
+  if (el("smsSearchBtn")) {
+    el("smsSearchBtn").onclick = function() { loadSmsInbox(true); };
+  }
+  if (el("smsRefreshBtn")) {
+    el("smsRefreshBtn").onclick = function() { loadSmsInbox(true); };
+  }
+  if (el("smsLoadMoreBtn")) {
+    el("smsLoadMoreBtn").onclick = function() { loadSmsInbox(false); };
+  }
+  if (el("smsSearchInput")) {
+    el("smsSearchInput").onkeyup = function(e) {
+      e = e || window.event;
+      if ((e.keyCode || e.which) === 13) { loadSmsInbox(true); }
+    };
+  }
+  if (el("contactsModeHostBtn")) {
+    el("contactsModeHostBtn").onclick = function() { switchContactsMode("host"); };
+  }
+  if (el("contactsModeSavedBtn")) {
+    el("contactsModeSavedBtn").onclick = function() { switchContactsMode("saved"); };
+  }
+  if (el("hostContactSearchBtn")) {
+    el("hostContactSearchBtn").onclick = function() { loadHostContacts(true); };
+  }
+  if (el("hostContactSearchInput")) {
+    el("hostContactSearchInput").onkeyup = function(e) {
+      e = e || window.event;
+      if ((e.keyCode || e.which) === 13) {
+        if (hostContactDebounceTimer) { window.clearTimeout(hostContactDebounceTimer); }
+        loadHostContacts(true);
+        return;
+      }
+      if (hostContactDebounceTimer) { window.clearTimeout(hostContactDebounceTimer); }
+      hostContactDebounceTimer = window.setTimeout(function() { loadHostContacts(true); }, 350);
+    };
+  }
+  if (el("hostContactsLoadMoreBtn")) {
+    el("hostContactsLoadMoreBtn").onclick = function() { loadHostContacts(false); };
+  }
   if (el("clearCallHistoryBtn")) {
     el("clearCallHistoryBtn").onclick = function() { sendPhoneCommand("POST", "history/clear", ""); };
   }
@@ -4947,6 +6546,28 @@ object WebUiTemplate {
   el("btEnableBtn").onclick = function() { sendBtCommand("enable", ""); };
   el("btScanBtn").onclick = function() { sendBtCommand("scan", "start=" + (btScanningCache ? "0" : "1")); };
   el("btSettingsBtn").onclick = function() { sendBtCommand("settings", ""); };
+
+  /* Wire Audio Output Target Toggles */
+  if (el("audioTargetBrowserBtn")) {
+    el("audioTargetBrowserBtn").onclick = function() { setAudioPlaybackTarget("browser"); };
+  }
+  if (el("audioTargetHostBtn")) {
+    el("audioTargetHostBtn").onclick = function() { setAudioPlaybackTarget("host"); };
+  }
+  if (el("ctrlAudioTargetBrowserBtn")) {
+    el("ctrlAudioTargetBrowserBtn").onclick = function() { setAudioPlaybackTarget("browser"); };
+  }
+  if (el("ctrlAudioTargetHostBtn")) {
+    el("ctrlAudioTargetHostBtn").onclick = function() { setAudioPlaybackTarget("host"); };
+  }
+  if (el("viewerPlayOnHostBtn")) {
+    el("viewerPlayOnHostBtn").onclick = function() {
+      var p = activeViewerPath;
+      var n = activeViewerName;
+      closeViewer();
+      if (p) { playHostTrack(p, n); }
+    };
+  }
 
   /* Wire Audio Remote Controls */
   el("playMusicBtn").onclick = function() {
@@ -5205,7 +6826,7 @@ object WebUiTemplate {
           window.localStorage.setItem("lanbox_autoplay", viewerAutoPlay ? "1" : "0");
         }
       } catch (e) {}
-      updateViewerNavUi("video");
+      updateViewerNavUi(getMediaKind(activeViewerName));
     };
   }
   el("clearSubtitleBtn").onclick = function() {
@@ -5280,6 +6901,10 @@ object WebUiTemplate {
           sendAudioCommand("select", "index=" + encodeURIComponent(qIdx), "Switched track");
           return;
         }
+        if (node.getAttribute("data-audio-play") === "1") {
+          playAudioByTarget(node.getAttribute("data-path"), node.getAttribute("data-name"));
+          return;
+        }
         if (node.getAttribute("data-host-play") === "1") {
           playHostTrack(node.getAttribute("data-path"), node.getAttribute("data-name"));
           return;
@@ -5313,6 +6938,43 @@ object WebUiTemplate {
           sendPhoneCommand("POST", "contacts/delete", "id=" + encodeURIComponent(delContactId));
           return;
         }
+        var callFilterPick = node.getAttribute("data-call-filter");
+        if (callFilterPick) {
+          activeCallLogFilter = callFilterPick;
+          loadTodayCallLogs();
+          return;
+        }
+        var toggleMetaKey = node.getAttribute("data-toggle-meta");
+        if (toggleMetaKey) {
+          alertsExpandedKeys[toggleMetaKey] = !alertsExpandedKeys[toggleMetaKey];
+          pollNotifications();
+          return;
+        }
+        var dismissKey = node.getAttribute("data-dismiss-key");
+        if (dismissKey) {
+          dismissRemoteNotification(dismissKey);
+          return;
+        }
+        var actKey = node.getAttribute("data-notif-action-key");
+        if (actKey) {
+          var actIdx = parseInt(node.getAttribute("data-notif-action-idx") || "0", 10);
+          triggerNotificationAction(actKey, actIdx, null);
+          return;
+        }
+        var replyKey = node.getAttribute("data-notif-reply-key");
+        if (replyKey) {
+          var replyIdx = parseInt(node.getAttribute("data-notif-reply-idx") || "0", 10);
+          var replyInputId = node.getAttribute("data-notif-reply-input");
+          var replyInput = replyInputId ? el(replyInputId) : null;
+          var replyTxt = replyInput ? replyInput.value : "";
+          triggerNotificationAction(replyKey, replyIdx, replyTxt);
+          return;
+        }
+        var launchPkg = node.getAttribute("data-launch-pkg");
+        if (launchPkg) {
+          launchHostApp(launchPkg);
+          return;
+        }
         var btAddr = node.getAttribute("data-bt-addr");
         if (btAddr) {
           sendBtCommand("connect", "address=" + encodeURIComponent(btAddr));
@@ -5327,6 +6989,7 @@ object WebUiTemplate {
     }
   };
   /* Initial render */
+  updateAudioTargetUi();
   switchTab(activeTab);
   renderBreadcrumbs(currentPath);
   if (initialItems && initialItems.length > 0) {
@@ -5339,13 +7002,21 @@ object WebUiTemplate {
   pollHostStatus();
   pollPhoneStatus();
   pollBtStatus();
+  pollNotifications();
+  pollAdminStatus();
   window.setInterval(pollAudioStatus, 1500);
   window.setInterval(pollHostStatus, 3000);
   window.setInterval(refreshStats, 5000);
   window.setInterval(function() {
+    if (activeTab === "overview") {
+      pollAdminStatus();
+    }
     if (activeTab === "phonebt" || btScanningCache) {
       pollPhoneStatus();
       pollBtStatus();
+    }
+    if (activeTab === "alerts") {
+      pollNotifications();
     }
   }, 3000);
 })();

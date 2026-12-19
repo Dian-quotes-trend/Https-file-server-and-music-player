@@ -76,6 +76,54 @@ class FileServerEngine(
       bodyParams: Map<String, String>,
     ) -> Pair<Int, String>)? =
     null,
+  private val onNotificationsApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      bodyParams: Map<String, String>,
+    ) -> Pair<Int, String>)? =
+    null,
+  private val onSmsApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      bodyParams: Map<String, String>,
+    ) -> Pair<Int, String>)? =
+    null,
+  private val onDisplayApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      bodyParams: Map<String, String>,
+    ) -> Pair<Int, String>)? =
+    null,
+  private val onAppsApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      bodyParams: Map<String, String>,
+    ) -> Pair<Int, String>)? =
+    null,
+  private val onLocationApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      bodyParams: Map<String, String>,
+    ) -> Pair<Int, String>)? =
+    null,
+  private val onAdminApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      bodyParams: Map<String, String>,
+    ) -> Pair<Int, String>)? =
+    null,
   private val pinAuthenticator: LanPinAuthenticator? = null,
 ) {
   private val isRunning = AtomicBoolean(false)
@@ -633,6 +681,156 @@ class FileServerEngine(
               finishMetric(404, sent)
             }
           }
+          (method == "GET" || method == "POST") &&
+            (path == "/api/notifications" || path.startsWith("/api/notifications/")) -> {
+            val bodyParams =
+              if (method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(64 * 1024))
+                parseQuery(String(bodyBytes, Charsets.UTF_8))
+              } else {
+                emptyMap()
+              }
+            val result = onNotificationsApi?.invoke(method, path, queryParams, bodyParams)
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            } else {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"Notifications endpoint not configured"}""",
+                )
+              finishMetric(404, sent)
+            }
+          }
+          (method == "GET" || method == "POST") && path.startsWith("/api/sms/") -> {
+            val bodyParams =
+              if (method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(64 * 1024))
+                parseQuery(String(bodyBytes, Charsets.UTF_8))
+              } else {
+                emptyMap()
+              }
+            val result = onSmsApi?.invoke(method, path, queryParams, bodyParams)
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            } else {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"SMS endpoint not configured"}""",
+                )
+              finishMetric(404, sent)
+            }
+          }
+          (method == "GET" || method == "POST") && path.startsWith("/api/display/") -> {
+            val bodyParams =
+              if (method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(32 * 1024))
+                parseQuery(String(bodyBytes, Charsets.UTF_8))
+              } else {
+                emptyMap()
+              }
+            val result = onDisplayApi?.invoke(method, path, queryParams, bodyParams)
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            } else {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"Display endpoint not configured"}""",
+                )
+              finishMetric(404, sent)
+            }
+          }
+          (method == "GET" || method == "POST") && path.startsWith("/api/apps/") -> {
+            val bodyParams =
+              if (method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(32 * 1024))
+                parseQuery(String(bodyBytes, Charsets.UTF_8))
+              } else {
+                emptyMap()
+              }
+            val result = onAppsApi?.invoke(method, path, queryParams, bodyParams)
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            } else {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"Apps endpoint not configured"}""",
+                )
+              finishMetric(404, sent)
+            }
+          }
+          method == "GET" && path == "/api/location" -> {
+            val result = onLocationApi?.invoke(method, path, queryParams, emptyMap())
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            } else {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"Location endpoint not configured"}""",
+                )
+              finishMetric(404, sent)
+            }
+          }
+          (method == "GET" || method == "POST") && path.startsWith("/api/admin/") -> {
+            val bodyParams =
+              if (method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(32 * 1024))
+                parseQuery(String(bodyBytes, Charsets.UTF_8))
+              } else {
+                emptyMap()
+              }
+            val result = onAdminApi?.invoke(method, path, queryParams, bodyParams)
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            } else {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"Admin endpoint not configured"}""",
+                )
+              finishMetric(404, sent)
+            }
+          }
           method == "HEAD" && (path == "/preview" || path == "/stream" || path == "/download") -> {
             val fileParam = queryParams["path"] ?: ""
             val targetFile = resolveSafeFile(fileParam)
@@ -789,6 +987,9 @@ class FileServerEngine(
       lower.endsWith(".mp3") -> "audio/mpeg"
       lower.endsWith(".m4a") || lower.endsWith(".aac") -> "audio/mp4"
       lower.endsWith(".wav") -> "audio/wav"
+      lower.endsWith(".ogg") || lower.endsWith(".oga") -> "audio/ogg"
+      lower.endsWith(".opus") -> "audio/opus"
+      lower.endsWith(".flac") -> "audio/flac"
       lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
       lower.endsWith(".png") -> "image/png"
       lower.endsWith(".gif") -> "image/gif"

@@ -77,6 +77,9 @@ object ServerRuntimeBus {
           path == "/api/host/status" ||
           path == "/api/phone/status" ||
           path == "/api/bt/status" ||
+          path == "/api/notifications" ||
+          path == "/api/admin/status" ||
+          path == "/api/display/status" ||
           path == "/api/stats")
     val safeBytes = bytesSent.coerceAtLeast(0L)
     val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
@@ -382,11 +385,10 @@ class ServerPreferences(context: Context) {
           ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
             PackageManager.PERMISSION_GRANTED
         val writeOk =
-          Build.VERSION.SDK_INT > Build.VERSION_CODES.Q ||
-            ContextCompat.checkSelfPermission(
-              context,
-              Manifest.permission.WRITE_EXTERNAL_STORAGE,
-            ) == PackageManager.PERMISSION_GRANTED
+          ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+          ) == PackageManager.PERMISSION_GRANTED
         readOk && writeOk
       }
     }

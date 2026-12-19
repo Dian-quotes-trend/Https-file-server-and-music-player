@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.lanfilebox.BtDeviceInfo
+import com.example.lanfilebox.CallLogEntry
 import com.example.lanfilebox.HostBluetoothStatus
 import com.example.lanfilebox.HostContact
 import com.example.lanfilebox.HostPhoneStatus
@@ -404,9 +405,191 @@ fun HostRecentCallsCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+fun HostTodayCallsCard(
+  callLogPermissionGranted: Boolean,
+  todayCallLogs: List<CallLogEntry>,
+  selectedSimId: String,
+  onRequestCallLogPermission: () -> Unit,
+  onDialNumber: (String, String) -> Unit,
+) {
+  var activeFilter by rememberSaveable { mutableStateOf("all") }
+  val filtered =
+    if (activeFilter == "all") {
+      todayCallLogs
+    } else {
+      todayCallLogs.filter { it.type.equals(activeFilter, ignoreCase = true) }
+    }
+  val missedCount = todayCallLogs.count { it.type == "missed" }
+  val incomingCount = todayCallLogs.count { it.type == "incoming" }
+  val outgoingCount = todayCallLogs.count { it.type == "outgoing" }
+
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth().testTag("host_today_calls_card"),
+    shape = RoundedCornerShape(20.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.History,
+            contentDescription = stringResource(R.string.section_today_calls),
+            tint = MaterialTheme.colorScheme.primary,
+          )
+          Text(
+            text = "${stringResource(R.string.section_today_calls)} (${todayCallLogs.size})",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+          )
+        }
+      }
+
+      if (!callLogPermissionGranted) {
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = AmberAccent.copy(alpha = 0.14f),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Allow Call Log access to show all of today's missed, incoming, and outgoing calls (no limit).",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Button(
+              onClick = onRequestCallLogPermission,
+              modifier = Modifier.testTag("grant_call_log_button"),
+            ) {
+              Text("Grant")
+            }
+          }
+        }
+      } else {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          listOf(
+            "all" to "All (${todayCallLogs.size})",
+            "missed" to "Missed ($missedCount)",
+            "incoming" to "Incoming ($incomingCount)",
+            "outgoing" to "Outgoing ($outgoingCount)",
+          ).forEach { (key, label) ->
+            FilterChip(
+              selected = activeFilter == key,
+              onClick = { activeFilter = key },
+              label = { Text(label) },
+              modifier = Modifier.testTag("today_call_filter_$key"),
+            )
+          }
+        }
+
+        if (filtered.isEmpty()) {
+          Text(
+            text = "No matching calls recorded today.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        } else {
+          val previewItems = filtered.take(50)
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            previewItems.forEachIndexed { idx, entry ->
+              val badgeColor =
+                when (entry.type) {
+                  "missed", "rejected", "blocked" -> RoseError
+                  "incoming" -> EmeraldOnline
+                  else -> MaterialTheme.colorScheme.primary
+                }
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = entry.name.ifBlank { entry.number.ifBlank { "Unknown" } },
+                      style = MaterialTheme.typography.bodyMedium,
+                      fontWeight = FontWeight.SemiBold,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text =
+                        buildString {
+                          append(entry.type.uppercase())
+                          if (entry.name.isNotBlank() && entry.number.isNotBlank()) {
+                            append(" • ").append(entry.number)
+                          }
+                          if (entry.timeLabel.isNotBlank()) {
+                            append(" • ").append(entry.timeLabel)
+                          }
+                          if (entry.durationSec > 0L) {
+                            append(" • ").append(entry.durationLabel)
+                          }
+                        },
+                      style = MaterialTheme.typography.bodySmall,
+                      color = badgeColor,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  if (entry.number.isNotBlank()) {
+                    IconButton(
+                      onClick = { onDialNumber(entry.number, selectedSimId) },
+                      modifier = Modifier.testTag("today_call_redial_$idx"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Outlined.Call,
+                        contentDescription = "Call ${entry.number}",
+                        tint = EmeraldOnline,
+                      )
+                    }
+                  }
+                }
+              }
+            }
+            if (filtered.size > previewItems.size) {
+              Text(
+                text = "Showing latest ${previewItems.size} of ${filtered.size} calls on phone. Full list is available in the Web UI Phone tab.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun HostContactsCard(
   contacts: List<HostContact>,
   selectedSimId: String,
+  contactsPermissionGranted: Boolean = true,
+  onRequestContactsPermission: () -> Unit = {},
   onAddContact: (String, String) -> Unit,
   onDeleteContact: (String) -> Unit,
   onPickSystemContact: () -> Unit,
@@ -444,6 +627,34 @@ fun HostContactsCard(
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
           )
+        }
+      }
+
+      if (!contactsPermissionGranted) {
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = AmberAccent.copy(alpha = 0.14f),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Allow Contacts access so Web UI can search your full phone directory (100 per page).",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurface,
+              modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Button(
+              onClick = onRequestContactsPermission,
+              modifier = Modifier.testTag("grant_contacts_button"),
+            ) {
+              Text("Grant")
+            }
+          }
         }
       }
 

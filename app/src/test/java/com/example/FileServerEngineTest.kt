@@ -7,13 +7,27 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.test.core.app.ApplicationProvider
 import android.bluetooth.BluetoothClass
+import com.example.lanfilebox.CallLogEntry
+import com.example.lanfilebox.DeviceNotificationRecord
+import com.example.lanfilebox.DisplayStatus
 import com.example.lanfilebox.FileServerEngine
+import com.example.lanfilebox.HostAppsManager
 import com.example.lanfilebox.HostAudioManager
 import com.example.lanfilebox.HostBluetoothManager
+import com.example.lanfilebox.HostContactItem
+import com.example.lanfilebox.HostDisplayManager
+import com.example.lanfilebox.HostLocationFix
+import com.example.lanfilebox.HostLocationManager
+import com.example.lanfilebox.HostNotificationManager
 import com.example.lanfilebox.HostPhoneManager
+import com.example.lanfilebox.HostPlaybackState
+import com.example.lanfilebox.HostSmsManager
 import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.LanPinAuthenticator
+import com.example.lanfilebox.LaunchableAppInfo
+import com.example.lanfilebox.NotificationActionMeta
 import com.example.lanfilebox.ServerAddressAnnouncer
+import com.example.lanfilebox.SmsMessageItem
 import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.ThumbnailManager
 import com.example.lanfilebox.WebUiTemplate
@@ -263,6 +277,13 @@ class FileServerEngineTest {
               HostPhoneManager.deleteContact(context, param("id"))
             method == "POST" && path == "/api/phone/history/clear" ->
               HostPhoneManager.clearCallHistory(context)
+            method == "GET" && path == "/api/phone/call-logs" ->
+              200 to HostPhoneManager.getTodayCallLogsJson(context, param("type"))
+            method == "GET" && path == "/api/phone/host-contacts" -> {
+              val offset = param("offset").toIntOrNull() ?: 0
+              val limit = param("limit").toIntOrNull() ?: 100
+              200 to HostPhoneManager.searchHostContactsJson(context, param("q"), offset, limit)
+            }
             else -> 404 to """{"ok":false,"error":"Unknown phone endpoint"}"""
           }
         },
@@ -282,9 +303,107 @@ class FileServerEngineTest {
             else -> 404 to """{"ok":false,"error":"Unknown bluetooth endpoint"}"""
           }
         },
+        onNotificationsApi = { method, path, queryParams, bodyParams ->
+          fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+          when {
+            method == "GET" && path == "/api/notifications" -> {
+              val clearableOnly =
+                param("clearable") == "1" || param("clearable").equals("true", ignoreCase = true)
+              200 to HostNotificationManager.getStatusJson(context, param("q"), param("pkg"), clearableOnly)
+            }
+            method == "POST" && path == "/api/notifications/dismiss" ->
+              HostNotificationManager.dismissByKey(context, param("key"))
+            method == "POST" && path == "/api/notifications/clear" ->
+              HostNotificationManager.clearDismissible(context)
+            method == "POST" && path == "/api/notifications/action" -> {
+              val idx = param("index").toIntOrNull() ?: -1
+              val reply = bodyParams["reply"] ?: queryParams["reply"]
+              HostNotificationManager.triggerAction(context, param("key"), idx, reply)
+            }
+            else -> 404 to """{"ok":false,"error":"Unknown notifications endpoint"}"""
+          }
+        },
+        onSmsApi = { method, path, queryParams, bodyParams ->
+          fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+          when {
+            method == "GET" && path == "/api/sms/inbox" ->
+              HostSmsManager.getSmsInboxJson(
+                context,
+                param("q"),
+                param("offset").toIntOrNull() ?: 0,
+                param("limit").toIntOrNull() ?: 50,
+              )
+            method == "POST" && path == "/api/sms/send" ->
+              HostSmsManager.sendSms(context, param("number"), param("body"), param("simId").toIntOrNull())
+            else -> 404 to """{"ok":false,"error":"Unknown SMS endpoint"}"""
+          }
+        },
+        onDisplayApi = { method, path, queryParams, bodyParams ->
+          fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+          when {
+            method == "GET" && path == "/api/display/status" ->
+              200 to HostDisplayManager.getStatusJson(context)
+            method == "POST" && path == "/api/display/brightness" -> {
+              val auto =
+                when (param("auto").lowercase()) {
+                  "1", "true" -> true
+                  "0", "false" -> false
+                  else -> null
+                }
+              HostDisplayManager.setBrightness(context, param("percent").toIntOrNull(), auto)
+            }
+            method == "POST" && path == "/api/display/rotate" ->
+              HostDisplayManager.setAutoRotate(context, param("enabled") == "1" || param("enabled") == "true")
+            method == "POST" && path == "/api/display/timeout" ->
+              HostDisplayManager.setScreenTimeout(context, param("timeoutMs").toIntOrNull() ?: -1)
+            else -> 404 to """{"ok":false,"error":"Unknown display endpoint"}"""
+          }
+        },
+        onAppsApi = { method, path, queryParams, bodyParams ->
+          fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+          when {
+            method == "GET" && path == "/api/apps/list" ->
+              200 to HostAppsManager.getInstalledAppsJson(context, param("q"), param("system") != "0")
+            method == "POST" && path == "/api/apps/launch" ->
+              HostAppsManager.launchApp(context, param("packageName"))
+            else -> 404 to """{"ok":false,"error":"Unknown apps endpoint"}"""
+          }
+        },
+        onLocationApi = { _, _, queryParams, bodyParams ->
+          HostLocationManager.getLocationJson(context, (bodyParams["refresh"] ?: queryParams["refresh"]) == "1")
+        },
+        onAdminApi = { method, path, queryParams, bodyParams ->
+          fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+          when {
+            method == "GET" && path == "/api/admin/status" ->
+              200 to """{"ok":true,"versionName":"${BuildConfig.VERSION_NAME}","versionCode":${BuildConfig.VERSION_CODE},"keepCpuAwake":${prefs.isKeepCpuAwakeEnabled()},"keepWifiHighPerf":${prefs.isKeepWifiHighPerfEnabled()},"keepScreenAwake":${prefs.isKeepScreenAwakeEnabled()},"lowBatteryThresholdPercent":${prefs.getLowBatteryThresholdPercent()},"lowBatteryAction":"${prefs.getLowBatteryAction()}","recentRequests":[]}"""
+            method == "POST" && path == "/api/admin/locks" -> {
+              if (param("wake") == "1") prefs.setKeepCpuAwakeEnabled(true)
+              if (param("wake") == "0") prefs.setKeepCpuAwakeEnabled(false)
+              if (param("wifi") == "1") prefs.setKeepWifiHighPerfEnabled(true)
+              if (param("wifi") == "0") prefs.setKeepWifiHighPerfEnabled(false)
+              if (param("screen") == "1") prefs.setKeepScreenAwakeEnabled(true)
+              if (param("screen") == "0") prefs.setKeepScreenAwakeEnabled(false)
+              200 to """{"ok":true,"keepCpuAwake":${prefs.isKeepCpuAwakeEnabled()},"keepWifiHighPerf":${prefs.isKeepWifiHighPerfEnabled()},"keepScreenAwake":${prefs.isKeepScreenAwakeEnabled()}}"""
+            }
+            method == "POST" && path == "/api/admin/battery" -> {
+              param("threshold").toIntOrNull()?.let { prefs.setLowBatteryThresholdPercent(it) }
+              param("action").takeIf { it.isNotBlank() }?.let { prefs.setLowBatteryAction(it) }
+              200 to """{"ok":true,"lowBatteryThresholdPercent":${prefs.getLowBatteryThresholdPercent()},"lowBatteryAction":"${prefs.getLowBatteryAction()}"}"""
+            }
+            method == "POST" && path == "/api/admin/restart" ->
+              200 to """{"ok":true,"message":"Restarting"}"""
+            else -> 404 to """{"ok":false,"error":"Unknown admin endpoint"}"""
+          }
+        },
         pinAuthenticator = pinAuth,
       )
     HostPhoneManager.resetForTest(context)
+    HostNotificationManager.resetForTest(context)
+    HostSmsManager.resetForTest()
+    HostDisplayManager.resetForTest()
+    HostAppsManager.resetForTest()
+    HostLocationManager.resetForTest()
     ThumbnailManager.clearCache(context.cacheDir)
     engine.start()
   }
@@ -296,6 +415,7 @@ class FileServerEngineTest {
     HostUtilitiesManager.release()
     HostBluetoothManager.release()
     HostPhoneManager.resetForTest(context)
+    HostNotificationManager.resetForTest(context)
     engine.stop()
     tempRoot.deleteRecursively()
     stagingDir.deleteRecursively()
@@ -336,7 +456,7 @@ class FileServerEngineTest {
     assertTrue("Should include extended telemetry and stream/ringer/alert/screen controls", html.contains("telemetryCard") && html.contains("mediaVolUpBtn") && html.contains("ringerSilentBtn") && html.contains("sendAlertBtn") && html.contains("screenAwakeBtn"))
     assertTrue("Should include new folder and ZIP folder tools", html.contains("newFolderBtn") && html.contains("downloadCurrentZipBtn") && html.contains("downloadFilesZipBtn"))
     assertTrue("Should include 3-tab Web UI navigation and Overview vitals/services/quick-actions/tools", html.contains("tabOverviewBtn") && html.contains("tabFilesBtn") && html.contains("tabControlsBtn") && html.contains("tabOverviewPanel") && html.contains("tabFilesPanel") && html.contains("tabControlsPanel") && html.contains("vitalBatVal") && html.contains("vitalTempVal") && html.contains("vitalCpuVal") && html.contains("vitalRamVal") && html.contains("vitalStoVal") && html.contains("vitalNetVal") && html.contains("svcFilesRow") && html.contains("svcAudioRow") && html.contains("quickTorchTile") && html.contains("quickRingTile") && html.contains("screenAwakeCtrlBtn"))
-    assertFalse("Web UI should control host rather than playing audio locally", html.contains("<audio"))
+    assertTrue("Web UI should allow configuring Built-in vs Host audio playback", html.contains("audioTargetBrowserBtn") && html.contains("audioTargetHostBtn") && html.contains("ctrlAudioTargetBrowserBtn") && html.contains("ctrlAudioTargetHostBtn") && html.contains("viewerPlayOnHostBtn") && html.contains("lanbox_audio_target") && html.contains("data-audio-play") && html.contains("<audio id=\"activeAudioEl\""))
     assertFalse("Spoken server URL announcer must have no UI", html.contains("announceUrl") || html.contains("Announce URL"))
     assertTrue("Should include diansybextech branding", html.contains("Created by diansybextech"))
     assertTrue("Should pre-render notes.txt", html.contains("notes.txt"))
@@ -924,10 +1044,18 @@ class FileServerEngineTest {
     assertTrue(html.contains("id=\"viewerPrevBtn\""))
     assertTrue(html.contains("id=\"viewerNextBtn\""))
     assertTrue(html.contains("id=\"viewerAutoPlayBtn\""))
+    assertTrue(html.contains("id=\"phoneSubTodayBtn\""))
+    assertTrue(html.contains("id=\"phoneTodayPane\""))
+    assertTrue(html.contains("id=\"contactsModeHostBtn\""))
+    assertTrue(html.contains("id=\"hostContactsLoadMoreBtn\""))
+    assertTrue(html.contains("id=\"tabAlertsBtn\""))
+    assertTrue(html.contains("id=\"tabAlertsPanel\""))
     assertTrue(html.contains("id=\"phoneSubRecentBtn\""))
     assertTrue(html.contains("id=\"phoneRecentPane\""))
     assertTrue(html.contains("id=\"clearCallHistoryBtn\""))
     assertFalse("Per-file QR feature must not be present", html.contains("/api/qr"))
+    assertFalse("CSS Grid must not be used for iOS 9.3.5 Safari", html.contains("display: grid"))
+    assertFalse("CSS custom properties must not be used for iOS 9.3.5 Safari", html.contains("var(--"))
 
     // Verify strict iPad 2 / iOS 9.3.5 ES5 compliance inside <script>...</script>
     val scriptStart = html.indexOf("<script>")
@@ -1198,5 +1326,592 @@ class FileServerEngineTest {
         action = ServerPreferences.ACTION_SCREEN_ONLY,
       ),
     )
+  }
+
+  @Test
+  fun `notifications api returns full metadata filters remotely dismisses and respects pin lock`() {
+    val now = System.currentTimeMillis()
+    val rec1 =
+      DeviceNotificationRecord(
+        key = "0|com.whatsapp|1|chat|1000",
+        id = 1,
+        tag = "chat",
+        packageName = "com.whatsapp",
+        appLabel = "WhatsApp",
+        title = "Alice",
+        text = "Hi there",
+        bigText = "Hi there — are we meeting at 5?",
+        subText = "Messages",
+        infoText = "info",
+        summaryText = "1 unread",
+        category = "msg",
+        channelId = "chat_msgs",
+        priority = 1,
+        importance = "high",
+        postTimeMs = now - 5_000L,
+        timeLabel = "10:15",
+        isOngoing = false,
+        isClearable = true,
+        isGroupSummary = false,
+        groupKey = "group_wa",
+        number = 2,
+        tickerText = "Alice: Hi there",
+        actionTitles = listOf("Reply", "Mark read"),
+        extrasSummary = mapOf("android.title" to "Alice"),
+      )
+    val rec2 =
+      DeviceNotificationRecord(
+        key = "0|com.example|99|srv|1000",
+        id = 99,
+        tag = "srv",
+        packageName = "com.example",
+        appLabel = "LAN FileBox",
+        title = "Server Online",
+        text = "Running on :8080",
+        bigText = "",
+        subText = "",
+        infoText = "",
+        summaryText = "",
+        category = "service",
+        channelId = "server_ch",
+        priority = -1,
+        importance = "low",
+        postTimeMs = now - 10_000L,
+        timeLabel = "10:14",
+        isOngoing = true,
+        isClearable = false,
+        isGroupSummary = false,
+        groupKey = "",
+        number = 0,
+        tickerText = "",
+        actionTitles = listOf("Stop"),
+        extrasSummary = emptyMap(),
+      )
+    HostNotificationManager.setTestNotifications(context, listOf(rec1, rec2), accessGranted = true)
+
+    val allConn = URL("http://127.0.0.1:$port/api/notifications").openConnection() as HttpURLConnection
+    assertEquals(200, allConn.responseCode)
+    val allJson = allConn.inputStream.bufferedReader().readText()
+    assertTrue(allJson.contains("\"accessGranted\":true"))
+    assertTrue(allJson.contains("\"totalCount\":2"))
+    assertTrue(allJson.contains("\"channelId\":\"chat_msgs\""))
+    assertTrue(allJson.contains("\"actionTitles\":[\"Reply\",\"Mark read\"]"))
+    assertTrue(allJson.contains("\"groupKey\":\"group_wa\""))
+    assertTrue(allJson.contains("\"extrasSummary\""))
+
+    // Filter by query + clearable
+    val filteredConn =
+      URL("http://127.0.0.1:$port/api/notifications?q=meeting&clearable=1").openConnection() as HttpURLConnection
+    assertEquals(200, filteredConn.responseCode)
+    val filteredJson = filteredConn.inputStream.bufferedReader().readText()
+    assertTrue(filteredJson.contains("com.whatsapp"))
+    assertFalse(filteredJson.contains("Server Online"))
+
+    // Ongoing notification cannot be dismissed
+    val ongoingConn =
+      (URL("http://127.0.0.1:$port/api/notifications/dismiss").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+        outputStream.use {
+          it.write("key=0%7Ccom.example%7C99%7Csrv%7C1000".toByteArray(StandardCharsets.UTF_8))
+        }
+      }
+    assertEquals(400, ongoingConn.responseCode)
+
+    // Missing notification returns 404
+    val missingConn =
+      (URL("http://127.0.0.1:$port/api/notifications/dismiss").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+        outputStream.use { it.write("key=does_not_exist".toByteArray(StandardCharsets.UTF_8)) }
+      }
+    assertEquals(404, missingConn.responseCode)
+
+    // Clearable notification dismisses cleanly (200)
+    val dismissConn =
+      (URL("http://127.0.0.1:$port/api/notifications/dismiss").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+        doOutput = true
+        setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+        outputStream.use {
+          it.write("key=0%7Ccom.whatsapp%7C1%7Cchat%7C1000".toByteArray(StandardCharsets.UTF_8))
+        }
+      }
+    assertEquals(200, dismissConn.responseCode)
+    val afterDismiss = dismissConn.inputStream.bufferedReader().readText()
+    assertTrue(afterDismiss.contains("\"totalCount\":1"))
+    assertTrue(afterDismiss.contains("Server Online"))
+
+    // Clear dismissible keeps ongoing
+    HostNotificationManager.setTestNotifications(context, listOf(rec1, rec2), accessGranted = true)
+    val clearConn =
+      (URL("http://127.0.0.1:$port/api/notifications/clear").openConnection() as HttpURLConnection).apply {
+        requestMethod = "POST"
+      }
+    assertEquals(200, clearConn.responseCode)
+    val afterClear = clearConn.inputStream.bufferedReader().readText()
+    assertTrue(afterClear.contains("\"totalCount\":1"))
+    assertFalse(afterClear.contains("com.whatsapp"))
+
+    // PIN lock gates notifications endpoint
+    prefs.setPinCode("4321")
+    val lockedConn = URL("http://127.0.0.1:$port/api/notifications").openConnection() as HttpURLConnection
+    assertEquals(401, lockedConn.responseCode)
+    prefs.clearPinCode()
+  }
+
+  @Test
+  fun `media session activates on host playback responds to bluetooth actions and releases`() {
+    val musicDir = File(tempRoot, "Music")
+    val track1 = File(musicDir, "01_sunrise.mp3")
+    HostAudioManager.playTargetOrAuto(context, tempRoot, track1, musicDir)
+    assertTrue(HostAudioManager.isMediaSessionActive())
+    assertEquals(HostPlaybackState.PLAYING, HostAudioManager.snapshot(context).state)
+
+    HostAudioManager.dispatchMediaButtonAction(context, "pause")
+    assertEquals(HostPlaybackState.PAUSED, HostAudioManager.snapshot(context).state)
+
+    HostAudioManager.dispatchMediaButtonAction(context, "play")
+    assertEquals(HostPlaybackState.PLAYING, HostAudioManager.snapshot(context).state)
+
+    HostAudioManager.dispatchMediaButtonAction(context, "next")
+    assertTrue(HostAudioManager.snapshot(context).trackName.contains("02_sunset"))
+
+    HostAudioManager.dispatchMediaButtonAction(context, "prev")
+    assertTrue(HostAudioManager.snapshot(context).trackName.contains("01_sunrise"))
+
+    HostAudioManager.dispatchMediaButtonAction(context, "forward")
+    HostAudioManager.dispatchMediaButtonAction(context, "back")
+    HostAudioManager.dispatchMediaButtonAction(context, "stop")
+    assertEquals(HostPlaybackState.STOPPED, HostAudioManager.snapshot(context).state)
+
+    HostAudioManager.release()
+    assertFalse(HostAudioManager.isMediaSessionActive())
+  }
+
+  @Test
+  fun `today call log returns all daily entries without limit filters by type and respects pin lock`() {
+    val now = System.currentTimeMillis()
+    val midnight = HostPhoneManager.localMidnightEpochMs(now)
+    assertTrue(midnight <= now)
+    assertTrue(now - midnight < 24L * 60L * 60L * 1000L)
+
+    val logs =
+      listOf(
+        CallLogEntry("1", "Bob", "+2567001", "missed", now - 1_000L, "10:20", 0L, "0s", "SIM 1"),
+        CallLogEntry("2", "Carol", "+2567002", "incoming", now - 2_000L, "10:15", 45L, "45s", "SIM 1"),
+        CallLogEntry("3", "Dan", "+2567003", "outgoing", now - 3_000L, "10:10", 90L, "1m 30s", "SIM 2"),
+        CallLogEntry("4", "Eve", "+2567004", "rejected", now - 4_000L, "10:05", 0L, "0s", "SIM 1"),
+        CallLogEntry("5", "Spam", "+2567005", "blocked", now - 5_000L, "10:00", 0L, "0s", "SIM 1"),
+        CallLogEntry("6", "Yesterday", "+2567006", "missed", midnight - 60_000L, "23:59", 0L, "0s", "SIM 1"),
+      )
+    HostPhoneManager.setTestCallLogs(logs, permissionGranted = true)
+
+    val allConn = URL("http://127.0.0.1:$port/api/phone/call-logs").openConnection() as HttpURLConnection
+    assertEquals(200, allConn.responseCode)
+    val allJson = allConn.inputStream.bufferedReader().readText()
+    assertTrue(allJson.contains("\"totalCount\":5"))
+    assertTrue(allJson.contains("\"missedCount\":1"))
+    assertTrue(allJson.contains("\"incomingCount\":1"))
+    assertTrue(allJson.contains("\"outgoingCount\":1"))
+    assertTrue(allJson.contains("rejected"))
+    assertTrue(allJson.contains("blocked"))
+    assertFalse(allJson.contains("Yesterday"))
+
+    val missedConn =
+      URL("http://127.0.0.1:$port/api/phone/call-logs?type=missed").openConnection() as HttpURLConnection
+    assertEquals(200, missedConn.responseCode)
+    val missedJson = missedConn.inputStream.bufferedReader().readText()
+    assertTrue(missedJson.contains("\"filteredCount\":1"))
+    assertTrue(missedJson.contains("Bob"))
+    assertFalse(missedJson.contains("Carol"))
+
+    // PIN lock gates call logs endpoint
+    prefs.setPinCode("4321")
+    val lockedConn = URL("http://127.0.0.1:$port/api/phone/call-logs").openConnection() as HttpURLConnection
+    assertEquals(401, lockedConn.responseCode)
+    prefs.clearPinCode()
+  }
+
+  @Test
+  fun `host contacts search paginates 100 per page filters by name and number and respects pin lock`() {
+    val seed =
+      (1..250).map { idx ->
+        val padded = idx.toString().padStart(3, '0')
+        HostContactItem(
+          id = "$idx",
+          name = if (idx == 187) "Zara Special" else "Contact $padded",
+          number = "+2567000$padded",
+          label = "Mobile",
+        )
+      }
+    HostPhoneManager.setTestHostContacts(seed, permissionGranted = true)
+
+    val p1Conn =
+      URL("http://127.0.0.1:$port/api/phone/host-contacts?offset=0&limit=100").openConnection() as HttpURLConnection
+    assertEquals(200, p1Conn.responseCode)
+    val p1Json = p1Conn.inputStream.bufferedReader().readText()
+    val p1Obj = org.json.JSONObject(p1Json)
+    assertEquals(250, p1Obj.getInt("total"))
+    assertEquals(100, p1Obj.getJSONArray("items").length())
+    assertTrue(p1Obj.getBoolean("hasMore"))
+
+    val p2Obj =
+      org.json.JSONObject(
+        URL("http://127.0.0.1:$port/api/phone/host-contacts?offset=100&limit=100").readText()
+      )
+    assertEquals(100, p2Obj.getJSONArray("items").length())
+    assertTrue(p2Obj.getBoolean("hasMore"))
+
+    val p3Obj =
+      org.json.JSONObject(
+        URL("http://127.0.0.1:$port/api/phone/host-contacts?offset=200&limit=100").readText()
+      )
+    assertEquals(50, p3Obj.getJSONArray("items").length())
+    assertFalse(p3Obj.getBoolean("hasMore"))
+
+    // Search by name
+    val byNameObj =
+      org.json.JSONObject(
+        URL("http://127.0.0.1:$port/api/phone/host-contacts?q=Zara").readText()
+      )
+    assertEquals(1, byNameObj.getInt("total"))
+    assertEquals("Zara Special", byNameObj.getJSONArray("items").getJSONObject(0).getString("name"))
+
+    // Search by phone number
+    val byNumObj =
+      org.json.JSONObject(
+        URL("http://127.0.0.1:$port/api/phone/host-contacts?q=00187").readText()
+      )
+    assertEquals(1, byNumObj.getInt("total"))
+    assertEquals("Zara Special", byNumObj.getJSONArray("items").getJSONObject(0).getString("name"))
+
+    // PIN lock gates host contacts endpoint
+    prefs.setPinCode("4321")
+    val lockedConn =
+      URL("http://127.0.0.1:$port/api/phone/host-contacts?offset=0&limit=100").openConnection() as HttpURLConnection
+    assertEquals(401, lockedConn.responseCode)
+    prefs.clearPinCode()
+  }
+
+  @Test
+  fun `v3 sms inbox pagination search send validation and pin lock`() {
+    val now = System.currentTimeMillis()
+    val seed =
+      (1..65).map { idx ->
+        SmsMessageItem(
+          id = idx.toLong(),
+          threadId = idx.toLong(),
+          address = "+256700${idx.toString().padStart(4, '0')}",
+          senderName = if (idx == 10) "Alice" else "",
+          body = if (idx == 10) "Meeting at noon" else "Message $idx",
+          dateMs = now - idx * 1_000L,
+          timeLabel = "10:00",
+          type = if (idx % 2 == 0) "sent" else "inbox",
+          read = true,
+          subId = 1,
+        )
+      }
+    HostSmsManager.setTestSmsMessages(seed, readGranted = true, sendGranted = true)
+    HostSmsManager.setTestSmsSendHandler { to, body, _ ->
+      200 to """{"ok":true,"to":"$to","body":"$body"}"""
+    }
+
+    val p1 = org.json.JSONObject(URL("http://127.0.0.1:$port/api/sms/inbox?offset=0&limit=50").readText())
+    assertEquals(65, p1.getInt("total"))
+    assertEquals(50, p1.getJSONArray("items").length())
+    assertTrue(p1.getBoolean("hasMore"))
+
+    val filtered = org.json.JSONObject(URL("http://127.0.0.1:$port/api/sms/inbox?q=Meeting").readText())
+    assertEquals(1, filtered.getInt("total"))
+    assertEquals("Alice", filtered.getJSONArray("items").getJSONObject(0).getString("senderName"))
+
+    // Empty body validation
+    val badSend = (URL("http://127.0.0.1:$port/api/sms/send").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("number=+2567001234&body=".toByteArray()) }
+    }
+    assertEquals(400, badSend.responseCode)
+
+    // Valid send
+    val okSend = (URL("http://127.0.0.1:$port/api/sms/send").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("number=+2567001234&body=Hello".toByteArray()) }
+    }
+    assertEquals(200, okSend.responseCode)
+    assertTrue(okSend.inputStream.bufferedReader().readText().contains("\"ok\":true"))
+
+    // PIN gate
+    prefs.setPinCode("4321")
+    val locked = URL("http://127.0.0.1:$port/api/sms/inbox").openConnection() as HttpURLConnection
+    assertEquals(401, locked.responseCode)
+    prefs.clearPinCode()
+  }
+
+  @Test
+  fun `v3 display controls update brightness rotate timeout reject ungranted and respect pin lock`() {
+    HostDisplayManager.setTestDisplayState(
+      DisplayStatus(
+        writeSettingsGranted = false,
+        brightnessRaw = 128,
+        brightnessPercent = 50,
+        autoBrightness = false,
+        autoRotate = false,
+        screenTimeoutMs = 60_000,
+      )
+    )
+    val deniedConn = (URL("http://127.0.0.1:$port/api/display/brightness").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("percent=80&auto=0".toByteArray()) }
+    }
+    assertEquals(403, deniedConn.responseCode)
+
+    HostDisplayManager.setTestDisplayState(
+      DisplayStatus(
+        writeSettingsGranted = true,
+        brightnessRaw = 128,
+        brightnessPercent = 50,
+        autoBrightness = false,
+        autoRotate = false,
+        screenTimeoutMs = 60_000,
+      )
+    )
+    val bConn = (URL("http://127.0.0.1:$port/api/display/brightness").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("percent=80&auto=0".toByteArray()) }
+    }
+    assertEquals(200, bConn.responseCode)
+    assertEquals(80, org.json.JSONObject(bConn.inputStream.bufferedReader().readText()).getInt("brightnessPercent"))
+
+    val rConn = (URL("http://127.0.0.1:$port/api/display/rotate").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("enabled=1".toByteArray()) }
+    }
+    assertEquals(200, rConn.responseCode)
+    assertTrue(org.json.JSONObject(rConn.inputStream.bufferedReader().readText()).getBoolean("autoRotate"))
+
+    val tConn = (URL("http://127.0.0.1:$port/api/display/timeout").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("timeoutMs=300000".toByteArray()) }
+    }
+    assertEquals(200, tConn.responseCode)
+    assertEquals(300_000, org.json.JSONObject(tConn.inputStream.bufferedReader().readText()).getInt("screenTimeoutMs"))
+
+    prefs.setPinCode("4321")
+    val locked = URL("http://127.0.0.1:$port/api/display/status").openConnection() as HttpURLConnection
+    assertEquals(401, locked.responseCode)
+    prefs.clearPinCode()
+  }
+
+  @Test
+  fun `v3 host app launcher filters launches returns 404 for missing and respects pin lock`() {
+    HostAppsManager.setTestApps(
+      listOf(
+        LaunchableAppInfo("Calculator", "com.android.calculator2", true),
+        LaunchableAppInfo("Notes Pro", "com.example.notes", false),
+      )
+    )
+    val listObj = org.json.JSONObject(URL("http://127.0.0.1:$port/api/apps/list?q=notes").readText())
+    assertEquals(1, listObj.getInt("count"))
+    assertEquals("com.example.notes", listObj.getJSONArray("apps").getJSONObject(0).getString("packageName"))
+
+    val okLaunch = (URL("http://127.0.0.1:$port/api/apps/launch").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("packageName=com.example.notes".toByteArray()) }
+    }
+    assertEquals(200, okLaunch.responseCode)
+
+    val missLaunch = (URL("http://127.0.0.1:$port/api/apps/launch").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("packageName=com.missing.app".toByteArray()) }
+    }
+    assertEquals(404, missLaunch.responseCode)
+
+    prefs.setPinCode("4321")
+    val locked = URL("http://127.0.0.1:$port/api/apps/list").openConnection() as HttpURLConnection
+    assertEquals(401, locked.responseCode)
+    prefs.clearPinCode()
+  }
+
+  @Test
+  fun `v3 gps location endpoint returns coordinates map link and respects pin lock`() {
+    HostLocationManager.setTestLocation(
+      HostLocationFix(
+        latitude = 0.347596,
+        longitude = 32.582520,
+        accuracyMeters = 12f,
+        provider = "gps",
+        timestampMs = System.currentTimeMillis(),
+        timeLabel = "10:15:00",
+        mapsUrl = "https://maps.google.com/?q=0.347596,32.582520",
+      )
+    )
+    val obj = org.json.JSONObject(URL("http://127.0.0.1:$port/api/location").readText())
+    assertTrue(obj.getBoolean("ok"))
+    assertEquals("gps", obj.getString("provider"))
+    assertTrue(obj.getString("mapsUrl").contains("maps.google.com/?q=0.347596,32.582520"))
+
+    prefs.setPinCode("4321")
+    val locked = URL("http://127.0.0.1:$port/api/location").openConnection() as HttpURLConnection
+    assertEquals(401, locked.responseCode)
+    prefs.clearPinCode()
+  }
+
+  @Test
+  fun `v3 notification quick reply and action triggers validate input and respect pin lock`() {
+    val rec =
+      DeviceNotificationRecord(
+        key = "chat|1",
+        id = 1,
+        tag = "",
+        packageName = "com.whatsapp",
+        appLabel = "WhatsApp",
+        title = "Alice",
+        text = "Are you home?",
+        bigText = "",
+        subText = "",
+        infoText = "",
+        summaryText = "",
+        category = "msg",
+        channelId = "chats",
+        priority = 1,
+        importance = "High",
+        postTimeMs = System.currentTimeMillis(),
+        timeLabel = "10:20",
+        isOngoing = false,
+        isClearable = true,
+        isGroupSummary = false,
+        groupKey = "",
+        number = 1,
+        tickerText = "",
+        actionTitles = listOf("Mark Read", "Reply"),
+        extrasSummary = emptyMap(),
+        actions =
+          listOf(
+            NotificationActionMeta(0, "Mark Read", false, ""),
+            NotificationActionMeta(1, "Reply", true, "Type reply..."),
+          ),
+      )
+    HostNotificationManager.setTestNotifications(context, listOf(rec), accessGranted = true)
+    var captured: Triple<String, Int, String?>? = null
+    HostNotificationManager.setTestActionHandler { k, idx, reply ->
+      captured = Triple(k, idx, reply)
+      true to "Done"
+    }
+
+    // Empty reply rejected
+    val badReply = (URL("http://127.0.0.1:$port/api/notifications/action").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("key=chat%7C1&index=1&reply=".toByteArray()) }
+    }
+    assertEquals(400, badReply.responseCode)
+
+    // Valid quick reply
+    val okReply = (URL("http://127.0.0.1:$port/api/notifications/action").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("key=chat%7C1&index=1&reply=Yes%21".toByteArray()) }
+    }
+    assertEquals(200, okReply.responseCode)
+    assertEquals(Triple("chat|1", 1, "Yes!"), captured)
+
+    // Non-reply action button
+    val okAct = (URL("http://127.0.0.1:$port/api/notifications/action").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("key=chat%7C1&index=0".toByteArray()) }
+    }
+    assertEquals(200, okAct.responseCode)
+    assertEquals(Triple("chat|1", 0, null), captured)
+
+    prefs.setPinCode("4321")
+    val locked = (URL("http://127.0.0.1:$port/api/notifications/action").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("key=chat%7C1&index=0".toByteArray()) }
+    }
+    assertEquals(401, locked.responseCode)
+    prefs.clearPinCode()
+  }
+
+  @Test
+  fun `v3 remote server admin toggles locks updates battery rule and respects pin lock`() {
+    val st = org.json.JSONObject(URL("http://127.0.0.1:$port/api/admin/status").readText())
+    assertEquals("3.0", st.getString("versionName"))
+    assertEquals(3, st.getInt("versionCode"))
+
+    val lockConn = (URL("http://127.0.0.1:$port/api/admin/locks").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("screen=1&wake=0".toByteArray()) }
+    }
+    assertEquals(200, lockConn.responseCode)
+    assertTrue(prefs.isKeepScreenAwakeEnabled())
+    assertFalse(prefs.isKeepCpuAwakeEnabled())
+
+    val batConn = (URL("http://127.0.0.1:$port/api/admin/battery").openConnection() as HttpURLConnection).apply {
+      requestMethod = "POST"
+      doOutput = true
+      outputStream.use { it.write("threshold=20&action=screen_only".toByteArray()) }
+    }
+    assertEquals(200, batConn.responseCode)
+    assertEquals(20, prefs.getLowBatteryThresholdPercent())
+    assertEquals(ServerPreferences.ACTION_SCREEN_ONLY, prefs.getLowBatteryAction())
+
+    prefs.setPinCode("4321")
+    val locked = URL("http://127.0.0.1:$port/api/admin/status").openConnection() as HttpURLConnection
+    assertEquals(401, locked.responseCode)
+    prefs.clearPinCode()
+  }
+
+  @Test
+  fun `v3 web ui stays strict ES5 without css grid css vars or per file qr codes`() {
+    val html =
+      WebUiTemplate.buildHtml(
+        currentPath = "/",
+        batteryPercent = 85,
+        isCharging = false,
+        usedText = "10 GB",
+        totalText = "64 GB",
+        freeText = "54 GB",
+        usedPercent = 16,
+        initialItemsJson = "[]",
+      )
+    // Verify all v3.0 DOM anchors exist
+    assertTrue(html.contains("id=\"adminCard\""))
+    assertTrue(html.contains("id=\"displayCard\""))
+    assertTrue(html.contains("id=\"appsCard\""))
+    assertTrue(html.contains("id=\"locationCard\""))
+    assertTrue(html.contains("id=\"phoneSubSmsBtn\""))
+    assertTrue(html.contains("id=\"phoneSmsPane\""))
+    assertTrue(html.contains("data-notif-reply-key"))
+    assertTrue(html.contains("data-notif-action-key"))
+    assertFalse(html.contains("/api/qr"))
+    assertFalse(html.contains("display: grid"))
+    assertFalse(html.contains("display:grid"))
+    assertFalse(html.contains("var(--"))
+
+    val scriptStart = html.indexOf("<script>")
+    val scriptEnd = html.lastIndexOf("</script>")
+    val js = html.substring(scriptStart, scriptEnd)
+    assertFalse(js.contains("const "))
+    assertFalse(js.contains("let "))
+    assertFalse(js.contains("=>"))
+    assertFalse(js.contains("fetch("))
+    assertFalse(js.contains("`"))
+    assertFalse(js.contains(".includes("))
+    assertFalse(js.contains(".startsWith("))
+    assertFalse(js.contains("Object.assign"))
   }
 }

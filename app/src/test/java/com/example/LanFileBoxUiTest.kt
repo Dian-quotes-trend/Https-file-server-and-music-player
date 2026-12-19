@@ -108,6 +108,10 @@ class LanFileBoxUiTest {
     scrollAndAssertVisible("settings_lazy_list", "storage_permission_button")
     scrollAndAssertVisible("settings_lazy_list", "camera_permission_button")
     scrollAndAssertVisible("settings_lazy_list", "dnd_permission_button")
+    scrollAndAssertVisible("settings_lazy_list", "notification_listener_button")
+    scrollAndAssertVisible("settings_lazy_list", "sms_permission_button")
+    scrollAndAssertVisible("settings_lazy_list", "location_permission_button")
+    scrollAndAssertVisible("settings_lazy_list", "write_settings_button")
     scrollAndAssertVisible("settings_lazy_list", "setup_guide_card")
     composeTestRule.onNodeWithTag("setup_guide_card").performClick()
     composeTestRule.waitForIdle()
@@ -143,8 +147,8 @@ class LanFileBoxUiTest {
 
   @Test
   fun `phone and bluetooth tab renders dual sim dialer ussd preset contacts recent calls and bluetooth controls`() {
-    assertEquals(2, BuildConfig.VERSION_CODE)
-    assertEquals("2.0", BuildConfig.VERSION_NAME)
+    assertEquals(3, BuildConfig.VERSION_CODE)
+    assertEquals("3.0", BuildConfig.VERSION_NAME)
 
     composeTestRule.waitForIdle()
     com.example.lanfilebox.HostPhoneManager.recordRecentCallForTest(
@@ -164,6 +168,9 @@ class LanFileBoxUiTest {
     composeTestRule.onNodeWithTag("phone_ussd_preset_button").performClick()
     composeTestRule.waitForIdle()
 
+    scrollAndAssertVisible("phone_bt_lazy_list", "host_today_calls_card")
+    scrollAndAssertVisible("phone_bt_lazy_list", "grant_call_log_button")
+
     scrollAndAssertVisible("phone_bt_lazy_list", "host_recent_calls_card")
     scrollAndAssertVisible("phone_bt_lazy_list", "redial_button_0")
     scrollAndAssertVisible("phone_bt_lazy_list", "clear_call_history_button")
@@ -171,6 +178,7 @@ class LanFileBoxUiTest {
     composeTestRule.waitForIdle()
 
     scrollAndAssertVisible("phone_bt_lazy_list", "host_contacts_card")
+    scrollAndAssertVisible("phone_bt_lazy_list", "grant_contacts_button")
     scrollAndAssertVisible("phone_bt_lazy_list", "add_contact_toggle_button")
     composeTestRule.onNodeWithTag("add_contact_toggle_button").performClick()
     composeTestRule.waitForIdle()

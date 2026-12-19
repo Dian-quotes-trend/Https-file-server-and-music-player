@@ -1133,7 +1133,6 @@ object HostUtilitiesManager {
 
   private fun isDndPolicyGranted(appCtx: Context?): Boolean {
     if (appCtx == null) return true
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return true
     val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
       ?: return true
     return runCatching { nm.isNotificationPolicyAccessGranted }.getOrDefault(false)

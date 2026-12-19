@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.CallLog
 import android.provider.ContactsContract
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
@@ -15,6 +16,7 @@ import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -45,10 +47,31 @@ data class SimSlotInfo(
   val carrierName: String,
 )
 
+data class CallLogEntry(
+  val id: String,
+  val name: String,
+  val number: String,
+  val type: String,
+  val dateMs: Long,
+  val timeLabel: String,
+  val durationSec: Long,
+  val durationLabel: String,
+  val simLabel: String,
+)
+
+data class HostContactItem(
+  val id: String,
+  val name: String,
+  val number: String,
+  val label: String,
+)
+
 data class HostPhoneStatus(
   val telephonySupported: Boolean = true,
   val callPermissionGranted: Boolean = false,
   val readPhoneStateGranted: Boolean = false,
+  val callLogPermissionGranted: Boolean = false,
+  val contactsPermissionGranted: Boolean = false,
   val simSlots: List<SimSlotInfo> = emptyList(),
   val selectedSimId: String = "",
   val callState: String = "Idle",
@@ -56,6 +79,7 @@ data class HostPhoneStatus(
   val lastDialedSimLabel: String = "",
   val contacts: List<HostContact> = emptyList(),
   val recentCalls: List<RecentCallEntry> = emptyList(),
+  val todayCallLogs: List<CallLogEntry> = emptyList(),
   val lastMessage: String = "",
   val lastError: String = "",
 )
@@ -67,12 +91,18 @@ object HostPhoneManager {
   private const val KEY_SELECTED_SIM_ID = "selected_sim_id"
   private const val KEY_RECENT_CALLS = "recent_calls_json"
   private const val MAX_RECENT_CALLS = 20
+  private const val DEFAULT_CONTACT_PAGE_SIZE = 100
+  private const val MAX_CONTACT_PAGE_SIZE = 100
 
   private val lock = Any()
   private var lastDialed: String = ""
   private var lastDialedSimLabel: String = ""
   private var lastMessage: String = ""
   private var lastError: String = ""
+  private var testCallLogsOverride: List<CallLogEntry>? = null
+  private var testHostContactsOverride: List<HostContactItem>? = null
+  private var testCallLogPermOverride: Boolean? = null
+  private var testContactsPermOverride: Boolean? = null
 
   private val _statusState = MutableStateFlow(HostPhoneStatus())
   val statusState: StateFlow<HostPhoneStatus> = _statusState.asStateFlow()
@@ -346,6 +376,8 @@ object HostPhoneManager {
   private fun buildStatusLocked(context: Context): HostPhoneStatus {
     val callPerm = hasCallPermission(context)
     val phoneStatePerm = hasReadPhoneStatePermission(context)
+    val callLogPerm = hasCallLogPermission(context)
+    val contactsPerm = hasContactsPermission(context)
     val telephonyOk = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
     val slots = loadSimSlotsLocked(context)
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -355,12 +387,15 @@ object HostPhoneManager {
       prefs.edit().putString(KEY_SELECTED_SIM_ID, savedSimId).apply()
     }
     val history = loadRecentCallsLocked(context)
+    val todayCalls = if (callLogPerm) queryTodayCallLogsLocked(context) else emptyList()
     val effectiveLastDialed = lastDialed.ifBlank { history.firstOrNull()?.number.orEmpty() }
     val effectiveLastSim = lastDialedSimLabel.ifBlank { history.firstOrNull()?.simLabel.orEmpty() }
     return HostPhoneStatus(
       telephonySupported = telephonyOk,
       callPermissionGranted = callPerm,
       readPhoneStateGranted = phoneStatePerm,
+      callLogPermissionGranted = callLogPerm,
+      contactsPermissionGranted = contactsPerm,
       simSlots = slots,
       selectedSimId = savedSimId,
       callState = readCallStateLabel(context, phoneStatePerm),
@@ -368,6 +403,7 @@ object HostPhoneManager {
       lastDialedSimLabel = effectiveLastSim,
       contacts = loadContactsLocked(context),
       recentCalls = history,
+      todayCallLogs = todayCalls,
       lastMessage = lastMessage,
       lastError = lastError,
     )
@@ -574,12 +610,344 @@ object HostPhoneManager {
       PackageManager.PERMISSION_GRANTED
   }
 
+  fun hasCallLogPermission(context: Context): Boolean {
+    testCallLogPermOverride?.let { return it }
+    return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) ==
+      PackageManager.PERMISSION_GRANTED
+  }
+
+  fun hasContactsPermission(context: Context): Boolean {
+    testContactsPermOverride?.let { return it }
+    return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) ==
+      PackageManager.PERMISSION_GRANTED
+  }
+
+  fun localMidnightEpochMs(nowMs: Long = System.currentTimeMillis()): Long {
+    val cal = Calendar.getInstance()
+    cal.timeInMillis = nowMs
+    cal.set(Calendar.HOUR_OF_DAY, 0)
+    cal.set(Calendar.MINUTE, 0)
+    cal.set(Calendar.SECOND, 0)
+    cal.set(Calendar.MILLISECOND, 0)
+    return cal.timeInMillis
+  }
+
+  fun getTodayCallLogsJson(context: Context, typeFilter: String = "all"): String {
+    val appCtx = context.applicationContext
+    val normalizedFilter = typeFilter.trim().lowercase(Locale.US).ifEmpty { "all" }
+    val permitted = hasCallLogPermission(appCtx)
+    val allEntries =
+      if (permitted) {
+        synchronized(lock) { queryTodayCallLogsLocked(appCtx) }
+      } else {
+        emptyList()
+      }
+
+    var missedCount = 0
+    var incomingCount = 0
+    var outgoingCount = 0
+    for (entry in allEntries) {
+      when (entry.type) {
+        "missed" -> missedCount++
+        "incoming" -> incomingCount++
+        "outgoing" -> outgoingCount++
+      }
+    }
+
+    val filtered =
+      if (normalizedFilter == "all") {
+        allEntries
+      } else {
+        allEntries.filter { it.type.equals(normalizedFilter, ignoreCase = true) }
+      }
+
+    val obj = JSONObject()
+    obj.put("ok", true)
+    obj.put("callLogPermissionGranted", permitted)
+    obj.put("typeFilter", normalizedFilter)
+    obj.put("totalCount", allEntries.size)
+    obj.put("filteredCount", filtered.size)
+    obj.put("missedCount", missedCount)
+    obj.put("incomingCount", incomingCount)
+    obj.put("outgoingCount", outgoingCount)
+
+    val itemsArr = JSONArray()
+    for (entry in filtered) {
+      val eObj = JSONObject()
+      eObj.put("id", entry.id)
+      eObj.put("name", entry.name)
+      eObj.put("number", entry.number)
+      eObj.put("type", entry.type)
+      eObj.put("dateMs", entry.dateMs)
+      eObj.put("timeLabel", entry.timeLabel)
+      eObj.put("durationSec", entry.durationSec)
+      eObj.put("durationLabel", entry.durationLabel)
+      eObj.put("simLabel", entry.simLabel)
+      itemsArr.put(eObj)
+    }
+    obj.put("items", itemsArr)
+    return obj.toString()
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun queryTodayCallLogsLocked(context: Context): List<CallLogEntry> {
+    val midnightMs = localMidnightEpochMs()
+    val override = testCallLogsOverride
+    if (override != null) {
+      return override.filter { it.dateMs >= midnightMs }.sortedByDescending { it.dateMs }
+    }
+    if (!hasCallLogPermission(context)) return emptyList()
+
+    val entries = mutableListOf<CallLogEntry>()
+    val timeFormat = SimpleDateFormat("HH:mm", Locale.US)
+    val projection =
+      arrayOf(
+        CallLog.Calls._ID,
+        CallLog.Calls.NUMBER,
+        CallLog.Calls.CACHED_NAME,
+        CallLog.Calls.TYPE,
+        CallLog.Calls.DATE,
+        CallLog.Calls.DURATION,
+        CallLog.Calls.PHONE_ACCOUNT_ID,
+      )
+    val selection = "${CallLog.Calls.DATE} >= ?"
+    val selectionArgs = arrayOf(midnightMs.toString())
+    val sortOrder = "${CallLog.Calls.DATE} DESC"
+
+    runCatching {
+      context.contentResolver
+        .query(CallLog.Calls.CONTENT_URI, projection, selection, selectionArgs, sortOrder)
+        ?.use { cursor ->
+          val idIdx = cursor.getColumnIndex(CallLog.Calls._ID)
+          val numIdx = cursor.getColumnIndex(CallLog.Calls.NUMBER)
+          val nameIdx = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME)
+          val typeIdx = cursor.getColumnIndex(CallLog.Calls.TYPE)
+          val dateIdx = cursor.getColumnIndex(CallLog.Calls.DATE)
+          val durIdx = cursor.getColumnIndex(CallLog.Calls.DURATION)
+          val acctIdx = cursor.getColumnIndex(CallLog.Calls.PHONE_ACCOUNT_ID)
+
+          while (cursor.moveToNext()) {
+            val id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else UUID.randomUUID().toString()
+            val number = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else ""
+            val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+            val rawType = if (typeIdx >= 0) cursor.getInt(typeIdx) else 0
+            val dateMs = if (dateIdx >= 0) cursor.getLong(dateIdx) else 0L
+            val durSec = if (durIdx >= 0) cursor.getLong(durIdx).coerceAtLeast(0L) else 0L
+            val acctId = if (acctIdx >= 0) cursor.getString(acctIdx).orEmpty() else ""
+            val typeStr = mapCallType(rawType)
+            entries.add(
+              CallLogEntry(
+                id = id,
+                name = name,
+                number = number,
+                type = typeStr,
+                dateMs = dateMs,
+                timeLabel = if (dateMs > 0L) timeFormat.format(Date(dateMs)) else "",
+                durationSec = durSec,
+                durationLabel = formatDurationSec(durSec),
+                simLabel = acctId.take(16),
+              )
+            )
+          }
+        }
+    }
+    return entries
+  }
+
+  private fun mapCallType(rawType: Int): String {
+    return when (rawType) {
+      CallLog.Calls.MISSED_TYPE -> "missed"
+      CallLog.Calls.INCOMING_TYPE -> "incoming"
+      CallLog.Calls.OUTGOING_TYPE -> "outgoing"
+      CallLog.Calls.REJECTED_TYPE -> "rejected"
+      CallLog.Calls.BLOCKED_TYPE -> "blocked"
+      CallLog.Calls.VOICEMAIL_TYPE -> "voicemail"
+      else -> "other"
+    }
+  }
+
+  private fun formatDurationSec(sec: Long): String {
+    if (sec <= 0L) return "0s"
+    val mins = sec / 60L
+    val rem = sec % 60L
+    return if (mins > 0L) "${mins}m ${rem}s" else "${rem}s"
+  }
+
+  fun searchHostContactsJson(
+    context: Context,
+    query: String = "",
+    offset: Int = 0,
+    limit: Int = DEFAULT_CONTACT_PAGE_SIZE,
+  ): String {
+    val appCtx = context.applicationContext
+    val cleanQuery = query.trim().take(120)
+    val safeLimit = limit.coerceIn(1, MAX_CONTACT_PAGE_SIZE)
+    val safeOffset = offset.coerceAtLeast(0)
+    val permitted = hasContactsPermission(appCtx)
+
+    if (!permitted) {
+      val obj = JSONObject()
+      obj.put("ok", true)
+      obj.put("contactsPermissionGranted", false)
+      obj.put("query", cleanQuery)
+      obj.put("offset", safeOffset)
+      obj.put("limit", safeLimit)
+      obj.put("total", 0)
+      obj.put("hasMore", false)
+      obj.put("items", JSONArray())
+      return obj.toString()
+    }
+
+    val (total, slice) =
+      synchronized(lock) {
+        queryHostContactsPageLocked(appCtx, cleanQuery, safeOffset, safeLimit)
+      }
+
+    val obj = JSONObject()
+    obj.put("ok", true)
+    obj.put("contactsPermissionGranted", true)
+    obj.put("query", cleanQuery)
+    obj.put("offset", safeOffset)
+    obj.put("limit", safeLimit)
+    obj.put("total", total)
+    obj.put("hasMore", safeOffset + slice.size < total)
+
+    val itemsArr = JSONArray()
+    for (item in slice) {
+      val cObj = JSONObject()
+      cObj.put("id", item.id)
+      cObj.put("name", item.name)
+      cObj.put("number", item.number)
+      cObj.put("label", item.label)
+      itemsArr.put(cObj)
+    }
+    obj.put("items", itemsArr)
+    return obj.toString()
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun queryHostContactsPageLocked(
+    context: Context,
+    query: String,
+    offset: Int,
+    limit: Int,
+  ): Pair<Int, List<HostContactItem>> {
+    val override = testHostContactsOverride
+    if (override != null) {
+      val q = query.lowercase(Locale.US)
+      val filtered =
+        if (q.isEmpty()) {
+          override
+        } else {
+          override.filter {
+            it.name.lowercase(Locale.US).contains(q) ||
+              it.number.lowercase(Locale.US).contains(q)
+          }
+        }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+      val page =
+        if (offset >= filtered.size) {
+          emptyList()
+        } else {
+          filtered.subList(offset, (offset + limit).coerceAtMost(filtered.size))
+        }
+      return filtered.size to page
+    }
+
+    val projection =
+      arrayOf(
+        ContactsContract.CommonDataKinds.Phone._ID,
+        ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+        ContactsContract.CommonDataKinds.Phone.NUMBER,
+        ContactsContract.CommonDataKinds.Phone.TYPE,
+        ContactsContract.CommonDataKinds.Phone.LABEL,
+      )
+    val selection: String?
+    val selectionArgs: Array<String>?
+    if (query.isNotEmpty()) {
+      val pattern = "%$query%"
+      selection =
+        "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ? OR ${ContactsContract.CommonDataKinds.Phone.NUMBER} LIKE ?"
+      selectionArgs = arrayOf(pattern, pattern)
+    } else {
+      selection = null
+      selectionArgs = null
+    }
+    val sortOrder = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} COLLATE NOCASE ASC"
+
+    val items = mutableListOf<HostContactItem>()
+    var total = 0
+    runCatching {
+      context.contentResolver
+        .query(
+          ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+          projection,
+          selection,
+          selectionArgs,
+          sortOrder,
+        )
+        ?.use { cursor ->
+          total = cursor.count
+          if (offset < total && cursor.moveToPosition(offset)) {
+            val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone._ID)
+            val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+            val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+            val typeIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.TYPE)
+            val labelIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.LABEL)
+            var collected = 0
+            while (collected < limit) {
+              val id = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else "$collected"
+              val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+              val number = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else ""
+              val rawType = if (typeIdx >= 0) cursor.getInt(typeIdx) else 0
+              val customLabel = if (labelIdx >= 0) cursor.getString(labelIdx).orEmpty() else ""
+              val typeLabel =
+                ContactsContract.CommonDataKinds.Phone.getTypeLabel(
+                    context.resources,
+                    rawType,
+                    customLabel,
+                  )
+                  .toString()
+              items.add(
+                HostContactItem(
+                  id = id,
+                  name = name.ifBlank { number },
+                  number = number,
+                  label = typeLabel,
+                )
+              )
+              collected++
+              if (!cursor.moveToNext()) break
+            }
+          }
+        }
+    }
+    return total to items
+  }
+
+  fun setTestCallLogs(logs: List<CallLogEntry>?, permissionGranted: Boolean? = null) {
+    synchronized(lock) {
+      testCallLogsOverride = logs
+      testCallLogPermOverride = permissionGranted
+    }
+  }
+
+  fun setTestHostContacts(contacts: List<HostContactItem>?, permissionGranted: Boolean? = null) {
+    synchronized(lock) {
+      testHostContactsOverride = contacts
+      testContactsPermOverride = permissionGranted
+    }
+  }
+
   fun resetForTest(context: Context) {
     synchronized(lock) {
       lastDialed = ""
       lastDialedSimLabel = ""
       lastMessage = ""
       lastError = ""
+      testCallLogsOverride = null
+      testHostContactsOverride = null
+      testCallLogPermOverride = null
+      testContactsPermOverride = null
       context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
       _statusState.value = buildStatusLocked(context.applicationContext)
     }
@@ -591,6 +959,8 @@ object HostPhoneManager {
     obj.put("telephonySupported", status.telephonySupported)
     obj.put("callPermissionGranted", status.callPermissionGranted)
     obj.put("readPhoneStateGranted", status.readPhoneStateGranted)
+    obj.put("callLogPermissionGranted", status.callLogPermissionGranted)
+    obj.put("contactsPermissionGranted", status.contactsPermissionGranted)
     obj.put("selectedSimId", status.selectedSimId)
     obj.put("callState", status.callState)
     obj.put("lastDialed", status.lastDialed)
@@ -630,6 +1000,7 @@ object HostPhoneManager {
       recentArr.put(rObj)
     }
     obj.put("recentCalls", recentArr)
+    obj.put("todayCallCount", status.todayCallLogs.size)
     return obj.toString()
   }
 }
