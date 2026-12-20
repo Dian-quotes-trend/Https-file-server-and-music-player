@@ -436,7 +436,7 @@ class FileServerEngineTest {
     val conn = URL("http://127.0.0.1:$port/").openConnection() as HttpURLConnection
     assertEquals(200, conn.responseCode)
     val html = conn.inputStream.bufferedReader().readText()
-    assertTrue("Should apply dark theme background", html.contains("#0f141b"))
+    assertTrue("Should apply dark theme background", html.contains("#0b1120"))
     assertFalse("Must not use CSS custom properties", html.contains("var(--"))
     assertFalse("Must not use CSS Grid", html.contains("display: grid"))
     val scriptPart = html.substringAfter("<script>").substringBefore("</script>")
@@ -1852,8 +1852,8 @@ class FileServerEngineTest {
   @Test
   fun `v3 remote server admin toggles locks updates battery rule and respects pin lock`() {
     val st = org.json.JSONObject(URL("http://127.0.0.1:$port/api/admin/status").readText())
-    assertEquals("3.0", st.getString("versionName"))
-    assertEquals(3, st.getInt("versionCode"))
+    assertEquals("4.0", st.getString("versionName"))
+    assertEquals(4, st.getInt("versionCode"))
 
     val lockConn = (URL("http://127.0.0.1:$port/api/admin/locks").openConnection() as HttpURLConnection).apply {
       requestMethod = "POST"
@@ -2026,5 +2026,8 @@ class FileServerEngineTest {
     assertTrue(html.contains("alertsReplyDrafts"))
     assertTrue(html.contains("isAlertsReplyFocused"))
     assertTrue(html.contains("mediaResumeMap"))
+    assertTrue(html.contains("id=\"webVersionBadge\""))
+    assertTrue(html.contains("v4.0"))
+    assertTrue(html.contains("Host Control Console"))
   }
 }

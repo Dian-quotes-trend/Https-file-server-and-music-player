@@ -995,7 +995,7 @@ fun SetupInstructionsCard(
             style = MaterialTheme.typography.bodyMedium,
           )
           Text(
-            text = "2. Grant Shared Storage Access above if you want to browse Downloads or Internal Storage instead of the App Sandbox.",
+            text = "2. Grant Shared Storage Access above if you want to browse Downloads or Internal Storage instead of Private App Storage.",
             style = MaterialTheme.typography.bodyMedium,
           )
           Text(
@@ -1003,7 +1003,7 @@ fun SetupInstructionsCard(
             style = MaterialTheme.typography.bodyMedium,
           )
           Text(
-            text = "4. For Android Studio Emulator testing, run: adb forward tcp:8080 tcp:8080 and open http://127.0.0.1:8080 in your desktop browser.",
+            text = "4. Add the portal to your iPad Home Screen from Safari Share for instant one-tap access.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -1421,7 +1421,7 @@ fun HostUtilitiesCard(
             modifier = Modifier.size(18.dp),
           )
           Spacer(modifier = Modifier.width(6.dp))
-          Text(if (utilities.ringing) "Stop Ring" else "Test Ring")
+          Text(if (utilities.ringing) "Stop Ring" else "Ring Host")
         }
 
         OutlinedButton(

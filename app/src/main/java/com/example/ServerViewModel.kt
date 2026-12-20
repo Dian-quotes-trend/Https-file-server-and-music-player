@@ -466,7 +466,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
       RootPreset("Downloads", downloads.absolutePath),
       RootPreset("Documents", documents.absolutePath),
       RootPreset("DCIM", dcim.absolutePath),
-      RootPreset("App Sandbox", appFiles.absolutePath),
+      RootPreset("Private App Storage", appFiles.absolutePath),
     )
   }
 }

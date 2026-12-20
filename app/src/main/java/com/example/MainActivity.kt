@@ -20,6 +20,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -80,10 +85,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.lanfilebox.HostBluetoothManager
+import com.example.ui.AboutReleaseCard
 import com.example.ui.BootDiagnosticsCard
 import com.example.ui.BrandFooter
 import com.example.ui.HostAudioPlayerCard
 import com.example.ui.HostBluetoothCard
+import com.example.ui.HostCapabilitiesStatusCard
 import com.example.ui.HostContactsCard
 import com.example.ui.HostPhoneDialerCard
 import com.example.ui.HostRecentCallsCard
@@ -91,15 +98,17 @@ import com.example.ui.HostTodayCallsCard
 import com.example.ui.HostUtilitiesCard
 import com.example.ui.LanSecurityAndBatteryCard
 import com.example.ui.OverviewHeroCard
-import com.example.ui.OverviewToolsSection
 import com.example.ui.PermissionsAndBatteryCard
 import com.example.ui.QuickActionsSection
 import com.example.ui.ReliabilityTogglesCard
 import com.example.ui.RemoteHostAlertBanner
+import com.example.ui.SegmentedSubTabBar
 import com.example.ui.ServerConfigCard
 import com.example.ui.ServicesStackSection
 import com.example.ui.SetupInstructionsCard
 import com.example.ui.StorageAccessBanner
+import com.example.ui.SubTabOption
+import com.example.ui.VersionProductionPill
 import com.example.ui.VitalsGridSection
 import com.example.ui.theme.LanFileBoxTheme
 import kotlinx.coroutines.launch
@@ -141,6 +150,26 @@ private enum class AppTab(
   ),
 }
 
+private enum class ControlsSubTab(val label: String, val testTag: String) {
+  AUDIO("Audio", "controls_subtab_audio"),
+  HARDWARE("Hardware", "controls_subtab_hardware"),
+  STATUS("Readiness", "controls_subtab_status"),
+}
+
+private enum class PhoneSubTab(val label: String, val testTag: String) {
+  DIALER("Dialer", "phone_subtab_dialer"),
+  CALLS("Calls", "phone_subtab_calls"),
+  CONTACTS("Contacts", "phone_subtab_contacts"),
+  BLUETOOTH("Bluetooth", "phone_subtab_bt"),
+}
+
+private enum class SettingsSubTab(val label: String, val testTag: String) {
+  SERVER("Server", "settings_subtab_server"),
+  SECURITY("Security", "settings_subtab_security"),
+  PERMISSIONS("Access", "settings_subtab_permissions"),
+  ABOUT("About", "settings_subtab_about"),
+}
+
 class MainActivity : ComponentActivity() {
 
   private val viewModel: ServerViewModel by viewModels()
@@ -165,6 +194,9 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
   val snackbarHostState = remember { SnackbarHostState() }
   val scope = rememberCoroutineScope()
   var currentTab by rememberSaveable { mutableStateOf(AppTab.OVERVIEW) }
+  var controlsSubTab by rememberSaveable { mutableStateOf(ControlsSubTab.AUDIO) }
+  var phoneSubTab by rememberSaveable { mutableStateOf(PhoneSubTab.DIALER) }
+  var settingsSubTab by rememberSaveable { mutableStateOf(SettingsSubTab.SERVER) }
 
   BackHandler(enabled = currentTab != AppTab.OVERVIEW) {
     currentTab = AppTab.OVERVIEW
@@ -484,6 +516,9 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
               }
             }
           },
+          actions = {
+            VersionProductionPill(modifier = Modifier.padding(end = 12.dp))
+          },
         )
       },
       bottomBar = {
@@ -585,8 +620,14 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                 item {
                   ServicesStackSection(
                     uiState = uiState,
-                    onOpenControls = { currentTab = AppTab.CONTROLS },
-                    onOpenSettings = { currentTab = AppTab.SETTINGS },
+                    onOpenControls = {
+                      controlsSubTab = ControlsSubTab.AUDIO
+                      currentTab = AppTab.CONTROLS
+                    },
+                    onOpenSettings = {
+                      settingsSubTab = SettingsSubTab.SERVER
+                      currentTab = AppTab.SETTINGS
+                    },
                   )
                 }
                 item {
@@ -594,7 +635,14 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                     screenAwake = uiState.settings.keepScreenAwake,
                     isRunning = uiState.runtime.status == ServerStatus.RUNNING,
                     onToggleScreenAwake = { viewModel.setKeepScreenAwake(it) },
-                    onOpenControls = { currentTab = AppTab.CONTROLS },
+                    onOpenHardware = {
+                      controlsSubTab = ControlsSubTab.HARDWARE
+                      currentTab = AppTab.CONTROLS
+                    },
+                    onOpenAudio = {
+                      controlsSubTab = ControlsSubTab.AUDIO
+                      currentTab = AppTab.CONTROLS
+                    },
                     onOpenLocalBrowser = {
                       openLocalBrowser(
                         if (uiState.runtime.status == ServerStatus.RUNNING) {
@@ -604,14 +652,18 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                         }
                       )
                     },
-                    onOpenSettings = { currentTab = AppTab.SETTINGS },
-                  )
-                }
-                item {
-                  OverviewToolsSection(
-                    utilities = uiState.hostUtilities,
-                    onToggleTorch = { viewModel.toggleTorch() },
-                    onToggleRing = { viewModel.toggleRing() },
+                    onOpenServerConfig = {
+                      settingsSubTab = SettingsSubTab.SERVER
+                      currentTab = AppTab.SETTINGS
+                    },
+                    onOpenPermissions = {
+                      settingsSubTab = SettingsSubTab.PERMISSIONS
+                      currentTab = AppTab.SETTINGS
+                    },
+                    onOpenSetupGuide = {
+                      settingsSubTab = SettingsSubTab.ABOUT
+                      currentTab = AppTab.SETTINGS
+                    },
                   )
                 }
                 item {
@@ -621,228 +673,326 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
             }
 
             AppTab.CONTROLS -> {
-              LazyColumn(
-                modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth().testTag("controls_lazy_list"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+              Column(
+                modifier = Modifier.widthIn(max = 960.dp).fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
               ) {
-                if (uiState.hostUtilities.activeAlertMessage.isNotBlank()) {
-                  item {
-                    RemoteHostAlertBanner(
-                      title = uiState.hostUtilities.activeAlertTitle,
-                      message = uiState.hostUtilities.activeAlertMessage,
-                      time = uiState.hostUtilities.activeAlertTime,
-                      onDismiss = { viewModel.dismissHostAlert() },
-                    )
+                SegmentedSubTabBar(
+                  options = ControlsSubTab.entries.map { SubTabOption(it, it.label, it.testTag) },
+                  selected = controlsSubTab,
+                  onSelect = { controlsSubTab = it },
+                )
+                AnimatedContent(
+                  targetState = controlsSubTab,
+                  transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                  label = "controlsSubTabContent",
+                  modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) { subTab ->
+                  LazyColumn(
+                    modifier = Modifier.fillMaxSize().testTag("controls_lazy_list"),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                  ) {
+                    if (uiState.hostUtilities.activeAlertMessage.isNotBlank()) {
+                      item {
+                        RemoteHostAlertBanner(
+                          title = uiState.hostUtilities.activeAlertTitle,
+                          message = uiState.hostUtilities.activeAlertMessage,
+                          time = uiState.hostUtilities.activeAlertTime,
+                          onDismiss = { viewModel.dismissHostAlert() },
+                        )
+                      }
+                    }
+                    when (subTab) {
+                      ControlsSubTab.AUDIO -> {
+                        item {
+                          HostAudioPlayerCard(
+                            audio = uiState.hostAudio,
+                            onPlayToggle = { viewModel.playOrToggleAudio() },
+                            onPrev = { viewModel.prevAudio() },
+                            onBack15 = { viewModel.backAudio15s() },
+                            onForward15 = { viewModel.forwardAudio15s() },
+                            onNext = { viewModel.nextAudio() },
+                            onStop = { viewModel.stopAudio() },
+                            onToggleShuffle = { viewModel.toggleShuffle() },
+                            onCycleRepeat = { viewModel.cycleRepeat() },
+                          )
+                        }
+                      }
+                      ControlsSubTab.HARDWARE -> {
+                        item {
+                          HostUtilitiesCard(
+                            utilities = uiState.hostUtilities,
+                            onToggleTorch = { viewModel.toggleTorch() },
+                            onToggleRing = { viewModel.toggleRing() },
+                            onVibrate = { viewModel.vibrateHost() },
+                            onAdjustVolume = { stream, delta ->
+                              viewModel.adjustHostStreamVolume(stream, delta)
+                            },
+                            onSetRingerMode = { mode -> viewModel.setHostRingerMode(mode) },
+                          )
+                        }
+                      }
+                      ControlsSubTab.STATUS -> {
+                        item {
+                          HostCapabilitiesStatusCard(
+                            uiState = uiState,
+                            onOpenPermissions = {
+                              settingsSubTab = SettingsSubTab.PERMISSIONS
+                              currentTab = AppTab.SETTINGS
+                            },
+                          )
+                        }
+                      }
+                    }
+                    item {
+                      BrandFooter()
+                    }
                   }
-                }
-                item {
-                  HostAudioPlayerCard(
-                    audio = uiState.hostAudio,
-                    onPlayToggle = { viewModel.playOrToggleAudio() },
-                    onPrev = { viewModel.prevAudio() },
-                    onBack15 = { viewModel.backAudio15s() },
-                    onForward15 = { viewModel.forwardAudio15s() },
-                    onNext = { viewModel.nextAudio() },
-                    onStop = { viewModel.stopAudio() },
-                    onToggleShuffle = { viewModel.toggleShuffle() },
-                    onCycleRepeat = { viewModel.cycleRepeat() },
-                  )
-                }
-                item {
-                  HostUtilitiesCard(
-                    utilities = uiState.hostUtilities,
-                    onToggleTorch = { viewModel.toggleTorch() },
-                    onToggleRing = { viewModel.toggleRing() },
-                    onVibrate = { viewModel.vibrateHost() },
-                    onAdjustVolume = { stream, delta ->
-                      viewModel.adjustHostStreamVolume(stream, delta)
-                    },
-                    onSetRingerMode = { mode -> viewModel.setHostRingerMode(mode) },
-                  )
-                }
-                item {
-                  BrandFooter()
                 }
               }
             }
 
             AppTab.PHONE_BT -> {
-              LazyColumn(
-                modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth().testTag("phone_bt_lazy_list"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+              Column(
+                modifier = Modifier.widthIn(max = 960.dp).fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
               ) {
-                item {
-                  HostPhoneDialerCard(
-                    phone = uiState.hostPhone,
-                    onRequestPhonePermissions = ::requestPhonePermissions,
-                    onSelectSim = { simId -> viewModel.selectSimSlot(simId) },
-                    onDialNumber = { num, simId ->
-                      viewModel.dialPhoneNumber(num, simId)
-                    },
-                  )
-                }
-                item {
-                  HostTodayCallsCard(
-                    callLogPermissionGranted = uiState.hostPhone.callLogPermissionGranted,
-                    todayCallLogs = uiState.hostPhone.todayCallLogs,
-                    selectedSimId = uiState.hostPhone.selectedSimId,
-                    onRequestCallLogPermission = ::requestCallLogPermission,
-                    onDialNumber = { num, simId ->
-                      viewModel.dialPhoneNumber(num, simId)
-                    },
-                  )
-                }
-                item {
-                  HostRecentCallsCard(
-                    recentCalls = uiState.hostPhone.recentCalls,
-                    selectedSimId = uiState.hostPhone.selectedSimId,
-                    onDialNumber = { num, simId ->
-                      viewModel.dialPhoneNumber(num, simId)
-                    },
-                    onClearHistory = {
-                      viewModel.clearRecentCalls()
-                      showToastMessage("Cleared dial history")
-                    },
-                  )
-                }
-                item {
-                  HostContactsCard(
-                    contacts = uiState.hostPhone.contacts,
-                    selectedSimId = uiState.hostPhone.selectedSimId,
-                    contactsPermissionGranted = uiState.hostPhone.contactsPermissionGranted,
-                    onRequestContactsPermission = ::requestContactsPermission,
-                    onAddContact = { name, number ->
-                      viewModel.addPhoneContact(name, number)
-                      showToastMessage("Saved contact $name")
-                    },
-                    onDeleteContact = { id -> viewModel.deletePhoneContact(id) },
-                    onPickSystemContact = ::pickPhoneContact,
-                    onDialNumber = { num, simId ->
-                      viewModel.dialPhoneNumber(num, simId)
-                    },
-                  )
-                }
-                item {
-                  HostBluetoothCard(
-                    bt = uiState.hostBluetooth,
-                    onRequestBtPermissions = ::requestBtPermissions,
-                    onEnableBt = { viewModel.enableBluetooth() },
-                    onToggleScan = { start -> viewModel.toggleBluetoothScan(start) },
-                    onConnectDevice = { addr -> viewModel.connectBluetoothDevice(addr) },
-                    onOpenBtSettings = { viewModel.openBluetoothSettings() },
-                  )
-                }
-                item {
-                  BrandFooter()
+                SegmentedSubTabBar(
+                  options = PhoneSubTab.entries.map { SubTabOption(it, it.label, it.testTag) },
+                  selected = phoneSubTab,
+                  onSelect = { phoneSubTab = it },
+                )
+                AnimatedContent(
+                  targetState = phoneSubTab,
+                  transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                  label = "phoneSubTabContent",
+                  modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) { subTab ->
+                  LazyColumn(
+                    modifier = Modifier.fillMaxSize().testTag("phone_bt_lazy_list"),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                  ) {
+                    when (subTab) {
+                      PhoneSubTab.DIALER -> {
+                        item {
+                          HostPhoneDialerCard(
+                            phone = uiState.hostPhone,
+                            onRequestPhonePermissions = ::requestPhonePermissions,
+                            onSelectSim = { simId -> viewModel.selectSimSlot(simId) },
+                            onDialNumber = { num, simId ->
+                              viewModel.dialPhoneNumber(num, simId)
+                            },
+                          )
+                        }
+                      }
+                      PhoneSubTab.CALLS -> {
+                        item {
+                          HostTodayCallsCard(
+                            callLogPermissionGranted = uiState.hostPhone.callLogPermissionGranted,
+                            todayCallLogs = uiState.hostPhone.todayCallLogs,
+                            selectedSimId = uiState.hostPhone.selectedSimId,
+                            onRequestCallLogPermission = ::requestCallLogPermission,
+                            onDialNumber = { num, simId ->
+                              viewModel.dialPhoneNumber(num, simId)
+                            },
+                          )
+                        }
+                        item {
+                          HostRecentCallsCard(
+                            recentCalls = uiState.hostPhone.recentCalls,
+                            selectedSimId = uiState.hostPhone.selectedSimId,
+                            onDialNumber = { num, simId ->
+                              viewModel.dialPhoneNumber(num, simId)
+                            },
+                            onClearHistory = {
+                              viewModel.clearRecentCalls()
+                              showToastMessage("Cleared dial history")
+                            },
+                          )
+                        }
+                      }
+                      PhoneSubTab.CONTACTS -> {
+                        item {
+                          HostContactsCard(
+                            contacts = uiState.hostPhone.contacts,
+                            selectedSimId = uiState.hostPhone.selectedSimId,
+                            contactsPermissionGranted = uiState.hostPhone.contactsPermissionGranted,
+                            onRequestContactsPermission = ::requestContactsPermission,
+                            onAddContact = { name, number ->
+                              viewModel.addPhoneContact(name, number)
+                              showToastMessage("Saved contact $name")
+                            },
+                            onDeleteContact = { id -> viewModel.deletePhoneContact(id) },
+                            onPickSystemContact = ::pickPhoneContact,
+                            onDialNumber = { num, simId ->
+                              viewModel.dialPhoneNumber(num, simId)
+                            },
+                          )
+                        }
+                      }
+                      PhoneSubTab.BLUETOOTH -> {
+                        item {
+                          HostBluetoothCard(
+                            bt = uiState.hostBluetooth,
+                            onRequestBtPermissions = ::requestBtPermissions,
+                            onEnableBt = { viewModel.enableBluetooth() },
+                            onToggleScan = { start -> viewModel.toggleBluetoothScan(start) },
+                            onConnectDevice = { addr -> viewModel.connectBluetoothDevice(addr) },
+                            onOpenBtSettings = { viewModel.openBluetoothSettings() },
+                          )
+                        }
+                      }
+                    }
+                    item {
+                      BrandFooter()
+                    }
+                  }
                 }
               }
             }
 
             AppTab.SETTINGS -> {
-              LazyColumn(
-                modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth().testTag("settings_lazy_list"),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+              Column(
+                modifier = Modifier.widthIn(max = 960.dp).fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
               ) {
-                if (!uiState.storagePermissionGranted) {
-                  item {
-                    StorageAccessBanner(onGrantAccess = ::requestStorageAccess)
+                SegmentedSubTabBar(
+                  options = SettingsSubTab.entries.map { SubTabOption(it, it.label, it.testTag) },
+                  selected = settingsSubTab,
+                  onSelect = { settingsSubTab = it },
+                )
+                AnimatedContent(
+                  targetState = settingsSubTab,
+                  transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                  label = "settingsSubTabContent",
+                  modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) { subTab ->
+                  LazyColumn(
+                    modifier = Modifier.fillMaxSize().testTag("settings_lazy_list"),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                  ) {
+                    when (subTab) {
+                      SettingsSubTab.SERVER -> {
+                        if (!uiState.storagePermissionGranted) {
+                          item {
+                            StorageAccessBanner(onGrantAccess = ::requestStorageAccess)
+                          }
+                        }
+                        item {
+                          ServerConfigCard(
+                            uiState = uiState,
+                            onPortChange = { viewModel.onPortInputChanged(it) },
+                            onApplyPort = {
+                              viewModel.applyPort()
+                              if (
+                                uiState.portInput.toIntOrNull() in
+                                  ServerPreferences.MIN_PORT..ServerPreferences.MAX_PORT
+                              ) {
+                                showToastMessage("Port updated to ${uiState.portInput}")
+                              }
+                            },
+                            onSelectBindIp = { ip ->
+                              viewModel.selectBindIp(ip)
+                              showToastMessage("Bind IP set to $ip")
+                            },
+                            onSelectRoot = { preset ->
+                              viewModel.selectRootPath(preset.path)
+                              showToastMessage("Root set to ${preset.label}")
+                            },
+                          )
+                        }
+                        item {
+                          ReliabilityTogglesCard(
+                            uiState = uiState,
+                            onBootToggle = { viewModel.setStartOnBoot(it) },
+                            onWakeLockToggle = { viewModel.setKeepCpuAwake(it) },
+                            onWifiLockToggle = { viewModel.setKeepWifiHighPerf(it) },
+                            onScreenAwakeToggle = { viewModel.setKeepScreenAwake(it) },
+                          )
+                        }
+                      }
+                      SettingsSubTab.SECURITY -> {
+                        item {
+                          LanSecurityAndBatteryCard(
+                            uiState = uiState,
+                            onPinLockToggle = { enabled ->
+                              if (!viewModel.setPinLockEnabled(enabled)) {
+                                showToastMessage("Enter a 4–12 character PIN and tap Save PIN first.")
+                              } else {
+                                showToastMessage(
+                                  if (enabled) "LAN PIN lock enabled" else "LAN PIN lock disabled"
+                                )
+                              }
+                            },
+                            onSavePin = { pin ->
+                              val (_, msg) = viewModel.savePinCode(pin)
+                              showToastMessage(msg)
+                            },
+                            onClearPin = {
+                              viewModel.clearPinCode()
+                              showToastMessage("Saved PIN cleared; LAN access unlocked")
+                            },
+                            onSelectBatteryThreshold = { pct ->
+                              viewModel.setLowBatteryThreshold(pct)
+                              showToastMessage(
+                                if (pct == 0) "Low-battery auto-stop turned off"
+                                else "Low-battery safeguard set to $pct%"
+                              )
+                            },
+                            onSelectBatteryAction = { action ->
+                              viewModel.setLowBatteryAction(action)
+                            },
+                          )
+                        }
+                      }
+                      SettingsSubTab.PERMISSIONS -> {
+                        if (!uiState.storagePermissionGranted) {
+                          item {
+                            StorageAccessBanner(onGrantAccess = ::requestStorageAccess)
+                          }
+                        }
+                        item {
+                          BootDiagnosticsCard(
+                            uiState = uiState,
+                            onOpenBatterySettings = ::openBatteryOptimizationSettings,
+                            onRequestStorage = ::requestStorageAccess,
+                          )
+                        }
+                        item {
+                          PermissionsAndBatteryCard(
+                            uiState = uiState,
+                            onRequestStorage = ::requestStorageAccess,
+                            onRequestNotifications = ::requestNotificationAccess,
+                            onRequestCamera = ::requestCameraAccess,
+                            onOpenBatterySettings = ::openBatteryOptimizationSettings,
+                            onOpenDndSettings = ::openDndPolicySettings,
+                            onOpenNotificationListenerSettings = ::openNotificationListenerSettings,
+                            onRequestSms = ::requestSmsPermissions,
+                            onRequestLocation = ::requestLocationPermissions,
+                            onOpenWriteSettings = ::openWriteSettings,
+                          )
+                        }
+                      }
+                      SettingsSubTab.ABOUT -> {
+                        item {
+                          AboutReleaseCard()
+                        }
+                        item {
+                          SetupInstructionsCard(
+                            expanded = uiState.showSetupGuide,
+                            activeUrl = uiState.activeDisplayUrl,
+                            onToggle = { viewModel.toggleSetupGuide() },
+                          )
+                        }
+                      }
+                    }
+                    item {
+                      BrandFooter()
+                    }
                   }
-                }
-                item {
-                  ServerConfigCard(
-                    uiState = uiState,
-                    onPortChange = { viewModel.onPortInputChanged(it) },
-                    onApplyPort = {
-                      viewModel.applyPort()
-                      if (
-                        uiState.portInput.toIntOrNull() in
-                          ServerPreferences.MIN_PORT..ServerPreferences.MAX_PORT
-                      ) {
-                        showToastMessage("Port updated to ${uiState.portInput}")
-                      }
-                    },
-                    onSelectBindIp = { ip ->
-                      viewModel.selectBindIp(ip)
-                      showToastMessage("Bind IP set to $ip")
-                    },
-                    onSelectRoot = { preset ->
-                      viewModel.selectRootPath(preset.path)
-                      showToastMessage("Root set to ${preset.label}")
-                    },
-                  )
-                }
-                item {
-                  ReliabilityTogglesCard(
-                    uiState = uiState,
-                    onBootToggle = { viewModel.setStartOnBoot(it) },
-                    onWakeLockToggle = { viewModel.setKeepCpuAwake(it) },
-                    onWifiLockToggle = { viewModel.setKeepWifiHighPerf(it) },
-                    onScreenAwakeToggle = { viewModel.setKeepScreenAwake(it) },
-                  )
-                }
-                item {
-                  LanSecurityAndBatteryCard(
-                    uiState = uiState,
-                    onPinLockToggle = { enabled ->
-                      if (!viewModel.setPinLockEnabled(enabled)) {
-                        showToastMessage("Enter a 4–12 character PIN and tap Save PIN first.")
-                      } else {
-                        showToastMessage(if (enabled) "LAN PIN lock enabled" else "LAN PIN lock disabled")
-                      }
-                    },
-                    onSavePin = { pin ->
-                      val (_, msg) = viewModel.savePinCode(pin)
-                      showToastMessage(msg)
-                    },
-                    onClearPin = {
-                      viewModel.clearPinCode()
-                      showToastMessage("Saved PIN cleared; LAN access unlocked")
-                    },
-                    onSelectBatteryThreshold = { pct ->
-                      viewModel.setLowBatteryThreshold(pct)
-                      showToastMessage(
-                        if (pct == 0) "Low-battery auto-stop turned off"
-                        else "Low-battery safeguard set to $pct%"
-                      )
-                    },
-                    onSelectBatteryAction = { action ->
-                      viewModel.setLowBatteryAction(action)
-                    },
-                  )
-                }
-                item {
-                  BootDiagnosticsCard(
-                    uiState = uiState,
-                    onOpenBatterySettings = ::openBatteryOptimizationSettings,
-                    onRequestStorage = ::requestStorageAccess,
-                  )
-                }
-                item {
-                  PermissionsAndBatteryCard(
-                    uiState = uiState,
-                    onRequestStorage = ::requestStorageAccess,
-                    onRequestNotifications = ::requestNotificationAccess,
-                    onRequestCamera = ::requestCameraAccess,
-                    onOpenBatterySettings = ::openBatteryOptimizationSettings,
-                    onOpenDndSettings = ::openDndPolicySettings,
-                    onOpenNotificationListenerSettings = ::openNotificationListenerSettings,
-                    onRequestSms = ::requestSmsPermissions,
-                    onRequestLocation = ::requestLocationPermissions,
-                    onOpenWriteSettings = ::openWriteSettings,
-                  )
-                }
-                item {
-                  SetupInstructionsCard(
-                    expanded = uiState.showSetupGuide,
-                    activeUrl = uiState.activeDisplayUrl,
-                    onToggle = { viewModel.toggleSetupGuide() },
-                  )
-                }
-                item {
-                  BrandFooter()
                 }
               }
             }

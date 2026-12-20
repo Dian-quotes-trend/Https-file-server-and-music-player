@@ -22,8 +22,8 @@ object WebUiTemplate {
   html, body {
     margin: 0;
     padding: 0;
-    background-color: #0f141b;
-    color: #e6edf5;
+    background-color: #0b1120;
+    color: #f1f5f9;
     font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
     font-size: 14px;
   }
@@ -33,8 +33,8 @@ object WebUiTemplate {
     padding: 0 16px;
   }
   .gate-card {
-    background-color: #141d28;
-    border: 1px solid #28384d;
+    background-color: #111c2e;
+    border: 1px solid #2b3b52;
     border-radius: 18px;
     padding: 20px;
     text-align: center;
@@ -244,8 +244,8 @@ object WebUiTemplate {
   html, body {
     margin: 0;
     padding: 0;
-    background-color: #0f141b;
-    color: #e6edf5;
+    background-color: #0b1120;
+    color: #f1f5f9;
     font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
     font-size: 14px;
     line-height: 1.45;
@@ -257,8 +257,8 @@ object WebUiTemplate {
   }
   /* Minimalist Top Header + Segmented Navigation */
   .topbar {
-    background-color: #121a24;
-    border-bottom: 1px solid #223044;
+    background-color: #0f1827;
+    border-bottom: 1px solid #243449;
     padding: 14px 16px 12px 16px;
   }
   .topbar-inner {
@@ -317,10 +317,31 @@ object WebUiTemplate {
     margin-left: 8px;
     vertical-align: middle;
   }
+  .version-pill {
+    display: inline-block;
+    background-color: #102a24;
+    border: 1px solid #10b981;
+    color: #6ee7b7;
+    font-size: 10px;
+    font-weight: bold;
+    font-family: "Courier New", Courier, monospace;
+    padding: 2px 8px;
+    border-radius: 999px;
+    margin-left: 6px;
+    vertical-align: middle;
+    letter-spacing: 0.3px;
+  }
+  .hero-console-lbl {
+    font-size: 10px;
+    font-weight: bold;
+    color: #38bdf8;
+    letter-spacing: 0.9px;
+    text-transform: uppercase;
+  }
   .brand-sub {
     display: block;
     font-size: 12px;
-    color: #8ea3bc;
+    color: #94a3b8;
     margin-top: 2px;
     word-break: break-all;
   }
@@ -415,14 +436,14 @@ object WebUiTemplate {
   }
   /* Hero Card (Overview Top Surface) */
   .hero-card {
-    background-color: #141f2d;
-    background-image: -webkit-linear-gradient(135deg, #17273a 0%, #131c27 100%);
-    background-image: linear-gradient(135deg, #17273a 0%, #131c27 100%);
-    border: 1px solid #2a3e57;
+    background-color: #111c2e;
+    background-image: -webkit-linear-gradient(135deg, #162840 0%, #111c2e 100%);
+    background-image: linear-gradient(135deg, #162840 0%, #111c2e 100%);
+    border: 1px solid #2b3b52;
     border-radius: 22px;
     padding: 16px;
     margin-bottom: 14px;
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.36);
   }
   .hero-row-table {
     display: table;
@@ -977,19 +998,19 @@ object WebUiTemplate {
   }
   /* Host Utilities Deck */
   .util-card {
-    background-color: #141d28;
-    border: 1px solid #28384d;
+    background-color: #111c2e;
+    border: 1px solid #2b3b52;
     border-radius: 18px;
     padding: 14px 16px;
     margin-bottom: 14px;
-    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.24);
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.28);
   }
   .util-body {
     margin-top: 10px;
   }
   .util-well {
-    background-color: #0e141d;
-    border: 1px solid #223044;
+    background-color: #0b1120;
+    border: 1px solid #243449;
     border-radius: 13px;
     padding: 11px 12px;
     margin-bottom: 10px;
@@ -2706,7 +2727,8 @@ object WebUiTemplate {
           </div>
         </div>
         <div class="topbar-right">
-          <span class="status-pill"><span class="status-dot"></span>Online</span>
+          <span class="version-pill" id="webVersionBadge">v${BuildConfig.VERSION_NAME}${if (BuildConfig.DEBUG) " &bull; Dev" else " &bull; Prod"}</span>
+          <span class="status-pill" style="margin-left:6px;"><span class="status-dot"></span>Online</span>
           <button type="button" class="btn btn-sm btn-slate" id="refreshStatsBtn" style="margin-left:6px;margin-bottom:0;">Refresh</button>
           <button type="button" class="btn btn-sm btn-red" id="lockSessionBtn" style="margin-left:6px;margin-bottom:0;${if (pinLockEnabled) "" else "display:none;"}">Lock</button>
         </div>
@@ -2751,7 +2773,7 @@ object WebUiTemplate {
       <div class="hero-card">
         <div class="hero-row-table">
           <div class="hero-left">
-            <span class="status-pill"><span class="status-dot"></span>Online</span>
+            <span class="hero-console-lbl">Host Control Console</span>
           </div>
           <div class="hero-right">
             <span class="hero-model" id="heroModelLabel">$safeModel</span>

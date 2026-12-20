@@ -834,6 +834,7 @@ class HttpFileServerService : Service() {
     obj.put("ok", true)
     obj.put("versionName", BuildConfig.VERSION_NAME)
     obj.put("versionCode", BuildConfig.VERSION_CODE)
+    obj.put("releaseChannel", if (BuildConfig.DEBUG) "debug" else "production")
     obj.put("status", runtime.status.name)
     obj.put("port", runtime.port)
     obj.put("primaryUrl", runtime.primaryUrl)

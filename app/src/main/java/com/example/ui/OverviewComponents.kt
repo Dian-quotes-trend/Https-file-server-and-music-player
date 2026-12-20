@@ -913,9 +913,12 @@ fun QuickActionsSection(
   screenAwake: Boolean,
   isRunning: Boolean,
   onToggleScreenAwake: (Boolean) -> Unit,
-  onOpenControls: () -> Unit,
+  onOpenHardware: () -> Unit,
+  onOpenAudio: () -> Unit,
   onOpenLocalBrowser: () -> Unit,
-  onOpenSettings: () -> Unit,
+  onOpenServerConfig: () -> Unit,
+  onOpenPermissions: () -> Unit,
+  onOpenSetupGuide: () -> Unit,
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
     SectionHeader(title = "Quick actions")
@@ -929,7 +932,7 @@ fun QuickActionsSection(
             icon = Icons.Outlined.Tune,
             title = "Remote deck",
             subtitle = "Ring, volumes & torch",
-            onClick = onOpenControls,
+            onClick = onOpenHardware,
           )
         },
         { tileModifier ->
@@ -949,7 +952,7 @@ fun QuickActionsSection(
             icon = Icons.Outlined.MusicNote,
             title = "Audio queue",
             subtitle = "Host music player",
-            onClick = onOpenControls,
+            onClick = onOpenAudio,
           )
         },
         { tileModifier ->
@@ -959,7 +962,7 @@ fun QuickActionsSection(
             icon = Icons.Outlined.Settings,
             title = "Port & folder",
             subtitle = "Change bind & root",
-            onClick = onOpenSettings,
+            onClick = onOpenServerConfig,
           )
         },
         { tileModifier ->
@@ -969,7 +972,7 @@ fun QuickActionsSection(
             icon = Icons.Outlined.Security,
             title = "Permissions",
             subtitle = "Files, camera & DND",
-            onClick = onOpenSettings,
+            onClick = onOpenPermissions,
           )
         },
         { tileModifier ->
@@ -979,7 +982,7 @@ fun QuickActionsSection(
             icon = Icons.Outlined.HelpOutline,
             title = "Setup guide",
             subtitle = "iPad 2 Safari tips",
-            onClick = onOpenSettings,
+            onClick = onOpenSetupGuide,
           )
         },
       )
