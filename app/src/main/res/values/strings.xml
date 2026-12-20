@@ -67,4 +67,10 @@
     <string name="label_sms_access">SMS Inbox &amp; Send Access</string>
     <string name="label_location_access">GPS Location Access</string>
     <string name="label_write_settings">Modify System Settings</string>
+    <string name="accessibility_service_label">LAN FileBox Remote Navigation Bridge</string>
+    <string name="accessibility_service_description">Optional elevated bridge allowing authorized LAN browsers (like your iPad 2) to trigger Back, Home, Recents, and targeted button clicks remotely. Does not log keystrokes or send screen contents externally.</string>
+    <string name="label_accessibility_bridge">Accessibility Remote Bridge</string>
+    <string name="label_gemini_enabled">Enable Gemini AI Assistant</string>
+    <string name="desc_gemini_enabled">Uses keyless Firebase AI Logic (no API key needed). When OFF, zero cloud AI calls are made and the Assistant tab stays hidden in the iPad Web UI.</string>
+    <string name="section_ai_assistant">Optional Gemini AI Assistant</string>
 </resources>

@@ -16,19 +16,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SdCard
 import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Usb
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -41,8 +49,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
+import com.example.DeviceStats
 import com.example.MainUiState
 import com.example.R
+import com.example.lanfilebox.StorageVolumeInfo
+import com.example.lanfilebox.StorageVolumeType
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.EmeraldOnline
 
@@ -159,6 +170,8 @@ fun HostCapabilitiesStatusCard(
       Triple("GPS Location Access", "Find host coordinates from Web UI", uiState.locationPermissionGranted),
       Triple("Modify System Settings", "Brightness, rotate & screen timeout", uiState.writeSettingsGranted),
       Triple("Camera Snapshot Access", "Remote front/back photo captures", uiState.cameraPermissionGranted),
+      Triple("Accessibility Bridge (Elevated)", "Optional Back/Home/Recents remote actions", uiState.accessibilityEnabled),
+      Triple("Gemini AI Assistant (Optional)", "Keyless Firebase AI Logic (hidden when OFF)", uiState.settings.geminiEnabled),
       Triple("Battery Exemption", "Keep server alive in background", uiState.batteryOptimizationIgnored),
     )
   val readyCount = capabilities.count { it.third }
@@ -360,6 +373,192 @@ fun AboutReleaseCard() {
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun OptionalGeminiAssistantCard(
+  geminiEnabled: Boolean,
+  onToggleGemini: (Boolean) -> Unit,
+) {
+  OutlinedCard(
+    modifier = Modifier.fillMaxWidth().testTag("gemini_assistant_settings_card"),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.AutoAwesome,
+            contentDescription = null,
+            tint = if (geminiEnabled) EmeraldOnline else MaterialTheme.colorScheme.primary,
+          )
+          Column {
+            Text(
+              text = stringResource(R.string.section_ai_assistant),
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+              text = if (geminiEnabled) "ON • Assistant tab visible on iPad 2" else "OFF • 100% local / zero AI calls",
+              style = MaterialTheme.typography.bodySmall,
+              color = if (geminiEnabled) EmeraldOnline else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+        Switch(
+          checked = geminiEnabled,
+          onCheckedChange = onToggleGemini,
+          modifier = Modifier.testTag("gemini_enabled_switch"),
+        )
+      }
+      Text(
+        text = stringResource(R.string.desc_gemini_enabled),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+      ) {
+        Text(
+          text =
+            "Includes dedicated Chat and Actions sub-tabs on the iPad 2. Destructive or external actions (delete, move, reply) always require single-use confirmation.",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.padding(10.dp),
+        )
+      }
+    }
+  }
+}
+
+@Composable
+fun StorageDrivesStatusCard(
+  volumes: List<StorageVolumeInfo>,
+  onRefresh: () -> Unit,
+) {
+  OutlinedCard(
+    modifier = Modifier.fillMaxWidth().testTag("storage_drives_card"),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.outlinedCardColors(
+      containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Storage Drives (OTG & SD)",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            text = "${volumes.size} mounted drive(s) visible in Files tab",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        TextButton(
+          onClick = onRefresh,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("refresh_drives_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Refresh,
+            contentDescription = "Refresh drives",
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text("Refresh")
+        }
+      }
+      if (volumes.isEmpty()) {
+        Text(
+          text = "No storage volumes detected yet. Tap Refresh or plug in a USB OTG drive / SD card.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      } else {
+        volumes.forEachIndexed { idx, vol ->
+          val icon =
+            when (vol.type) {
+              StorageVolumeType.USB_OTG -> Icons.Outlined.Usb
+              StorageVolumeType.SD_CARD -> Icons.Outlined.SdCard
+              StorageVolumeType.INTERNAL -> Icons.Outlined.Storage
+            }
+          val badgeColor = if (vol.writable) EmeraldOnline else AmberAccent
+          val badgeText = if (vol.writable) "Read / Write" else "Read-Only"
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Icon(
+              imageVector = icon,
+              contentDescription = vol.type.name,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(22.dp),
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = vol.label,
+                  style = MaterialTheme.typography.bodyMedium,
+                  fontWeight = FontWeight.Medium,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                  text = badgeText,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = badgeColor,
+                  fontWeight = FontWeight.SemiBold,
+                )
+              }
+              Text(
+                text =
+                  "${DeviceStats.formatBytes(vol.freeBytes)} free of ${DeviceStats.formatBytes(vol.totalBytes)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              LinearProgressIndicator(
+                progress = { (vol.usedPercent / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+              )
+            }
+          }
+          if (idx < volumes.lastIndex) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
           }
         }
       }

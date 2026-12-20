@@ -23,6 +23,7 @@ class BootReceiver : BroadcastReceiver() {
       val prefs = ServerPreferences(context)
       if (prefs.isStartOnBootEnabled()) {
         try {
+          prefs.recordBootStartNow()
           HttpFileServerService.startFromBoot(context)
         } catch (e: Exception) {
           Log.e(TAG, "Failed to auto-start HTTP server on boot", e)

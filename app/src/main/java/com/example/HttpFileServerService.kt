@@ -25,7 +25,10 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.example.lanfilebox.CapabilityCatalog
 import com.example.lanfilebox.FileServerEngine
+import com.example.lanfilebox.GeminiAssistantManager
+import com.example.lanfilebox.HostAccessibilityManager
 import com.example.lanfilebox.HostAppsManager
 import com.example.lanfilebox.HostAudioManager
 import com.example.lanfilebox.HostBluetoothManager
@@ -38,6 +41,7 @@ import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.LanPinAuthenticator
 import com.example.lanfilebox.ServerAddressAnnouncer
 import com.example.lanfilebox.StorageOperations
+import com.example.lanfilebox.StorageVolumeRegistry
 import com.example.lanfilebox.ThumbnailManager
 import com.example.lanfilebox.WebUiTemplate
 import java.io.File
@@ -226,6 +230,8 @@ class HttpFileServerService : Service() {
   private fun startEngine(triggerLabel: String, fallbackToAllOnBindFailure: Boolean) {
     stopEngine()
     val rootDir = prefs.getRootDirectory()
+    StorageVolumeRegistry.init(applicationContext)
+    StorageVolumeRegistry.refresh(applicationContext, rootDir)
     val port = prefs.getPort()
     val configuredBindIp = prefs.getBindIp()
     val ips = NetworkUtils.getLocalIpv4Addresses(this)
@@ -266,6 +272,7 @@ class HttpFileServerService : Service() {
             initialItemsJson = itemsJson,
             deviceModel = stats.deviceModel,
             pinLockEnabled = prefs.isPinLockActive(),
+            geminiEnabled = prefs.isGeminiEnabled(),
           )
         },
         onListJson = { relPath, query ->
@@ -345,6 +352,101 @@ class HttpFileServerService : Service() {
         },
         onAdminApi = { method, path, queryParams, bodyParams ->
           handleAdminApi(method, path, queryParams, bodyParams)
+        },
+        onDiagnosticsJson = {
+          buildDiagnosticsJson()
+        },
+        onAccessibilityApi = { method, path, queryParams, bodyParams ->
+          handleAccessibilityApi(method, path, queryParams, bodyParams)
+        },
+        onAiApi = { method, path, queryParams, bodyParams ->
+          handleAiApi(rootDir, method, path, queryParams, bodyParams)
+        },
+        onDrivesJson = {
+          StorageVolumeRegistry.toDrivesJson(applicationContext, rootDir)
+        },
+        onResolveDriveRoot = { driveId ->
+          StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)?.rootDir
+        },
+        onDriveStatsJson = { driveId ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          val targetRoot = vol?.rootDir ?: rootDir
+          statsProvider.toStatsJson(
+            rootDir = targetRoot,
+            runtime = ServerRuntimeBus.state.value,
+            thumbStats = ThumbnailManager.getCacheStats(cacheDir),
+            prefs = prefs,
+          )
+        },
+        onDriveThumbnailGet = { driveId, relPath ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          val target = vol?.let { StorageVolumeRegistry.resolveSafeTarget(it, relPath) }
+          if (target != null && target.exists() && target.isFile) {
+            ThumbnailManager.getThumbnailBytes(target, cacheDir)
+          } else {
+            null
+          }
+        },
+        onDriveUploadPost = { driveId, relPath, rawBodyStream, contentTypeHeader, contentLength ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          if (vol == null) {
+            404 to """{"ok":false,"error":"Storage drive is not mounted."}"""
+          } else if (!vol.writable) {
+            403 to """{"ok":false,"error":"Drive '${vol.label}' is read-only."}"""
+          } else {
+            val targetDir = StorageVolumeRegistry.resolveSafeTarget(vol, relPath)
+            if (targetDir == null) {
+              403 to """{"ok":false,"error":"Path outside allowed storage root"}"""
+            } else {
+              StorageOperations.handleMultipartUpload(
+                rootDir = vol.rootDir,
+                initialTargetDir = targetDir,
+                resolveSafe = { path -> StorageVolumeRegistry.resolveSafeTarget(vol, path) },
+                stagingDir = cacheDir,
+                rawBodyStream = rawBodyStream,
+                contentTypeHeader = contentTypeHeader,
+                contentLength = contentLength,
+              )
+            }
+          }
+        },
+        onMovePost = { srcDrive, dstDrive, destDirRel, paths ->
+          val srcVol = StorageVolumeRegistry.getVolume(srcDrive, applicationContext, rootDir)
+          val dstVol = StorageVolumeRegistry.getVolume(dstDrive, applicationContext, rootDir)
+          if (srcVol == null) {
+            404 to """{"ok":false,"error":"Source drive '${StorageOperations.escapeJson(srcDrive)}' is not mounted.","moved":0,"failed":${paths.size},"items":[]}"""
+          } else if (dstVol == null) {
+            404 to """{"ok":false,"error":"Destination drive '${StorageOperations.escapeJson(dstDrive)}' is not mounted.","moved":0,"failed":${paths.size},"items":[]}"""
+          } else {
+            StorageOperations.moveTargets(
+              sourceRootDir = srcVol.rootDir,
+              destRootDir = dstVol.rootDir,
+              resolveSourceSafe = { rel -> StorageVolumeRegistry.resolveSafeTarget(srcVol, rel) },
+              destDir = StorageVolumeRegistry.resolveSafeTarget(dstVol, destDirRel),
+              paths = paths,
+              sourceDriveId = srcVol.id,
+              destDriveId = dstVol.id,
+            )
+          }
+        },
+        onCopyPost = { srcDrive, dstDrive, destDirRel, paths ->
+          val srcVol = StorageVolumeRegistry.getVolume(srcDrive, applicationContext, rootDir)
+          val dstVol = StorageVolumeRegistry.getVolume(dstDrive, applicationContext, rootDir)
+          if (srcVol == null) {
+            404 to """{"ok":false,"error":"Source drive '${StorageOperations.escapeJson(srcDrive)}' is not mounted.","copied":0,"failed":${paths.size},"items":[]}"""
+          } else if (dstVol == null) {
+            404 to """{"ok":false,"error":"Destination drive '${StorageOperations.escapeJson(dstDrive)}' is not mounted.","copied":0,"failed":${paths.size},"items":[]}"""
+          } else {
+            StorageOperations.copyTargets(
+              sourceRootDir = srcVol.rootDir,
+              destRootDir = dstVol.rootDir,
+              resolveSourceSafe = { rel -> StorageVolumeRegistry.resolveSafeTarget(srcVol, rel) },
+              destDir = StorageVolumeRegistry.resolveSafeTarget(dstVol, destDirRel),
+              paths = paths,
+              sourceDriveId = srcVol.id,
+              destDriveId = dstVol.id,
+            )
+          }
         },
         pinAuthenticator = pinAuthenticator,
       )
@@ -675,9 +777,15 @@ class HttpFileServerService : Service() {
       method == "POST" && path == "/api/notifications/clear" -> {
         HostNotificationManager.clearDismissible(ctx)
       }
-      method == "POST" && path == "/api/notifications/action" -> {
-        val idx = param("index").toIntOrNull() ?: -1
-        val reply = bodyParams["reply"] ?: queryParams["reply"]
+      method == "POST" && (path == "/api/notifications/action" || path == "/api/notifications/reply") -> {
+        val idx = param("index").toIntOrNull() ?: if (path == "/api/notifications/reply") {
+          HostNotificationManager.state.value.items
+            .firstOrNull { it.key == param("key").trim() }
+            ?.actions?.firstOrNull { it.supportsReply }?.index ?: 0
+        } else {
+          -1
+        }
+        val reply = bodyParams["reply"] ?: queryParams["reply"] ?: bodyParams["text"] ?: queryParams["text"]
         HostNotificationManager.triggerAction(ctx, param("key"), idx, reply)
       }
       else -> {
@@ -760,12 +868,13 @@ class HttpFileServerService : Service() {
     fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
     val ctx = applicationContext
     return when {
-      method == "GET" && path == "/api/apps/list" -> {
+      method == "GET" && (path == "/api/apps" || path == "/api/apps/list") -> {
         val includeSystem = param("system") != "0" && !param("system").equals("false", ignoreCase = true)
         200 to HostAppsManager.getInstalledAppsJson(ctx, param("q"), includeSystem)
       }
       method == "POST" && path == "/api/apps/launch" -> {
-        HostAppsManager.launchApp(ctx, param("packageName"))
+        val pkg = param("packageName").ifBlank { param("package") }
+        HostAppsManager.launchApp(ctx, pkg)
       }
       else -> {
         404 to """{"ok":false,"error":"Unknown apps endpoint"}"""
@@ -863,7 +972,152 @@ class HttpFileServerService : Service() {
       logsArr.put(row)
     }
     obj.put("recentRequests", logsArr)
+    obj.put("geminiEnabled", prefs.isGeminiEnabled())
+    obj.put("accessibilityEnabled", HostAccessibilityManager.isServiceEnabledInSettings(applicationContext))
     return obj.toString()
+  }
+
+  private fun buildDiagnosticsJson(): String {
+    val ctx = applicationContext
+    val runtime = ServerRuntimeBus.state.value
+    val notifGranted = HostNotificationManager.isAccessGranted(ctx)
+    val allFilesGranted = ServerPreferences.hasSharedStorageWriteAccess(ctx)
+    val accessEnabled = HostAccessibilityManager.isServiceEnabledInSettings(ctx)
+    val geminiEnabled = prefs.isGeminiEnabled()
+    val dndGranted = HostUtilitiesManager.statusState.value.dndPolicyGranted
+    val cameraGranted =
+      ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
+    val smsGranted = HostSmsManager.hasSmsPermissions(ctx)
+    val locationGranted = HostLocationManager.hasLocationPermission(ctx)
+    val writeSettingsGranted = HostDisplayManager.canWriteSettings(ctx)
+
+    val obj = JSONObject()
+    obj.put("ok", true)
+    obj.put("versionName", BuildConfig.VERSION_NAME)
+    obj.put("versionCode", BuildConfig.VERSION_CODE)
+    obj.put("releaseChannel", if (BuildConfig.DEBUG) "debug" else "production")
+    obj.put("serviceRunning", runtime.status == ServerStatus.RUNNING)
+    obj.put("boundIp", runtime.primaryIp.ifBlank { runtime.bindIp })
+    obj.put("configuredBindIp", runtime.bindIp)
+    obj.put("port", runtime.port)
+    obj.put("wakeLockHeld", runtime.wakeLockHeld)
+    obj.put("wifiLockHeld", runtime.wifiLockHeld)
+    obj.put("screenWakeLockHeld", runtime.screenWakeLockHeld)
+    obj.put("notificationAccessGranted", notifGranted)
+    obj.put("allFilesAccessGranted", allFilesGranted)
+    obj.put("accessibilityEnabled", accessEnabled)
+    obj.put("geminiEnabled", geminiEnabled)
+    obj.put("lastBootStart", prefs.getLastBootStart())
+    obj.put("lastStartTrigger", runtime.lastStartTrigger)
+    obj.put(
+      "capabilities",
+      CapabilityCatalog.buildCatalogArray(
+        allFilesGranted = allFilesGranted,
+        notificationAccessGranted = notifGranted,
+        accessibilityEnabled = accessEnabled,
+        geminiEnabled = geminiEnabled,
+        cameraGranted = cameraGranted,
+        dndGranted = dndGranted,
+        smsGranted = smsGranted,
+        locationGranted = locationGranted,
+        writeSettingsGranted = writeSettingsGranted,
+      ),
+    )
+    return obj.toString()
+  }
+
+  private fun handleAccessibilityApi(
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+    val ctx = applicationContext
+    return when {
+      method == "GET" && path == "/api/accessibility/status" -> {
+        200 to HostAccessibilityManager.getStatusJson(ctx)
+      }
+      method == "POST" && path == "/api/accessibility/action" -> {
+        HostAccessibilityManager.performAction(ctx, param("action"), param("text"))
+      }
+      else -> {
+        404 to CapabilityCatalog.elevatedUnavailableJson(
+          reason = "Unknown accessibility endpoint.",
+          requiredSetup = HostAccessibilityManager.REQUIRED_SETUP,
+        )
+      }
+    }
+  }
+
+  private fun handleAiApi(
+    rootDir: File,
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+    return when {
+      method == "GET" && path == "/api/ai/status" -> {
+        val enabled = prefs.isGeminiEnabled()
+        val obj = JSONObject()
+        obj.put("ok", true)
+        obj.put("geminiEnabled", enabled)
+        obj.put("provider", "firebase_ai_logic")
+        200 to obj.toString()
+      }
+      method == "POST" && path == "/api/ai/chat" -> {
+        val message = param("message").ifBlank { param("prompt") }.ifBlank { param("text") }
+        val historyJson = param("history").ifBlank { "[]" }
+        GeminiAssistantManager.handleChat(
+          prefs = prefs,
+          message = message,
+          historyJson = historyJson,
+        )
+      }
+      method == "POST" && path == "/api/ai/command" -> {
+        val prompt = param("prompt").ifBlank { param("command") }.ifBlank { param("text") }
+        val currentPath = param("path").ifBlank { "/" }
+        val driveId = param("drive").ifBlank { StorageVolumeRegistry.INTERNAL_ID }
+        val activeVol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+        val effectiveRoot = activeVol?.rootDir ?: rootDir
+        GeminiAssistantManager.handleCommand(
+          context = applicationContext,
+          rootDir = rootDir,
+          statsProvider = statsProvider,
+          prefs = prefs,
+          resolveSafe = { rel ->
+            activeVol?.let { StorageVolumeRegistry.resolveSafeTarget(it, rel) }
+              ?: resolveSafeTarget(effectiveRoot, rel)
+          },
+          prompt = prompt,
+          currentPath = currentPath,
+          sourceDriveId = activeVol?.id ?: StorageVolumeRegistry.INTERNAL_ID,
+        )
+      }
+      method == "POST" && path == "/api/ai/confirm" -> {
+        val token = param("token").ifBlank { param("confirmationToken") }
+        val approveRaw = param("approve").lowercase()
+        val approve = approveRaw == "1" || approveRaw == "true" || approveRaw == "yes"
+        GeminiAssistantManager.confirmPendingAction(
+          context = applicationContext,
+          rootDir = rootDir,
+          prefs = prefs,
+          resolveSafe = { rel -> resolveSafeTarget(rootDir, rel) },
+          token = token,
+          approve = approve,
+        )
+      }
+      else -> {
+        if (!prefs.isGeminiEnabled()) {
+          GeminiAssistantManager.disabledResponse()
+        } else {
+          404 to """{"ok":false,"error":"Unknown AI assistant endpoint"}"""
+        }
+      }
+    }
   }
 
   private fun handleBluetoothApi(

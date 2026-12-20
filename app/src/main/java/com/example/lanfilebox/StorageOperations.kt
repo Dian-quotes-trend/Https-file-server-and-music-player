@@ -38,18 +38,34 @@ object StorageOperations {
     return if (rel.startsWith("/")) rel else "/$rel"
   }
 
-  fun listItemsJson(rootDir: File, targetDir: File, query: String): String {
-    val items = listEntries(rootDir, targetDir, query)
+  fun listItemsJson(
+    rootDir: File,
+    targetDir: File,
+    query: String,
+    dirsOnly: Boolean = false,
+  ): String {
+    val items = listEntries(rootDir, targetDir, query, dirsOnly)
     return buildItemsJsonArray(items)
   }
 
-  fun listDirectoryPayloadJson(rootDir: File, targetDir: File, query: String): String {
+  fun listDirectoryPayloadJson(
+    rootDir: File,
+    targetDir: File,
+    query: String,
+    dirsOnly: Boolean = false,
+    driveId: String = StorageVolumeRegistry.INTERNAL_ID,
+  ): String {
     val webPath = toRelativeWebPath(rootDir, targetDir)
-    val itemsJson = listItemsJson(rootDir, targetDir, query)
-    return """{"path":"${escapeJson(webPath)}","items":$itemsJson}"""
+    val itemsJson = listItemsJson(rootDir, targetDir, query, dirsOnly)
+    return """{"drive":"${escapeJson(driveId)}","path":"${escapeJson(webPath)}","items":$itemsJson}"""
   }
 
-  fun listEntries(rootDir: File, directory: File, query: String): List<FileEntry> {
+  fun listEntries(
+    rootDir: File,
+    directory: File,
+    query: String,
+    dirsOnly: Boolean = false,
+  ): List<FileEntry> {
     if (!directory.exists() || !directory.isDirectory) return emptyList()
     val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
     val results = ArrayList<FileEntry>()
@@ -59,6 +75,7 @@ object StorageOperations {
       val children = directory.listFiles() ?: return emptyList()
       for (file in children) {
         if (file.name == ".android_secure") continue
+        if (dirsOnly && !file.isDirectory) continue
         results.add(
           FileEntry(
             name = file.name,
@@ -71,7 +88,7 @@ object StorageOperations {
       }
     } else {
       val lowerQuery = cleanQuery.lowercase(Locale.US)
-      searchRecursive(rootDir, directory, lowerQuery, dateFormat, results, 0)
+      searchRecursive(rootDir, directory, lowerQuery, dateFormat, results, 0, dirsOnly)
     }
 
     results.sortWith(
@@ -93,12 +110,14 @@ object StorageOperations {
     dateFormat: SimpleDateFormat,
     out: MutableList<FileEntry>,
     depth: Int,
+    dirsOnly: Boolean = false,
   ) {
     if (out.size >= MAX_SEARCH_RESULTS || depth > 12) return
     val children = dir.listFiles() ?: return
     for (file in children) {
       if (out.size >= MAX_SEARCH_RESULTS) return
-      if (file.name.lowercase(Locale.US).contains(lowerQuery)) {
+      if (file.name == ".android_secure") continue
+      if ((!dirsOnly || file.isDirectory) && file.name.lowercase(Locale.US).contains(lowerQuery)) {
         out.add(
           FileEntry(
             name = file.name,
@@ -110,7 +129,7 @@ object StorageOperations {
         )
       }
       if (file.isDirectory) {
-        searchRecursive(rootDir, file, lowerQuery, dateFormat, out, depth + 1)
+        searchRecursive(rootDir, file, lowerQuery, dateFormat, out, depth + 1, dirsOnly)
       }
     }
   }
@@ -250,6 +269,246 @@ object StorageOperations {
       200 to """{"ok":true,"name":"${escapeJson(cleanName)}","path":"${escapeJson(webPath)}"}"""
     } else {
       403 to """{"ok":false,"error":"Rename denied. Grant All Files Access in LAN FileBox."}"""
+    }
+  }
+
+  fun moveTargets(
+    sourceRootDir: File,
+    destRootDir: File,
+    resolveSourceSafe: (String) -> File?,
+    destDir: File?,
+    paths: List<String>,
+    sourceDriveId: String = StorageVolumeRegistry.INTERNAL_ID,
+    destDriveId: String = StorageVolumeRegistry.INTERNAL_ID,
+  ): Pair<Int, String> =
+    transferTargets(
+      sourceRootDir = sourceRootDir,
+      destRootDir = destRootDir,
+      resolveSourceSafe = resolveSourceSafe,
+      destDir = destDir,
+      paths = paths,
+      sourceDriveId = sourceDriveId,
+      destDriveId = destDriveId,
+      deleteSource = true,
+    )
+
+  fun copyTargets(
+    sourceRootDir: File,
+    destRootDir: File,
+    resolveSourceSafe: (String) -> File?,
+    destDir: File?,
+    paths: List<String>,
+    sourceDriveId: String = StorageVolumeRegistry.INTERNAL_ID,
+    destDriveId: String = StorageVolumeRegistry.INTERNAL_ID,
+  ): Pair<Int, String> =
+    transferTargets(
+      sourceRootDir = sourceRootDir,
+      destRootDir = destRootDir,
+      resolveSourceSafe = resolveSourceSafe,
+      destDir = destDir,
+      paths = paths,
+      sourceDriveId = sourceDriveId,
+      destDriveId = destDriveId,
+      deleteSource = false,
+    )
+
+  private fun transferTargets(
+    sourceRootDir: File,
+    destRootDir: File,
+    resolveSourceSafe: (String) -> File?,
+    destDir: File?,
+    paths: List<String>,
+    sourceDriveId: String,
+    destDriveId: String,
+    deleteSource: Boolean,
+  ): Pair<Int, String> {
+    val verb = if (deleteSource) "move" else "copy"
+    val verbCap = if (deleteSource) "Move" else "Copy"
+    val countKey = if (deleteSource) "moved" else "copied"
+    val cleanPaths = paths.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    if (cleanPaths.isEmpty()) {
+      return 400 to """{"ok":false,"error":"No files or folders selected to $verb.","$countKey":0,"failed":0,"items":[]}"""
+    }
+    if (destDir == null) {
+      return 403 to """{"ok":false,"error":"Destination path is outside allowed storage root.","$countKey":0,"failed":${cleanPaths.size},"items":[]}"""
+    }
+    if (!destDir.exists() || !destDir.isDirectory) {
+      return 404 to """{"ok":false,"error":"Destination folder does not exist.","$countKey":0,"failed":${cleanPaths.size},"items":[]}"""
+    }
+    if (!destDir.canWrite()) {
+      return 403 to """{"ok":false,"error":"Destination drive or folder is read-only.","$countKey":0,"failed":${cleanPaths.size},"items":[]}"""
+    }
+
+    val srcCanonRoot = sourceRootDir.canonicalFile
+    val dstCanonRoot = destRootDir.canonicalFile
+    val dstCanonDir = destDir.canonicalFile
+    val sameDrive = srcCanonRoot.path == dstCanonRoot.path
+
+    var doneCount = 0
+    var failedCount = 0
+    var skippedCount = 0
+    var lastError = ""
+    var lastCode = 400
+    val itemsSb = StringBuilder("[")
+
+    for ((idx, rel) in cleanPaths.withIndex()) {
+      if (idx > 0) itemsSb.append(',')
+      val source = resolveSourceSafe(rel)
+      var itemOk = false
+      var itemErr = ""
+      var dstWebPath = ""
+
+      if (source == null) {
+        failedCount++
+        itemErr = "Source path outside allowed storage root."
+        lastCode = 403
+      } else if (!source.exists()) {
+        failedCount++
+        itemErr = "Source item not found: $rel"
+        lastCode = 404
+      } else if (source.canonicalFile == srcCanonRoot) {
+        failedCount++
+        itemErr = "Cannot $verb a drive root folder."
+        lastCode = 400
+      } else {
+        val srcCanon = source.canonicalFile
+        val isSelfOrChild =
+          sameDrive &&
+            source.isDirectory &&
+            (dstCanonDir.path == srcCanon.path ||
+              dstCanonDir.path.startsWith(srcCanon.path + File.separator))
+        val targetDest = File(dstCanonDir, source.name)
+        val dstCanon = targetDest.canonicalFile
+
+        if (isSelfOrChild) {
+          failedCount++
+          itemErr = "Cannot $verb folder '${source.name}' into itself or a subfolder."
+          lastCode = 400
+        } else if (sameDrive && dstCanon.path == srcCanon.path) {
+          if (deleteSource) {
+            skippedCount++
+            itemOk = true
+            dstWebPath = toRelativeWebPath(dstCanonRoot, targetDest)
+          } else {
+            failedCount++
+            itemErr = "'${source.name}' is already in this folder. Choose a different folder to copy."
+            lastCode = 409
+          }
+        } else if (targetDest.exists()) {
+          failedCount++
+          itemErr = "'${source.name}' already exists in destination folder."
+          lastCode = 409
+        } else {
+          val ok =
+            try {
+              if (deleteSource) {
+                if (sameDrive && source.renameTo(targetDest)) {
+                  true
+                } else {
+                  copyVerifyAndDelete(source, targetDest)
+                }
+              } else {
+                if (source.isDirectory) {
+                  copyDirVerified(source, targetDest)
+                } else {
+                  copyFileVerified(source, targetDest)
+                }
+                true
+              }
+            } catch (e: IOException) {
+              runCatching {
+                if (targetDest.exists()) {
+                  if (targetDest.isDirectory) targetDest.deleteRecursively() else targetDest.delete()
+                }
+              }
+              itemErr = e.message?.takeIf { it.isNotBlank() } ?: "Failed to $verb '${source.name}'."
+              lastCode = 500
+              false
+            }
+          if (ok) {
+            doneCount++
+            itemOk = true
+            dstWebPath = toRelativeWebPath(dstCanonRoot, targetDest)
+          } else {
+            failedCount++
+            if (itemErr.isEmpty()) {
+              itemErr = "$verbCap permission denied or transfer verification failed for '${source.name}'."
+              lastCode = 403
+            }
+          }
+        }
+      }
+
+      if (itemErr.isNotEmpty()) lastError = itemErr
+      itemsSb.append(
+        """{"src":"${escapeJson(rel)}","dst":"${escapeJson(dstWebPath)}","ok":$itemOk,"error":"${escapeJson(itemErr)}"}""",
+      )
+    }
+    itemsSb.append(']')
+
+    val destWeb = toRelativeWebPath(dstCanonRoot, dstCanonDir)
+    val allSkippedOk = doneCount == 0 && skippedCount > 0 && failedCount == 0
+    val overallOk = doneCount > 0 || allSkippedOk
+    val httpCode = if (overallOk) 200 else lastCode
+    val payload =
+      """{"ok":$overallOk,"sourceDrive":"${escapeJson(sourceDriveId)}","destDrive":"${escapeJson(destDriveId)}","destDir":"${escapeJson(destWeb)}","$countKey":$doneCount,"skipped":$skippedCount,"failed":$failedCount,"error":"${escapeJson(lastError)}","items":$itemsSb}"""
+    return httpCode to payload
+  }
+
+  private fun copyVerifyAndDelete(source: File, dest: File): Boolean {
+    if (source.isDirectory) {
+      copyDirVerified(source, dest)
+      if (!source.deleteRecursively()) {
+        throw IOException("Copied '${source.name}' to destination, but could not remove original.")
+      }
+      return true
+    } else {
+      copyFileVerified(source, dest)
+      if (!source.delete()) {
+        throw IOException("Copied '${source.name}' to destination, but could not remove original.")
+      }
+      return true
+    }
+  }
+
+  private fun copyDirVerified(srcDir: File, dstDir: File) {
+    if (!dstDir.exists() && !dstDir.mkdirs()) {
+      throw IOException("Could not create folder '${dstDir.name}' on destination drive.")
+    }
+    val children = srcDir.listFiles() ?: throw IOException("Could not read folder '${srcDir.name}'.")
+    for (child in children) {
+      val dstChild = File(dstDir, child.name)
+      if (child.isDirectory) {
+        copyDirVerified(child, dstChild)
+      } else {
+        copyFileVerified(child, dstChild)
+      }
+    }
+  }
+
+  private fun copyFileVerified(srcFile: File, dstFile: File) {
+    val expectedLen = srcFile.length()
+    var copied = 0L
+    val buf = ByteArray(STREAM_BUFFER_SIZE)
+    try {
+      srcFile.inputStream().use { input ->
+        FileOutputStream(dstFile).use { output ->
+          while (true) {
+            val read = input.read(buf)
+            if (read == -1) break
+            output.write(buf, 0, read)
+            copied += read.toLong()
+          }
+          output.fd.sync()
+        }
+      }
+    } catch (e: IOException) {
+      runCatching { dstFile.delete() }
+      throw e
+    }
+    if (!dstFile.exists() || copied != expectedLen || dstFile.length() != expectedLen) {
+      runCatching { dstFile.delete() }
+      throw IOException("Integrity check failed while transferring '${srcFile.name}'. Source preserved.")
     }
   }
 
@@ -796,7 +1055,7 @@ object StorageOperations {
     return base.replace("\u0000", "")
   }
 
-  private fun escapeJson(value: String): String {
+  internal fun escapeJson(value: String): String {
     val sb = StringBuilder(value.length + 8)
     for (ch in value) {
       when (ch) {

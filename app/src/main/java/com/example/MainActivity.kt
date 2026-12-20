@@ -97,6 +97,8 @@ import com.example.ui.HostRecentCallsCard
 import com.example.ui.HostTodayCallsCard
 import com.example.ui.HostUtilitiesCard
 import com.example.ui.LanSecurityAndBatteryCard
+import com.example.ui.OptionalGeminiAssistantCard
+import com.example.ui.StorageDrivesStatusCard
 import com.example.ui.OverviewHeroCard
 import com.example.ui.PermissionsAndBatteryCard
 import com.example.ui.QuickActionsSection
@@ -176,6 +178,8 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    // Configure Firebase App Check with launch intent before any UI or Firebase calls.
+    configureAppCheck(this, intent)
     enableEdgeToEdge()
     setContent {
       LanFileBoxTheme {
@@ -459,6 +463,19 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
     runCatching { context.startActivity(intent) }.onFailure {
       runCatching { context.startActivity(fallbackIntent) }.onFailure {
         showToastMessage("Open system Settings to allow modifying display settings.")
+      }
+    }
+  }
+
+  fun openAccessibilitySettings() {
+    val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+    val fallbackIntent =
+      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.parse("package:${context.packageName}")
+      }
+    runCatching { context.startActivity(intent) }.onFailure {
+      runCatching { context.startActivity(fallbackIntent) }.onFailure {
+        showToastMessage("Open Android Accessibility settings to enable LAN FileBox Remote Navigation Bridge.")
       }
     }
   }
@@ -913,6 +930,27 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                             onScreenAwakeToggle = { viewModel.setKeepScreenAwake(it) },
                           )
                         }
+                        item {
+                          StorageDrivesStatusCard(
+                            volumes = uiState.storageVolumes,
+                            onRefresh = {
+                              viewModel.refreshStorageVolumes()
+                              showToastMessage("Storage drives refreshed")
+                            },
+                          )
+                        }
+                        item {
+                          OptionalGeminiAssistantCard(
+                            geminiEnabled = uiState.settings.geminiEnabled,
+                            onToggleGemini = { enabled ->
+                              viewModel.setGeminiEnabled(enabled)
+                              showToastMessage(
+                                if (enabled) "Gemini AI Assistant enabled (Chat & Actions visible)"
+                                else "Gemini AI Assistant disabled (100% local mode)"
+                              )
+                            },
+                          )
+                        }
                       }
                       SettingsSubTab.SECURITY -> {
                         item {
@@ -973,6 +1011,7 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                             onRequestSms = ::requestSmsPermissions,
                             onRequestLocation = ::requestLocationPermissions,
                             onOpenWriteSettings = ::openWriteSettings,
+                            onOpenAccessibilitySettings = ::openAccessibilitySettings,
                           )
                         }
                       }

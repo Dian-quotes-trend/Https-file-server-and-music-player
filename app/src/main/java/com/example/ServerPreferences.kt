@@ -80,6 +80,10 @@ object ServerRuntimeBus {
           path == "/api/notifications" ||
           path == "/api/admin/status" ||
           path == "/api/display/status" ||
+          path == "/api/telemetry" ||
+          path == "/api/diagnostics" ||
+          path == "/api/drives" ||
+          path == "/api/accessibility/status" ||
           path == "/api/stats")
     val safeBytes = bytesSent.coerceAtLeast(0L)
     val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
@@ -122,6 +126,8 @@ data class ServerSettings(
   val pinConfigured: Boolean = false,
   val lowBatteryThresholdPercent: Int = ServerPreferences.LOW_BATTERY_OFF,
   val lowBatteryAction: String = ServerPreferences.ACTION_STOP_SERVER,
+  val geminiEnabled: Boolean = false,
+  val lastBootStart: String = "",
 )
 
 class ServerPreferences(context: Context) {
@@ -141,6 +147,8 @@ class ServerPreferences(context: Context) {
       pinConfigured = isPinConfigured(),
       lowBatteryThresholdPercent = getLowBatteryThresholdPercent(),
       lowBatteryAction = getLowBatteryAction(),
+      geminiEnabled = isGeminiEnabled(),
+      lastBootStart = getLastBootStart(),
     )
   }
 
@@ -314,6 +322,20 @@ class ServerPreferences(context: Context) {
     prefs.edit().putString(KEY_LOW_BATTERY_ACTION, normalized).apply()
   }
 
+  fun isGeminiEnabled(): Boolean = prefs.getBoolean(KEY_GEMINI_ENABLED, false)
+
+  fun setGeminiEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_GEMINI_ENABLED, enabled).apply()
+  }
+
+  fun getLastBootStart(): String = prefs.getString(KEY_LAST_BOOT_START, "").orEmpty()
+
+  fun recordBootStartNow(): String {
+    val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+    prefs.edit().putString(KEY_LAST_BOOT_START, stamp).apply()
+    return stamp
+  }
+
   private fun ensureSessionSecretLocked(): String {
     val existing = prefs.getString(KEY_PIN_SECRET, null)
     if (!existing.isNullOrBlank()) return existing
@@ -362,6 +384,8 @@ class ServerPreferences(context: Context) {
     private const val KEY_AUTH_EPOCH = "auth_epoch"
     private const val KEY_LOW_BATTERY_THRESHOLD = "low_battery_threshold"
     private const val KEY_LOW_BATTERY_ACTION = "low_battery_action"
+    private const val KEY_GEMINI_ENABLED = "gemini_enabled"
+    private const val KEY_LAST_BOOT_START = "last_boot_start"
     private const val HEX_CHARS = "0123456789abcdef"
 
     const val DEFAULT_PORT = 8080

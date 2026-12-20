@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.net.Uri
+import com.example.lanfilebox.HostAccessibilityManager
 import com.example.lanfilebox.HostAudioManager
 import com.example.lanfilebox.HostAudioStatus
 import com.example.lanfilebox.HostBluetoothManager
@@ -23,6 +24,8 @@ import com.example.lanfilebox.HostPlaybackState
 import com.example.lanfilebox.HostSmsManager
 import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.HostUtilitiesStatus
+import com.example.lanfilebox.StorageVolumeInfo
+import com.example.lanfilebox.StorageVolumeRegistry
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,10 +52,12 @@ data class MainUiState(
   val smsPermissionGranted: Boolean = false,
   val locationPermissionGranted: Boolean = false,
   val writeSettingsGranted: Boolean = false,
+  val accessibilityEnabled: Boolean = false,
   val batteryOptimizationIgnored: Boolean = false,
   val showQrCode: Boolean = true,
   val showSetupGuide: Boolean = false,
   val rootPresets: List<RootPreset> = emptyList(),
+  val storageVolumes: List<StorageVolumeInfo> = emptyList(),
   val hostAudio: HostAudioStatus = HostAudioStatus(),
   val hostUtilities: HostUtilitiesStatus = HostUtilitiesStatus(),
   val hostPhone: HostPhoneStatus = HostPhoneStatus(),
@@ -121,6 +126,12 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         }
       }
     }
+    StorageVolumeRegistry.init(appContext)
+    viewModelScope.launch {
+      StorageVolumeRegistry.volumesState.collect { vols ->
+        _uiState.update { it.copy(storageVolumes = vols) }
+      }
+    }
     ensureAutoStartedOnLaunch()
     viewModelScope.launch {
       while (isActive) {
@@ -165,6 +176,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
       smsPermissionGranted = HostSmsManager.hasSmsPermissions(appContext),
       locationPermissionGranted = HostLocationManager.hasLocationPermission(appContext),
       writeSettingsGranted = HostDisplayManager.canWriteSettings(appContext),
+      accessibilityEnabled = HostAccessibilityManager.isServiceEnabledInSettings(appContext),
       batteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
       rootPresets = buildRootPresets(),
     )
@@ -177,6 +189,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     HostUtilitiesManager.refreshStatus(appContext)
     HostPhoneManager.refreshStatus(appContext)
     HostBluetoothManager.refreshStatus(appContext)
+    val vols = StorageVolumeRegistry.refresh(appContext, File(currentSettings.rootPath))
     val notifSnap = HostNotificationManager.refreshSnapshot(appContext)
     _uiState.update {
       it.copy(
@@ -191,9 +204,17 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         smsPermissionGranted = HostSmsManager.hasSmsPermissions(appContext),
         locationPermissionGranted = HostLocationManager.hasLocationPermission(appContext),
         writeSettingsGranted = HostDisplayManager.canWriteSettings(appContext),
+        accessibilityEnabled = HostAccessibilityManager.isServiceEnabledInSettings(appContext),
         batteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
+        storageVolumes = vols,
       )
     }
+  }
+
+  fun refreshStorageVolumes() {
+    val root = prefs.getRootDirectory()
+    val vols = StorageVolumeRegistry.refresh(appContext, root)
+    _uiState.update { it.copy(storageVolumes = vols) }
   }
 
   fun toggleServer() {
@@ -270,6 +291,11 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     prefs.setKeepWifiHighPerfEnabled(enabled)
     _uiState.update { it.copy(settings = prefs.load()) }
     HttpFileServerService.syncLocks(appContext)
+  }
+
+  fun setGeminiEnabled(enabled: Boolean) {
+    prefs.setGeminiEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
   }
 
   fun toggleQrCode() {

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.BrightnessHigh
@@ -789,6 +790,7 @@ fun PermissionsAndBatteryCard(
   onRequestSms: () -> Unit = {},
   onRequestLocation: () -> Unit = {},
   onOpenWriteSettings: () -> Unit = {},
+  onOpenAccessibilitySettings: () -> Unit = {},
 ) {
   ElevatedCard(
     modifier = Modifier.fillMaxWidth(),
@@ -890,6 +892,17 @@ fun PermissionsAndBatteryCard(
         actionLabel = if (uiState.writeSettingsGranted) "Enabled" else "Configure",
         onClick = onOpenWriteSettings,
         testTag = "write_settings_button",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      PermissionActionRow(
+        icon = Icons.Outlined.AccessibilityNew,
+        title = stringResource(R.string.label_accessibility_bridge),
+        granted = uiState.accessibilityEnabled,
+        actionLabel = if (uiState.accessibilityEnabled) "Enabled" else "Configure",
+        onClick = onOpenAccessibilitySettings,
+        testTag = "accessibility_bridge_button",
       )
 
       HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -1103,6 +1116,21 @@ fun BootDiagnosticsCard(
         value =
           "CPU: ${if (runtime.wakeLockHeld) "Held" else "Idle"} | Wi-Fi: ${if (runtime.wifiLockHeld) "Held" else "Idle"}",
         ok = runtime.wakeLockHeld || !isRunning,
+      )
+      DiagnosticRow(
+        label = "Last Boot Start",
+        value = uiState.settings.lastBootStart.ifBlank { "No boot start yet" },
+        ok = uiState.settings.lastBootStart.isNotBlank(),
+      )
+      DiagnosticRow(
+        label = "Accessibility Bridge",
+        value = if (uiState.accessibilityEnabled) "Enabled (Elevated)" else "Off (Optional)",
+        ok = uiState.accessibilityEnabled,
+      )
+      DiagnosticRow(
+        label = "Gemini AI Assistant",
+        value = if (uiState.settings.geminiEnabled) "Enabled (Firebase AI)" else "Off (Local only)",
+        ok = uiState.settings.geminiEnabled,
       )
 
       HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)

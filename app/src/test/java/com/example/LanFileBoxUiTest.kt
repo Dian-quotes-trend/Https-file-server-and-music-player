@@ -1,6 +1,7 @@
 package com.example
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -102,6 +103,11 @@ class LanFileBoxUiTest {
     scrollAndAssertVisible("settings_lazy_list", "wake_lock_switch")
     scrollAndAssertVisible("settings_lazy_list", "wifi_lock_switch")
     scrollAndAssertVisible("settings_lazy_list", "screen_awake_switch")
+    scrollAndAssertVisible("settings_lazy_list", "storage_drives_card")
+    scrollAndAssertVisible("settings_lazy_list", "refresh_drives_button")
+    scrollAndAssertVisible("settings_lazy_list", "gemini_assistant_settings_card")
+    scrollAndAssertVisible("settings_lazy_list", "gemini_enabled_switch")
+    composeTestRule.onNodeWithTag("gemini_enabled_switch").assertIsOff()
 
     composeTestRule.onNodeWithTag("settings_subtab_security").performClick()
     composeTestRule.waitForIdle()
@@ -122,6 +128,7 @@ class LanFileBoxUiTest {
     scrollAndAssertVisible("settings_lazy_list", "sms_permission_button")
     scrollAndAssertVisible("settings_lazy_list", "location_permission_button")
     scrollAndAssertVisible("settings_lazy_list", "write_settings_button")
+    scrollAndAssertVisible("settings_lazy_list", "accessibility_bridge_button")
 
     composeTestRule.onNodeWithTag("settings_subtab_about").performClick()
     composeTestRule.waitForIdle()

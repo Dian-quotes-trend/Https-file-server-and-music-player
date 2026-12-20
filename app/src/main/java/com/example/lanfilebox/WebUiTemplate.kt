@@ -207,6 +207,7 @@ object WebUiTemplate {
     initialItemsJson: String = "[]",
     deviceModel: String = Build.MODEL.ifBlank { "Android Host" },
     pinLockEnabled: Boolean = false,
+    geminiEnabled: Boolean = false,
   ): String {
     val safePath = escapeJs(normalizePath(currentPath))
     val safeItemsJson = sanitizeJsonForScript(initialItemsJson)
@@ -223,6 +224,102 @@ object WebUiTemplate {
     val clampedBat = batteryPercent.coerceIn(0, 100)
     val batDash = 100 - clampedBat
     val stoDash = 100 - clampedPct
+    val assistantNavHtml =
+      if (geminiEnabled) {
+        """
+      <div class="nav-item" id="tabAssistantNavItem">
+        <button type="button" class="nav-btn" id="tabAssistantBtn">
+          <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></span><span class="nav-lbl">Assistant</span>
+        </button>
+      </div>"""
+      } else {
+        ""
+      }
+    val assistantPanelHtml =
+      if (geminiEnabled) {
+        """
+    <!-- TAB 7: ASSISTANT (Optional Firebase AI Logic Gemini Assistant) -->
+    <div id="tabAssistantPanel" style="display:none;">
+      <div class="card">
+        <div class="player-head-table">
+          <div class="player-head-left">
+            <span class="card-title">Gemini AI Assistant</span>
+            <span class="tier-badge tier-std">STANDARD</span>
+            <span class="player-badge" id="aiStatusBadge">READY</span>
+          </div>
+          <div class="player-head-right">
+            <div class="ai-subtab-bar">
+              <button type="button" class="ai-subtab-btn active" id="aiSubChatBtn">Chat</button>
+              <button type="button" class="ai-subtab-btn" id="aiSubActionsBtn">Actions</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="aiSubChatPanel">
+          <div class="util-note" style="margin-bottom:8px;">
+            Free-form conversational Gemini chat via host-side Firebase AI Logic (no API key in browser). Messages in this sub-tab never modify files or trigger device actions.
+            <span style="float:right;">
+              <button type="button" class="btn btn-sm btn-slate" id="aiNewChatBtn" style="margin:0;">New Chat</button>
+            </span>
+            <span style="display:block;clear:both;"></span>
+          </div>
+          <div class="ai-chat-box" id="aiPureChatLog">
+            <div class="ai-msg ai-msg-bot">Ask me anything — brainstorm ideas, draft text, explain code, summarize notes, or plan your workflow. Switch to Actions when you want me to control the phone or manage files.</div>
+          </div>
+          <table class="form-table" style="margin-top:10px;">
+            <tr>
+              <td>
+                <input type="text" id="aiPureChatInput" class="txt-input" placeholder="Chat with Gemini...">
+              </td>
+              <td class="act-cell" style="padding-left:6px;white-space:nowrap;">
+                <button type="button" class="btn btn-sm btn-green" id="aiPureChatSendBtn" style="margin-bottom:0;">Send</button>
+              </td>
+            </tr>
+          </table>
+        </div>
+
+        <div id="aiSubActionsPanel" style="display:none;">
+          <div class="util-note" style="margin-bottom:8px;">
+            Device-aware assistant powered by Firebase AI Logic. Destructive actions (delete, move, notification replies) always require explicit confirmation before running.
+            <span style="float:right;">
+              <button type="button" class="btn btn-sm btn-slate" id="aiClearBtn" style="margin:0;">Clear Log</button>
+            </span>
+            <span style="display:block;clear:both;"></span>
+          </div>
+          <div class="ai-quick-bar" id="aiQuickChipsBar">
+            <button type="button" class="ai-quick-chip" data-ai-quick="Check battery and storage status">Battery &amp; Storage</button>
+            <button type="button" class="ai-quick-chip" data-ai-quick="List mounted storage drives and free space">List Drives</button>
+            <button type="button" class="ai-quick-chip" data-ai-quick="List files in the current folder">List Current Folder</button>
+            <button type="button" class="ai-quick-chip" data-ai-quick="Turn flashlight on">Flashlight On</button>
+            <button type="button" class="ai-quick-chip" data-ai-quick="Turn flashlight off">Flashlight Off</button>
+          </div>
+          <div class="ai-chat-box" id="aiChatLog">
+            <div class="ai-msg ai-msg-bot">Ask me to check host battery/storage, list mounted OTG/SD drives, find or move files, launch apps, toggle flashlight, set volume, or navigate with Accessibility.</div>
+          </div>
+          <div class="ai-confirm-card" id="aiConfirmBox" style="display:none;">
+            <div class="ai-confirm-title">Confirmation Required</div>
+            <div class="ai-confirm-text" id="aiConfirmText"></div>
+            <div style="margin-top:8px;">
+              <button type="button" class="btn btn-sm btn-red" id="aiConfirmYesBtn">Confirm Action</button>
+              <button type="button" class="btn btn-sm btn-slate" id="aiConfirmNoBtn">Cancel</button>
+            </div>
+          </div>
+          <table class="form-table" style="margin-top:10px;">
+            <tr>
+              <td>
+                <input type="text" id="aiPromptInput" class="txt-input" placeholder="e.g. List drives, move report.pdf to /Docs, turn flashlight on...">
+              </td>
+              <td class="act-cell" style="padding-left:6px;white-space:nowrap;">
+                <button type="button" class="btn btn-sm btn-green" id="aiSendBtn" style="margin-bottom:0;">Run</button>
+              </td>
+            </tr>
+          </table>
+        </div>
+      </div>
+    </div>"""
+      } else {
+        ""
+      }
 
     return """<!DOCTYPE html>
 <html lang="en">
@@ -372,11 +469,12 @@ object WebUiTemplate {
     border: none;
     border-radius: 12px;
     color: #8ea3bc;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: bold;
-    padding: 9px 10px;
+    padding: 9px 4px;
     cursor: pointer;
     font-family: inherit;
+    white-space: nowrap;
   }
   .nav-btn:hover {
     color: #e6edf5;
@@ -2702,6 +2800,324 @@ object WebUiTemplate {
   .bright-slider {
     width: 100%;
   }
+  /* Diagnostics & Capability Tiers (CSS2 safe for iPad 2 Safari) */
+  .diag-chip-wrap {
+    margin-bottom: 10px;
+  }
+  .diag-chip {
+    display: inline-block;
+    background-color: #0e1a29;
+    border: 1px solid #263950;
+    border-radius: 10px;
+    padding: 7px 10px;
+    margin: 0 6px 6px 0;
+    font-size: 12px;
+    color: #d6e4f2;
+    vertical-align: top;
+  }
+  .diag-chip-lbl {
+    font-size: 10px;
+    color: #7e97b4;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    display: block;
+    margin-bottom: 2px;
+  }
+  .diag-chip-val {
+    font-weight: bold;
+    font-size: 12px;
+  }
+  .diag-ok {
+    border-color: #1f6f4a;
+    background-color: #0f291e;
+    color: #86efac;
+  }
+  .diag-off {
+    border-color: #5c3a21;
+    background-color: #241911;
+    color: #fcd34d;
+  }
+  .diag-warn {
+    border-color: #6b2933;
+    background-color: #2a1418;
+    color: #fca5a5;
+  }
+  .diag-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 6px;
+    font-size: 12px;
+  }
+  .diag-table th {
+    text-align: left;
+    color: #8ea3bc;
+    font-size: 11px;
+    text-transform: uppercase;
+    padding: 7px 6px;
+    border-bottom: 1px solid #253345;
+  }
+  .diag-table td {
+    padding: 8px 6px;
+    border-bottom: 1px solid #1d2a3a;
+    vertical-align: top;
+    color: #d6e4f2;
+  }
+  .tier-badge {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: bold;
+    padding: 2px 6px;
+    border-radius: 999px;
+    letter-spacing: 0.3px;
+    white-space: nowrap;
+  }
+  .tier-std {
+    background-color: #123347;
+    color: #7dd3fc;
+    border: 1px solid #1e5b80;
+  }
+  .tier-elev {
+    background-color: #362811;
+    color: #fcd34d;
+    border: 1px solid #6b4e1e;
+  }
+  .tier-unsup {
+    background-color: #36191e;
+    color: #fca5a5;
+    border: 1px solid #6b2c36;
+  }
+  .diag-banner-note {
+    background-color: #1a2534;
+    border: 1px solid #2f4b6e;
+    border-radius: 10px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    font-size: 12px;
+    color: #bae6fd;
+  }
+  /* Mounted Storage Drives Switcher (CSS2) */
+  .drives-bar {
+    background-color: #0d1622;
+    border: 1px solid #22344a;
+    border-radius: 10px;
+    padding: 6px 8px;
+    margin-bottom: 8px;
+  }
+  .drives-bar-table {
+    display: table;
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .drives-bar-left {
+    display: table-cell;
+    vertical-align: middle;
+  }
+  .drives-bar-right {
+    display: table-cell;
+    vertical-align: middle;
+    text-align: right;
+    width: 96px;
+    white-space: nowrap;
+  }
+  .drive-pill {
+    display: inline-block;
+    background-color: #162231;
+    border: 1px solid #2b4059;
+    border-radius: 8px;
+    color: #cfe0f2;
+    font-size: 12px;
+    padding: 6px 10px;
+    margin: 2px 5px 2px 0;
+    cursor: pointer;
+    text-align: left;
+    vertical-align: middle;
+  }
+  .drive-pill.active {
+    background-color: #123c5c;
+    border-color: #38bdf8;
+    color: #f0f9ff;
+    font-weight: bold;
+  }
+  .drive-pill-meta {
+    display: block;
+    font-size: 10px;
+    font-weight: normal;
+    color: #93acc6;
+    margin-top: 1px;
+  }
+  .drive-pill.active .drive-pill-meta {
+    color: #bae6fd;
+  }
+  .drive-pill-ro {
+    display: inline-block;
+    font-size: 9px;
+    font-weight: bold;
+    background-color: #3a2b12;
+    border: 1px solid #75561f;
+    color: #fcd34d;
+    border-radius: 6px;
+    padding: 0 4px;
+    margin-left: 4px;
+  }
+  /* Move Folder Picker Modal (CSS2) */
+  .move-modal-bg {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background-color: #060b12;
+    background-color: rgba(5, 10, 18, 0.86);
+    z-index: 9990;
+    padding: 18px;
+    overflow-y: auto;
+  }
+  .move-modal-panel {
+    max-width: 620px;
+    margin: 18px auto;
+    background-color: #131d2a;
+    border: 1px solid #2e435d;
+    border-radius: 14px;
+    padding: 14px;
+    color: #e6edf5;
+  }
+  .move-dir-list {
+    background-color: #0b1420;
+    border: 1px solid #22344a;
+    border-radius: 10px;
+    max-height: 250px;
+    overflow-y: auto;
+    margin: 8px 0;
+  }
+  .move-dir-row {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background-color: transparent;
+    border: 0;
+    border-bottom: 1px solid #1a2736;
+    color: #dce8f5;
+    padding: 10px 12px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .move-dir-row:last-child {
+    border-bottom: 0;
+  }
+  .move-dir-row:hover {
+    background-color: #16283c;
+  }
+  .move-picker-crumb {
+    display: inline-block;
+    font-size: 12px;
+    color: #7dd3fc;
+    font-weight: bold;
+    vertical-align: middle;
+    margin-left: 8px;
+    word-break: break-all;
+  }
+  .ai-subtab-bar {
+    display: inline-block;
+    background-color: #0b1420;
+    border: 1px solid #24364b;
+    border-radius: 10px;
+    padding: 2px;
+    white-space: nowrap;
+  }
+  .ai-subtab-btn {
+    display: inline-block;
+    border: 0;
+    border-radius: 8px;
+    background-color: transparent;
+    color: #93acc6;
+    font-size: 12px;
+    font-weight: bold;
+    padding: 6px 12px;
+    cursor: pointer;
+  }
+  .ai-subtab-btn.active {
+    background-color: #124066;
+    color: #f0f9ff;
+  }
+  .ai-quick-bar {
+    margin-bottom: 8px;
+  }
+  .ai-quick-chip {
+    display: inline-block;
+    background-color: #162435;
+    border: 1px solid #2b425c;
+    border-radius: 999px;
+    color: #cfe4f8;
+    font-size: 11px;
+    padding: 5px 10px;
+    margin: 2px 4px 2px 0;
+    cursor: pointer;
+  }
+  /* Optional Gemini AI Assistant Panel */
+  .ai-chat-box {
+    background-color: #0b1420;
+    border: 1px solid #22344a;
+    border-radius: 12px;
+    padding: 10px;
+    min-height: 220px;
+    max-height: 360px;
+    overflow-y: auto;
+  }
+  .ai-msg {
+    padding: 8px 10px;
+    border-radius: 10px;
+    margin-bottom: 8px;
+    font-size: 13px;
+    line-height: 1.4;
+    word-wrap: break-word;
+    white-space: pre-wrap;
+  }
+  .ai-msg-user {
+    background-color: #123552;
+    border: 1px solid #1e5b88;
+    color: #e6f4ff;
+    margin-left: 48px;
+  }
+  .ai-msg-bot {
+    background-color: #162231;
+    border: 1px solid #27394f;
+    color: #d8e6f4;
+    margin-right: 36px;
+  }
+  .ai-msg-err {
+    background-color: #2b151a;
+    border: 1px solid #6b2933;
+    color: #fecaca;
+    margin-right: 36px;
+  }
+  .ai-tool-tag {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: bold;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background-color: #133247;
+    color: #7dd3fc;
+    margin-bottom: 4px;
+  }
+  .ai-confirm-card {
+    background-color: #2b1f10;
+    border: 1px solid #8a5a19;
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-top: 10px;
+  }
+  .ai-confirm-title {
+    font-size: 12px;
+    font-weight: bold;
+    color: #fcd34d;
+    margin-bottom: 4px;
+  }
+  .ai-confirm-text {
+    font-size: 13px;
+    color: #fef3c7;
+    word-wrap: break-word;
+  }
 </style>
 </head>
 <body>
@@ -2764,6 +3180,11 @@ object WebUiTemplate {
           <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9z" stroke="currentColor" stroke-width="1.8"/><path d="M13.73 21a2 2 0 01-3.46 0" stroke="currentColor" stroke-width="1.8"/></svg></span><span class="nav-lbl">Alerts<span id="navAlertCount" class="alert-badge" style="display:none;">0</span></span>
         </button>
       </div>
+      <div class="nav-item">
+        <button type="button" class="nav-btn" id="tabDiagnosticsBtn">
+          <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M3 12h4l3-7 4 14 3-7h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nav-lbl">Diag</span>
+        </button>
+      </div>$assistantNavHtml
     </div>
   </div>
 
@@ -3152,6 +3573,16 @@ object WebUiTemplate {
               <span class="card-title">Browse, Create &amp; Search</span>
               <span class="section-hint">Navigate folders, create directories, or search</span>
             </div>
+            <div class="drives-bar" id="drivesSwitcherBar">
+              <div class="drives-bar-table">
+                <div class="drives-bar-left" id="drivePillsContainer">
+                  <span class="section-hint">Detecting storage drives...</span>
+                </div>
+                <div class="drives-bar-right">
+                  <button type="button" class="btn btn-sm btn-slate" id="refreshDrivesBtn" style="margin:0;">Refresh Drives</button>
+                </div>
+              </div>
+            </div>
             <div class="fav-strip" id="favFoldersBar" style="display:none;"></div>
             <table class="form-table" style="margin-bottom:4px;">
               <tr>
@@ -3231,6 +3662,8 @@ object WebUiTemplate {
           <button type="button" class="btn btn-sm btn-slate" id="batchSelectAllBtn">Select All</button>
           <button type="button" class="btn btn-sm btn-slate" id="batchClearBtn">Clear</button>
           <span class="batch-count-pill" id="batchCountLabel">0 selected</span>
+          <button type="button" class="btn btn-sm btn-slate disabled-btn" id="batchCopyBtn" disabled="disabled">Copy Selected</button>
+          <button type="button" class="btn btn-sm btn-slate disabled-btn" id="batchMoveBtn" disabled="disabled">Move Selected</button>
           <button type="button" class="btn btn-sm disabled-btn" id="batchZipBtn" disabled="disabled">Download Selected ZIP</button>
           <button type="button" class="btn btn-sm btn-red disabled-btn" id="batchDeleteBtn" disabled="disabled">Delete Selected</button>
           <form id="batchZipForm" method="POST" action="/batch-zip" style="display:none;"></form>
@@ -3395,6 +3828,26 @@ object WebUiTemplate {
                 <button type="button" class="btn btn-sm btn-green" id="snapBtn">Take Photo</button>
                 <button type="button" class="btn btn-sm" id="viewLastSnapBtn" style="display:none;">View Photo</button>
                 <div class="util-note" id="snapNoteLabel">Saves JPEG into current folder (host Camera permission needed).</div>
+              </div>
+              <div class="util-well">
+                <div class="util-label">Remote Navigation Bridge <span class="tier-badge tier-elev">ELEVATED_OPTIONAL</span></div>
+                <div style="margin-bottom:6px;">
+                  <button type="button" class="btn btn-sm btn-slate" id="a11yBackBtn">Back</button>
+                  <button type="button" class="btn btn-sm btn-slate" id="a11yHomeBtn">Home</button>
+                  <button type="button" class="btn btn-sm btn-slate" id="a11yRecentsBtn">Recents</button>
+                  <button type="button" class="btn btn-sm btn-slate" id="a11yNotifBtn">Notifs</button>
+                </div>
+                <table class="form-table">
+                  <tr>
+                    <td>
+                      <input type="text" id="a11yClickInput" class="txt-input" placeholder="Visible button text to tap...">
+                    </td>
+                    <td class="act-cell" style="padding-left:6px;white-space:nowrap;">
+                      <button type="button" class="btn btn-sm btn-slate" id="a11yClickBtn" style="margin-bottom:0;">Tap</button>
+                    </td>
+                  </tr>
+                </table>
+                <div class="util-note" id="a11yNoteLabel">Optional AccessibilityService bridge. Checking host status...</div>
               </div>
             </div>
 
@@ -3800,6 +4253,39 @@ object WebUiTemplate {
       </div>
     </div>
 
+    <!-- TAB 6: DIAGNOSTICS (Live Service/Permission Chips & Capability Tiers) -->
+    <div id="tabDiagnosticsPanel" style="display:none;">
+      <div class="card">
+        <div class="player-head-table">
+          <div class="player-head-left">
+            <span class="card-title">Host Diagnostics &amp; Capabilities</span>
+            <span class="player-badge" id="diagStatusBadge">CHECKING</span>
+          </div>
+          <div class="player-head-right">
+            <button type="button" class="btn btn-sm btn-slate" id="diagRefreshBtn">Refresh</button>
+          </div>
+        </div>
+        <div class="diag-banner-note" id="diagAiChangeBanner" style="display:none;"></div>
+        <div class="diag-chip-wrap" id="diagChipsContainer">
+          <div class="queue-empty">Loading diagnostics...</div>
+        </div>
+        <div class="util-label" style="margin-top:10px;">Capability Tiers (Honest API Matrix)</div>
+        <table class="diag-table">
+          <thead>
+            <tr>
+              <th style="width:28%;">Capability</th>
+              <th style="width:20%;">Tier</th>
+              <th style="width:14%;">Status</th>
+              <th style="width:38%;">Details / Setup</th>
+            </tr>
+          </thead>
+          <tbody id="diagCapBody">
+            <tr><td colspan="4" class="queue-empty">Loading capability matrix...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>$assistantPanelHtml
+
     <div class="footer-brand">LAN FileBox &bull; Created by diansybextech</div>
   </div>
 
@@ -3839,6 +4325,50 @@ object WebUiTemplate {
         </div>
       </div>
       <div class="modal-stage" id="viewerStage"></div>
+    </div>
+  </div>
+
+  <!-- Move Folder Picker Modal (Single & Batch, Same-Drive & Cross-Drive) -->
+  <div class="move-modal-bg" id="moveModal" style="display:none;">
+    <div class="move-modal-panel">
+      <div class="player-head-table" style="margin-bottom:8px;">
+        <div class="player-head-left">
+          <span class="card-title" id="moveModalTitle">Move Items</span>
+        </div>
+        <div class="player-head-right">
+          <button type="button" class="btn btn-sm btn-slate" id="moveCancelBtn" style="margin:0;">Cancel</button>
+        </div>
+      </div>
+      <div class="util-note" id="moveSourceSummary" style="margin-bottom:8px;"></div>
+      <table class="form-table" style="margin-bottom:8px;">
+        <tr>
+          <td style="width:110px;font-size:12px;color:#93acc6;white-space:nowrap;">Target Drive:</td>
+          <td>
+            <select id="moveDestDriveSelect" class="txt-input"></select>
+          </td>
+        </tr>
+      </table>
+      <div style="margin-bottom:4px;">
+        <button type="button" class="btn btn-sm btn-slate" id="movePickerUpBtn" style="margin:0;">Up</button>
+        <span class="move-picker-crumb" id="movePickerBreadcrumb">/</span>
+      </div>
+      <div class="move-dir-list" id="movePickerList">
+        <div style="padding:12px;color:#8fa1b7;font-size:12px;">Loading folders...</div>
+      </div>
+      <table class="form-table" style="margin-top:8px;">
+        <tr>
+          <td>
+            <input type="text" id="movePickerNewFolderInput" class="txt-input" placeholder="Create new folder inside target...">
+          </td>
+          <td class="act-cell" style="padding-left:6px;white-space:nowrap;">
+            <button type="button" class="btn btn-sm btn-slate" id="movePickerMkdirBtn" style="margin:0;">New Folder</button>
+          </td>
+        </tr>
+      </table>
+      <div class="util-note" id="movePickerNote" style="margin-top:8px;">Choose the destination folder and tap Move Here.</div>
+      <div style="margin-top:10px;text-align:right;">
+        <button type="button" class="btn btn-green" id="moveConfirmBtn">Move Here</button>
+      </div>
     </div>
   </div>
 
@@ -3887,6 +4417,19 @@ object WebUiTemplate {
   var lastSnapName = "";
   var hostToolsOpen = true;
   var activeTab = "overview";
+  var hostGeminiEnabled = ${if (geminiEnabled) "true" else "false"};
+  var activeDriveId = "internal";
+  var drivesListCache = [];
+  var moveSourceDrive = "internal";
+  var moveModalMode = "move";
+  var movePathsList = [];
+  var pickerDriveId = "internal";
+  var pickerPath = "/";
+  var aiSubTab = "chat";
+  var aiPureChatHistory = [];
+  var aiPureChatBusy = false;
+  var pendingAiConfirmToken = "";
+  var aiBusy = false;
   var authReloadPending = false;
   var selectedPathsMap = {};
   var viewerAutoPlay = true;
@@ -4004,7 +4547,8 @@ object WebUiTemplate {
     ring.setAttribute("stroke-dashoffset", String(100 - p));
   }
   function switchTab(tabName) {
-    var t = (tabName === "files" || tabName === "controls" || tabName === "phonebt" || tabName === "alerts") ? tabName : "overview";
+    var allowed = (tabName === "files" || tabName === "controls" || tabName === "phonebt" || tabName === "alerts" || tabName === "diagnostics" || (tabName === "assistant" && hostGeminiEnabled && el("tabAssistantPanel")));
+    var t = allowed ? tabName : "overview";
     activeTab = t;
     el("tabOverviewPanel").style.display = (t === "overview") ? "block" : "none";
     el("tabFilesPanel").style.display = (t === "files") ? "block" : "none";
@@ -4013,6 +4557,12 @@ object WebUiTemplate {
     if (el("tabAlertsPanel")) {
       el("tabAlertsPanel").style.display = (t === "alerts") ? "block" : "none";
     }
+    if (el("tabDiagnosticsPanel")) {
+      el("tabDiagnosticsPanel").style.display = (t === "diagnostics") ? "block" : "none";
+    }
+    if (el("tabAssistantPanel")) {
+      el("tabAssistantPanel").style.display = (t === "assistant") ? "block" : "none";
+    }
     el("tabOverviewBtn").className = (t === "overview") ? "nav-btn active" : "nav-btn";
     el("tabFilesBtn").className = (t === "files") ? "nav-btn active" : "nav-btn";
     el("tabControlsBtn").className = (t === "controls") ? "nav-btn active" : "nav-btn";
@@ -4020,11 +4570,25 @@ object WebUiTemplate {
     if (el("tabAlertsBtn")) {
       el("tabAlertsBtn").className = (t === "alerts") ? "nav-btn active" : "nav-btn";
     }
-    el("pageSectionTitle").innerHTML = (t === "overview") ? "Overview" : ((t === "files") ? "Files" : ((t === "controls") ? "Controls" : ((t === "alerts") ? "Alerts" : "Phone & BT")));
+    if (el("tabDiagnosticsBtn")) {
+      el("tabDiagnosticsBtn").className = (t === "diagnostics") ? "nav-btn active" : "nav-btn";
+    }
+    if (el("tabAssistantBtn")) {
+      el("tabAssistantBtn").className = (t === "assistant") ? "nav-btn active" : "nav-btn";
+    }
+    var titleText = "Overview";
+    if (t === "files") { titleText = "Files"; }
+    else if (t === "controls") { titleText = "Controls"; }
+    else if (t === "alerts") { titleText = "Alerts"; }
+    else if (t === "phonebt") { titleText = "Phone & BT"; }
+    else if (t === "diagnostics") { titleText = "Diagnostics"; }
+    else if (t === "assistant") { titleText = "AI Assistant"; }
+    el("pageSectionTitle").innerHTML = titleText;
     if (t === "overview") {
       pollAdminStatus();
     } else if (t === "controls") {
       pollDisplayStatus();
+      pollAccessibilityStatus();
       if (!appsLoaded) { loadHostApps(); }
     } else if (t === "phonebt") {
       pollPhoneStatus();
@@ -4032,6 +4596,8 @@ object WebUiTemplate {
       loadTodayCallLogs();
     } else if (t === "alerts") {
       pollNotifications();
+    } else if (t === "diagnostics") {
+      pollDiagnostics();
     }
     try {
       if (window.localStorage) {
@@ -4042,7 +4608,7 @@ object WebUiTemplate {
   try {
     if (window.localStorage) {
       var savedTab = window.localStorage.getItem("lanbox_tab");
-      if (savedTab === "files" || savedTab === "controls" || savedTab === "overview" || savedTab === "phonebt" || savedTab === "alerts") {
+      if (savedTab === "files" || savedTab === "controls" || savedTab === "overview" || savedTab === "phonebt" || savedTab === "alerts" || savedTab === "diagnostics" || (savedTab === "assistant" && hostGeminiEnabled)) {
         activeTab = savedTab;
       }
     }
@@ -4166,20 +4732,41 @@ object WebUiTemplate {
     }
     return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none"><path d="M6 3h8l4 4v14H6V3z" fill="#192330" stroke="#64748b" stroke-width="1.8"/><path d="M14 3v4h4" stroke="#94a3b8" stroke-width="1.6"/></svg>';
   }
+  function driveQuerySuffix() {
+    return (activeDriveId && activeDriveId !== "internal") ? ("&drive=" + encodeURIComponent(activeDriveId)) : "";
+  }
+  function getActiveDriveInfo() {
+    var i;
+    for (i = 0; i < drivesListCache.length; i++) {
+      if (drivesListCache[i].id === activeDriveId) {
+        return drivesListCache[i];
+      }
+    }
+    return null;
+  }
+  function getDriveDisplayLabel(driveId) {
+    var i;
+    for (i = 0; i < drivesListCache.length; i++) {
+      if (drivesListCache[i].id === driveId) {
+        return drivesListCache[i].label || driveId;
+      }
+    }
+    return (driveId === "internal") ? "Internal Storage" : driveId;
+  }
   function thumbUrl(filePath) {
-    return "/thumb?path=" + encodeURIComponent(filePath);
+    return "/thumb?path=" + encodeURIComponent(filePath) + driveQuerySuffix();
   }
   function streamUrl(filePath) {
-    return "/stream?path=" + encodeURIComponent(filePath);
+    return "/stream?path=" + encodeURIComponent(filePath) + driveQuerySuffix();
   }
   function previewUrl(filePath) {
-    return "/preview?path=" + encodeURIComponent(filePath);
+    return "/preview?path=" + encodeURIComponent(filePath) + driveQuerySuffix();
   }
   function downloadUrl(filePath) {
-    return "/download?path=" + encodeURIComponent(filePath);
+    return "/download?path=" + encodeURIComponent(filePath) + driveQuerySuffix();
   }
   function zipUrl(dirPath) {
-    return "/download-zip?path=" + encodeURIComponent(dirPath);
+    return "/download-zip?path=" + encodeURIComponent(dirPath) + driveQuerySuffix();
   }
   function bindThumbImages(container) {
     if (!container) { return; }
@@ -4226,7 +4813,8 @@ object WebUiTemplate {
       clean = "/" + clean;
     }
     var parts = clean.split("/");
-    var html = '<a href="#" class="crumb-link" data-nav="/">Root</a>';
+    var rootLbl = getDriveDisplayLabel(activeDriveId);
+    var html = '<a href="#" class="crumb-link" data-nav="/">' + escapeHtml(rootLbl) + '</a>';
     var acc = "";
     var i;
     for (i = 0; i < parts.length; i++) {
@@ -4241,7 +4829,7 @@ object WebUiTemplate {
       html += '<span class="crumb-tag">Search: ' + escapeHtml(currentQuery) + '</span>';
     }
     el("breadcrumbBar").innerHTML = html;
-    el("hostLocationLabel").innerHTML = "Folder: " + escapeHtml(clean);
+    el("hostLocationLabel").innerHTML = escapeHtml(rootLbl) + ": " + escapeHtml(clean);
     if (el("heroFolderLabel")) {
       el("heroFolderLabel").innerHTML = escapeHtml(clean);
     }
@@ -4384,11 +4972,21 @@ object WebUiTemplate {
     var sel = getSelectedBatchPaths();
     var count = sel.length;
     var lbl = el("batchCountLabel");
+    var copyBtn = el("batchCopyBtn");
+    var moveBtn = el("batchMoveBtn");
     var zipBtn = el("batchZipBtn");
     var delBtn = el("batchDeleteBtn");
     var hdrChk = el("batchHeaderChk");
     if (lbl) {
       lbl.innerHTML = count + " selected";
+    }
+    if (copyBtn) {
+      copyBtn.disabled = (count === 0);
+      copyBtn.className = (count === 0) ? "btn btn-sm btn-slate disabled-btn" : "btn btn-sm btn-slate";
+    }
+    if (moveBtn) {
+      moveBtn.disabled = (count === 0);
+      moveBtn.className = (count === 0) ? "btn btn-sm btn-slate disabled-btn" : "btn btn-sm btn-slate";
     }
     if (zipBtn) {
       zipBtn.disabled = (count === 0);
@@ -4435,7 +5033,7 @@ object WebUiTemplate {
     }
     var form = el("batchZipForm");
     if (!form) { return; }
-    var html = "";
+    var html = '<input type="hidden" name="drive" value="' + escapeHtml(activeDriveId) + '">';
     var i;
     for (i = 0; i < sel.length; i++) {
       html += '<input type="hidden" name="path" value="' + escapeHtml(sel[i]) + '">';
@@ -4453,7 +5051,7 @@ object WebUiTemplate {
     if (!window.confirm("Delete " + sel.length + " selected item(s) permanently?")) {
       return;
     }
-    var parts = [];
+    var parts = ["drive=" + encodeURIComponent(activeDriveId)];
     var i;
     for (i = 0; i < sel.length; i++) {
       parts.push("path=" + encodeURIComponent(sel[i]));
@@ -4545,6 +5143,8 @@ object WebUiTemplate {
         }
         actions += '<a class="btn btn-sm" href="' + escapeHtml(downloadUrl(itemPath)) + '">Download</a>';
       }
+      actions += '<button type="button" class="btn btn-sm btn-slate" data-copy="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Copy</button>';
+      actions += '<button type="button" class="btn btn-sm btn-slate" data-move="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Move</button>';
       actions += '<button type="button" class="btn btn-sm btn-slate" data-rename="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Rename</button>';
       actions += '<button type="button" class="btn btn-sm btn-red" data-del="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Delete</button>';
       html += '<tr>';
@@ -4616,6 +5216,8 @@ object WebUiTemplate {
         actions += '<a class="btn btn-sm" href="' + escapeHtml(downloadUrl(itemPath)) + '">DL</a>';
         titleHtml = escapeHtml(name);
       }
+      actions += '<button type="button" class="btn btn-sm btn-slate" data-copy="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Copy</button>';
+      actions += '<button type="button" class="btn btn-sm btn-slate" data-move="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Move</button>';
       actions += '<button type="button" class="btn btn-sm btn-slate" data-rename="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Ren</button>';
       actions += '<button type="button" class="btn btn-sm btn-red" data-del="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Del</button>';
       html += '<div class="grid-card">';
@@ -4662,12 +5264,222 @@ object WebUiTemplate {
     } catch (e) {}
     return fallback;
   }
+  function renderDrivesBar() {
+    var box = el("drivePillsContainer");
+    if (!box) { return; }
+    if (!drivesListCache || drivesListCache.length === 0) {
+      box.innerHTML = '<span class="section-hint">Internal Storage</span>';
+      return;
+    }
+    var html = "";
+    var i, d, cls, typeTag, metaTxt, roBadge;
+    for (i = 0; i < drivesListCache.length; i++) {
+      d = drivesListCache[i];
+      cls = (d.id === activeDriveId) ? "drive-pill active" : "drive-pill";
+      typeTag = (d.type === "USB_OTG") ? "[USB] " : ((d.type === "SD_CARD") ? "[SD] " : "[Phone] ");
+      roBadge = (d.writable === false) ? '<span class="drive-pill-ro">RO</span>' : '';
+      metaTxt = (d.totalBytes && d.totalBytes > 0) ? (formatBytes(d.freeBytes) + " free / " + formatBytes(d.totalBytes)) : ((d.mountState === "mounted") ? "Mounted" : "Unavailable");
+      html += '<button type="button" class="' + cls + '" data-drive-id="' + escapeHtml(d.id) + '">' +
+        typeTag + escapeHtml(d.label || d.id) + roBadge +
+        '<span class="drive-pill-meta">' + escapeHtml(metaTxt) + '</span></button>';
+    }
+    box.innerHTML = html;
+  }
+  function loadDrives(onDone) {
+    xhrRequest("GET", "/api/drives", null, null, function(text) {
+      try {
+        var parsed = JSON.parse(text);
+        drivesListCache = parsed.drives || [];
+        var foundActive = false;
+        var i;
+        for (i = 0; i < drivesListCache.length; i++) {
+          if (drivesListCache[i].id === activeDriveId) {
+            foundActive = true;
+            break;
+          }
+        }
+        if (!foundActive && activeDriveId !== "internal") {
+          activeDriveId = "internal";
+          setStatus("External drive was disconnected. Switched to Internal Storage.");
+          loadDirectory("/", "");
+        }
+        renderDrivesBar();
+        renderBreadcrumbs(currentPath);
+        if (onDone) { onDone(); }
+      } catch (e) {}
+    }, function() {});
+  }
+  function selectDrive(driveId) {
+    if (!driveId) { return; }
+    activeDriveId = driveId;
+    currentQuery = "";
+    if (el("searchInput")) { el("searchInput").value = ""; }
+    selectedPathsMap = {};
+    renderDrivesBar();
+    loadDirectory("/", "");
+    refreshStats();
+    setStatus("Switched drive to " + getDriveDisplayLabel(driveId) + ".");
+  }
+  function setMovePickerNote(msg, isErr) {
+    var note = el("movePickerNote");
+    if (!note) { return; }
+    note.style.color = isErr ? "#fca5a5" : "#cfe0f2";
+    note.innerHTML = escapeHtml(msg || "");
+  }
+  function populateMoveDriveSelect() {
+    var sel = el("moveDestDriveSelect");
+    if (!sel) { return; }
+    var html = "";
+    var i, d, lbl;
+    if (drivesListCache && drivesListCache.length > 0) {
+      for (i = 0; i < drivesListCache.length; i++) {
+        d = drivesListCache[i];
+        lbl = (d.label || d.id) + ((d.writable === false) ? " (Read-Only)" : "");
+        html += '<option value="' + escapeHtml(d.id) + '"' + (d.id === pickerDriveId ? ' selected="selected"' : '') + '>' + escapeHtml(lbl) + '</option>';
+      }
+    } else {
+      html = '<option value="internal" selected="selected">Internal Storage</option>';
+    }
+    sel.innerHTML = html;
+  }
+  function loadMovePickerDirs(driveId, dirPath) {
+    pickerDriveId = driveId || "internal";
+    pickerPath = dirPath || "/";
+    if (el("movePickerBreadcrumb")) {
+      el("movePickerBreadcrumb").innerHTML = escapeHtml(getDriveDisplayLabel(pickerDriveId) + ": " + pickerPath);
+    }
+    var listEl = el("movePickerList");
+    if (listEl) {
+      listEl.innerHTML = '<div style="padding:12px;color:#8fa1b7;font-size:12px;">Loading folders...</div>';
+    }
+    var url = "/api/list?path=" + encodeURIComponent(pickerPath) + "&dirsOnly=1" + ((pickerDriveId !== "internal") ? ("&drive=" + encodeURIComponent(pickerDriveId)) : "");
+    xhrRequest("GET", url, null, null, function(text) {
+      try {
+        var parsed = JSON.parse(text);
+        if (parsed.path) {
+          pickerPath = parsed.path;
+          if (el("movePickerBreadcrumb")) {
+            el("movePickerBreadcrumb").innerHTML = escapeHtml(getDriveDisplayLabel(pickerDriveId) + ": " + pickerPath);
+          }
+        }
+        var items = parsed.items || [];
+        var html = "";
+        var i, it, p;
+        for (i = 0; i < items.length; i++) {
+          it = items[i];
+          if (!it.isDirectory) { continue; }
+          p = it.path || ((pickerPath === "/" ? "" : pickerPath) + "/" + it.name);
+          html += '<button type="button" class="move-dir-row" data-picker-dir="' + escapeHtml(p) + '">[Folder] ' + escapeHtml(it.name || p) + '</button>';
+        }
+        if (!html) {
+          html = '<div style="padding:12px;color:#8fa1b7;font-size:12px;">No subfolders here. You can move directly into this folder or create a new one below.</div>';
+        }
+        if (listEl) { listEl.innerHTML = html; }
+      } catch (e) {
+        if (listEl) { listEl.innerHTML = '<div style="padding:12px;color:#fca5a5;font-size:12px;">Could not read folders.</div>'; }
+      }
+    }, function(code, respText) {
+      if (listEl) {
+        listEl.innerHTML = '<div style="padding:12px;color:#fca5a5;font-size:12px;">' + escapeHtml(extractErrorText(respText, "Failed to load folders (HTTP " + code + ").")) + '</div>';
+      }
+    });
+  }
+  function openMoveModal(pathsArr, titleLabel, mode) {
+    var isCopy = (mode === "copy");
+    if (!pathsArr || pathsArr.length === 0) {
+      setStatus(isCopy ? "Select files or folders to copy first." : "Select files or folders to move first.");
+      return;
+    }
+    moveModalMode = isCopy ? "copy" : "move";
+    moveSourceDrive = activeDriveId || "internal";
+    movePathsList = pathsArr;
+    pickerDriveId = moveSourceDrive;
+    pickerPath = currentPath || "/";
+    if (el("moveModalTitle")) {
+      el("moveModalTitle").innerHTML = escapeHtml(titleLabel || ((isCopy ? "Copy " : "Move ") + pathsArr.length + " Item(s)"));
+    }
+    if (el("moveConfirmBtn")) {
+      el("moveConfirmBtn").innerHTML = isCopy ? "Copy Here" : "Move Here";
+    }
+    if (el("moveSourceSummary")) {
+      var sample = (pathsArr.length === 1) ? pathsArr[0] : (pathsArr.length + " selected items from " + getDriveDisplayLabel(moveSourceDrive));
+      el("moveSourceSummary").innerHTML = (isCopy ? "Copying: <strong>" : "Moving: <strong>") + escapeHtml(sample) + "</strong>";
+    }
+    if (el("movePickerNewFolderInput")) { el("movePickerNewFolderInput").value = ""; }
+    setMovePickerNote(
+      isCopy
+        ? "Pick a destination drive/folder, then tap Copy Here. Your originals stay untouched and byte size is verified."
+        : "Pick a destination drive/folder, then tap Move Here. Cross-drive moves verify byte size before deleting the source.",
+      false
+    );
+    populateMoveDriveSelect();
+    if (el("moveModal")) { el("moveModal").style.display = "block"; }
+    loadMovePickerDirs(pickerDriveId, pickerPath);
+  }
+  function closeMoveModal() {
+    if (el("moveModal")) { el("moveModal").style.display = "none"; }
+    movePathsList = [];
+  }
+  function createPickerFolder() {
+    var inp = el("movePickerNewFolderInput");
+    var name = inp ? (inp.value || "").replace(/^\s+|\s+$/g, "") : "";
+    if (!name) {
+      setMovePickerNote("Enter a folder name first.", true);
+      return;
+    }
+    var body = "path=" + encodeURIComponent(pickerPath) + "&name=" + encodeURIComponent(name) + "&drive=" + encodeURIComponent(pickerDriveId);
+    xhrRequest("POST", "/api/mkdir", body, "application/x-www-form-urlencoded", function() {
+      if (inp) { inp.value = ""; }
+      setMovePickerNote('Created folder "' + name + '".', false);
+      loadMovePickerDirs(pickerDriveId, pickerPath);
+    }, function(code, respText) {
+      setMovePickerNote(extractErrorText(respText, "Could not create folder (HTTP " + code + ")."), true);
+    });
+  }
+  function submitMove() {
+    if (!movePathsList || movePathsList.length === 0) {
+      closeMoveModal();
+      return;
+    }
+    var isCopy = (moveModalMode === "copy");
+    var endpoint = isCopy ? "/api/copy" : "/api/move";
+    var confirmBtn = el("moveConfirmBtn");
+    if (confirmBtn) { confirmBtn.disabled = true; }
+    setMovePickerNote((isCopy ? "Copying " : "Moving ") + movePathsList.length + " item(s)...", false);
+    var parts = [
+      "sourceDrive=" + encodeURIComponent(moveSourceDrive),
+      "destDrive=" + encodeURIComponent(pickerDriveId),
+      "destDir=" + encodeURIComponent(pickerPath)
+    ];
+    var i;
+    for (i = 0; i < movePathsList.length; i++) {
+      parts.push("path=" + encodeURIComponent(movePathsList[i]));
+    }
+    xhrRequest("POST", endpoint, parts.join("&"), "application/x-www-form-urlencoded", function(resp) {
+      if (confirmBtn) { confirmBtn.disabled = false; }
+      var doneCount = movePathsList.length;
+      try {
+        var parsed = JSON.parse(resp);
+        if (isCopy && typeof parsed.copied === "number") { doneCount = parsed.copied; }
+        else if (!isCopy && typeof parsed.moved === "number") { doneCount = parsed.moved; }
+      } catch (e) {}
+      selectedPathsMap = {};
+      closeMoveModal();
+      setStatus((isCopy ? "Copied " : "Moved ") + doneCount + " item(s) to " + getDriveDisplayLabel(pickerDriveId) + ":" + pickerPath);
+      loadDirectory(currentPath, currentQuery);
+      refreshStats();
+      loadDrives();
+    }, function(code, respText) {
+      if (confirmBtn) { confirmBtn.disabled = false; }
+      setMovePickerNote(extractErrorText(respText, (isCopy ? "Copy" : "Move") + " failed (HTTP " + code + ")."), true);
+    });
+  }
   function loadDirectory(path, query) {
     currentPath = path || "/";
     currentQuery = query || "";
     selectedPathsMap = {};
     renderBreadcrumbs(currentPath);
-    var url = "/api/list?path=" + encodeURIComponent(currentPath);
+    var url = "/api/list?path=" + encodeURIComponent(currentPath) + driveQuerySuffix();
     if (currentQuery) {
       url += "&q=" + encodeURIComponent(currentQuery);
     }
@@ -4683,6 +5495,13 @@ object WebUiTemplate {
         setStatus("Error reading directory list.");
       }
     }, function(code, respText) {
+      if (code === 404 && activeDriveId !== "internal") {
+        setStatus("External drive unavailable. Returning to Internal Storage.");
+        activeDriveId = "internal";
+        loadDrives();
+        loadDirectory("/", "");
+        return;
+      }
       setStatus(extractErrorText(respText, "Directory load failed (HTTP " + code + ")."));
     });
   }
@@ -4697,7 +5516,8 @@ object WebUiTemplate {
     return out;
   }
   function refreshStats() {
-    xhrRequest("GET", "/api/stats", null, null, function(text) {
+    var statsUrl = "/api/stats" + ((activeDriveId && activeDriveId !== "internal") ? ("?drive=" + encodeURIComponent(activeDriveId)) : "");
+    xhrRequest("GET", statsUrl, null, null, function(text) {
       try {
         var s = JSON.parse(text);
         if (s.deviceModel && el("heroModelLabel")) {
@@ -4795,7 +5615,7 @@ object WebUiTemplate {
       setStatus("Enter a folder name first.");
       return;
     }
-    var body = "path=" + encodeURIComponent(currentPath) + "&name=" + encodeURIComponent(folderName);
+    var body = "path=" + encodeURIComponent(currentPath) + "&name=" + encodeURIComponent(folderName) + driveQuerySuffix();
     xhrRequest("POST", "/api/mkdir", body, "application/x-www-form-urlencoded", function() {
       input.value = "";
       setStatus('Created folder "' + folderName + '".');
@@ -4816,7 +5636,7 @@ object WebUiTemplate {
     if (!nextName || nextName === oldName) {
       return;
     }
-    var body = "path=" + encodeURIComponent(filePath) + "&newName=" + encodeURIComponent(nextName);
+    var body = "path=" + encodeURIComponent(filePath) + "&newName=" + encodeURIComponent(nextName) + driveQuerySuffix();
     xhrRequest("POST", "/api/rename", body, "application/x-www-form-urlencoded", function() {
       setStatus('Renamed "' + oldName + '" to "' + nextName + '".');
       loadDirectory(currentPath, currentQuery);
@@ -5362,7 +6182,7 @@ object WebUiTemplate {
   }
 
   function discoverSubtitlesForVideo(videoPath) {
-    xhrRequest("GET", "/api/subtitles?path=" + encodeURIComponent(videoPath), null, null, function(text) {
+    xhrRequest("GET", "/api/subtitles?path=" + encodeURIComponent(videoPath) + driveQuerySuffix(), null, null, function(text) {
       if (activeViewerPath !== videoPath) { return; }
       try {
         var parsed = JSON.parse(text);
@@ -5994,7 +6814,7 @@ object WebUiTemplate {
     if (fromViewer) {
       stopMediaPlayback();
     }
-    var body = "path=" + encodeURIComponent(filePath);
+    var body = "path=" + encodeURIComponent(filePath) + driveQuerySuffix();
     xhrRequest("POST", "/api/delete", body, "application/x-www-form-urlencoded", function() {
       if (fromViewer) {
         closeViewer();
@@ -6017,11 +6837,14 @@ object WebUiTemplate {
     }
     var formData = new FormData();
     formData.append("path", currentPath);
+    if (activeDriveId && activeDriveId !== "internal") {
+      formData.append("drive", activeDriveId);
+    }
     var i;
     for (i = 0; i < fileInput.files.length; i++) {
       formData.append("file", fileInput.files[i]);
     }
-    var uploadUrl = "/api/upload?path=" + encodeURIComponent(currentPath);
+    var uploadUrl = "/api/upload?path=" + encodeURIComponent(currentPath) + driveQuerySuffix();
     var xhr = new XMLHttpRequest();
     xhr.open("POST", uploadUrl, true);
     el("uploadProgBox").style.display = "block";
@@ -7108,6 +7931,369 @@ object WebUiTemplate {
   if (el("tabAlertsBtn")) {
     el("tabAlertsBtn").onclick = function() { switchTab("alerts"); };
   }
+  if (el("tabDiagnosticsBtn")) {
+    el("tabDiagnosticsBtn").onclick = function() { switchTab("diagnostics"); };
+  }
+  if (el("tabAssistantBtn")) {
+    el("tabAssistantBtn").onclick = function() { switchTab("assistant"); };
+  }
+  /* Diagnostics, Accessibility Bridge & Optional Gemini AI Assistant (ES5) */
+  function diagChipHtml(label, value, cls) {
+    return '<div class="diag-chip ' + cls + '"><span class="diag-chip-lbl">' + escapeHtml(label) + '</span><span class="diag-chip-val">' + escapeHtml(value) + '</span></div>';
+  }
+  function tierBadgeHtml(tier) {
+    if (tier === "ELEVATED_OPTIONAL") {
+      return '<span class="tier-badge tier-elev">ELEVATED_OPTIONAL</span>';
+    }
+    if (tier === "UNSUPPORTED_API") {
+      return '<span class="tier-badge tier-unsup">UNSUPPORTED_API</span>';
+    }
+    return '<span class="tier-badge tier-std">STANDARD</span>';
+  }
+  function renderDiagnostics(data) {
+    if (!data) { return; }
+    var badge = el("diagStatusBadge");
+    if (badge) {
+      badge.innerHTML = data.serviceRunning ? "ONLINE" : "STANDBY";
+      badge.className = data.serviceRunning ? "player-badge playing" : "player-badge";
+    }
+    var aiBanner = el("diagAiChangeBanner");
+    if (aiBanner) {
+      if (typeof data.geminiEnabled === "boolean" && data.geminiEnabled !== hostGeminiEnabled) {
+        aiBanner.style.display = "block";
+        aiBanner.innerHTML = data.geminiEnabled
+          ? 'Gemini AI Assistant was turned <strong>ON</strong> in host settings. Reload this page to show the Assistant tab.'
+          : 'Gemini AI Assistant was turned <strong>OFF</strong> in host settings. Reload this page to hide the Assistant tab.';
+      } else {
+        aiBanner.style.display = "none";
+      }
+    }
+    var chipsEl = el("diagChipsContainer");
+    if (chipsEl) {
+      var addr = (data.boundIp || "--") + ":" + (data.port || "--");
+      var chips = "";
+      chips += diagChipHtml("Service", data.serviceRunning ? "Running" : "Stopped", data.serviceRunning ? "diag-ok" : "diag-warn");
+      chips += diagChipHtml("Bound Endpoint", addr, "diag-ok");
+      chips += diagChipHtml("Release", "v" + (data.versionName || "--") + " (" + (data.releaseChannel || "prod") + ")", "diag-ok");
+      chips += diagChipHtml("Wake Lock", data.wakeLockHeld ? "Held" : "Released", data.wakeLockHeld ? "diag-ok" : "diag-off");
+      chips += diagChipHtml("Wi-Fi Lock", data.wifiLockHeld ? "Held" : "Released", data.wifiLockHeld ? "diag-ok" : "diag-off");
+      chips += diagChipHtml("All Files Access", data.allFilesAccessGranted ? "Granted" : "Private Only", data.allFilesAccessGranted ? "diag-ok" : "diag-off");
+      chips += diagChipHtml("Notifications", data.notificationAccessGranted ? "Granted" : "Off", data.notificationAccessGranted ? "diag-ok" : "diag-off");
+      chips += diagChipHtml("Accessibility Bridge", data.accessibilityEnabled ? "Enabled" : "Off", data.accessibilityEnabled ? "diag-ok" : "diag-off");
+      chips += diagChipHtml("Gemini AI", data.geminiEnabled ? "ON" : "OFF (Local Only)", data.geminiEnabled ? "diag-ok" : "diag-off");
+      chips += diagChipHtml("Last Boot Start", data.lastBootStart ? data.lastBootStart : "Never recorded", data.lastBootStart ? "diag-ok" : "diag-off");
+      chipsEl.innerHTML = chips;
+    }
+    var tbody = el("diagCapBody");
+    if (tbody) {
+      var caps = data.capabilities || [];
+      if (caps.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="4" class="queue-empty">No capability entries reported.</td></tr>';
+      } else {
+        var rows = "";
+        var i;
+        for (i = 0; i < caps.length; i++) {
+          var c = caps[i];
+          var statusTxt = c.available ? '<span style="color:#86efac;font-weight:bold;">Ready</span>' : (c.tier === "UNSUPPORTED_API" ? '<span style="color:#fca5a5;font-weight:bold;">Blocked</span>' : '<span style="color:#fcd34d;font-weight:bold;">Setup</span>');
+          var detail = escapeHtml(c.note || "");
+          if (c.requiredSetup) {
+            detail += '<br><span style="color:#9db4cd;font-size:11px;">Setup: ' + escapeHtml(c.requiredSetup) + '</span>';
+          }
+          rows += '<tr><td><strong>' + escapeHtml(c.label || c.id || "") + '</strong></td><td>' + tierBadgeHtml(c.tier || "STANDARD") + '</td><td>' + statusTxt + '</td><td>' + detail + '</td></tr>';
+        }
+        tbody.innerHTML = rows;
+      }
+    }
+  }
+  function pollDiagnostics() {
+    xhrRequest("GET", "/api/diagnostics", null, null, function(text) {
+      try {
+        renderDiagnostics(JSON.parse(text));
+      } catch (e) {}
+    }, function() {});
+  }
+  function pollAccessibilityStatus() {
+    var note = el("a11yNoteLabel");
+    if (!note) { return; }
+    xhrRequest("GET", "/api/accessibility/status", null, null, function(text) {
+      try {
+        var data = JSON.parse(text);
+        if (data.ready) {
+          note.innerHTML = '<span style="color:#86efac;">Bridge active and connected.</span>';
+        } else if (data.accessibilityEnabled && !data.connected) {
+          note.innerHTML = '<span style="color:#fcd34d;">Enabled in Settings but reconnecting. Toggle it OFF/ON if needed.</span>';
+        } else {
+          note.innerHTML = '<span style="color:#fcd34d;">Disabled.</span> ' + escapeHtml(data.requiredSetup || "Enable in Android Accessibility Settings.");
+        }
+      } catch (e) {}
+    }, function() {});
+  }
+  function sendAccessibilityAction(action, targetText) {
+    var note = el("a11yNoteLabel");
+    var body = "action=" + encodeURIComponent(action || "");
+    if (targetText) {
+      body += "&text=" + encodeURIComponent(targetText);
+    }
+    xhrRequest("POST", "/api/accessibility/action", body, "application/x-www-form-urlencoded", function(text) {
+      try {
+        var data = JSON.parse(text);
+        if (note) {
+          note.innerHTML = '<span style="color:#86efac;">' + escapeHtml(data.message || ("Executed " + action)) + '</span>';
+        }
+        setStatus(data.message || ("Accessibility: " + action));
+      } catch (e) {
+        setStatus("Accessibility action sent.");
+      }
+    }, function(code, respText) {
+      var msg = "Accessibility unavailable (HTTP " + code + ").";
+      var setup = "";
+      try {
+        var err = JSON.parse(respText);
+        if (err.reason) { msg = err.reason; }
+        if (err.requiredSetup) { setup = err.requiredSetup; }
+      } catch (e2) {
+        msg = extractErrorText(respText, msg);
+      }
+      if (note) {
+        note.innerHTML = '<span style="color:#fca5a5;">' + escapeHtml(msg) + '</span>' + (setup ? ('<br>' + escapeHtml(setup)) : '');
+      }
+      setStatus(msg);
+    });
+  }
+  function appendAiMessage(cls, text, toolName) {
+    var box = el("aiChatLog");
+    if (!box) { return; }
+    var div = document.createElement("div");
+    div.className = "ai-msg " + cls;
+    var html = "";
+    if (toolName && toolName !== "none") {
+      html += '<span class="ai-tool-tag">TOOL: ' + escapeHtml(toolName) + '</span><br>';
+    }
+    html += escapeHtml(text || "");
+    div.innerHTML = html;
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  }
+  function showAiConfirmation(token, summary) {
+    pendingAiConfirmToken = token || "";
+    var box = el("aiConfirmBox");
+    var txt = el("aiConfirmText");
+    if (box && txt) {
+      txt.innerHTML = escapeHtml(summary || "Confirm this action?");
+      box.style.display = pendingAiConfirmToken ? "block" : "none";
+    }
+  }
+  function switchAiSubTab(mode) {
+    aiSubTab = (mode === "actions") ? "actions" : "chat";
+    var chatPanel = el("aiSubChatPanel");
+    var actPanel = el("aiSubActionsPanel");
+    var chatBtn = el("aiSubChatBtn");
+    var actBtn = el("aiSubActionsBtn");
+    if (chatPanel) { chatPanel.style.display = (aiSubTab === "chat") ? "block" : "none"; }
+    if (actPanel) { actPanel.style.display = (aiSubTab === "actions") ? "block" : "none"; }
+    if (chatBtn) { chatBtn.className = (aiSubTab === "chat") ? "ai-subtab-btn active" : "ai-subtab-btn"; }
+    if (actBtn) { actBtn.className = (aiSubTab === "actions") ? "ai-subtab-btn active" : "ai-subtab-btn"; }
+  }
+  function appendAiPureMessage(cls, text) {
+    var box = el("aiPureChatLog");
+    if (!box) { return; }
+    var div = document.createElement("div");
+    div.className = "ai-msg " + cls;
+    div.innerHTML = escapeHtml(text || "");
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  }
+  function sendAiPureChat() {
+    if (aiPureChatBusy) { return; }
+    var input = el("aiPureChatInput");
+    var sendBtn = el("aiPureChatSendBtn");
+    var badge = el("aiStatusBadge");
+    if (!input) { return; }
+    var msg = (input.value || "").replace(/^\s+|\s+$/g, "");
+    if (!msg) { return; }
+    appendAiPureMessage("ai-msg-user", msg);
+    input.value = "";
+    aiPureChatBusy = true;
+    if (sendBtn) { sendBtn.disabled = true; }
+    if (badge) { badge.innerHTML = "THINKING..."; badge.className = "player-badge playing"; }
+    var body = "message=" + encodeURIComponent(msg) + "&history=" + encodeURIComponent(JSON.stringify(aiPureChatHistory));
+    xhrRequest("POST", "/api/ai/chat", body, "application/x-www-form-urlencoded", function(text) {
+      aiPureChatBusy = false;
+      if (sendBtn) { sendBtn.disabled = false; }
+      if (badge) { badge.innerHTML = "READY"; badge.className = "player-badge"; }
+      try {
+        var data = JSON.parse(text);
+        var reply = data.reply || data.reason || data.error || "No response.";
+        if (data.ok) {
+          aiPureChatHistory.push({ role: "user", text: msg });
+          aiPureChatHistory.push({ role: "model", text: reply });
+          if (aiPureChatHistory.length > 16) {
+            aiPureChatHistory = aiPureChatHistory.slice(aiPureChatHistory.length - 16);
+          }
+          appendAiPureMessage("ai-msg-bot", reply);
+        } else {
+          appendAiPureMessage("ai-msg-err", reply);
+        }
+      } catch (e) {
+        appendAiPureMessage("ai-msg-err", "Unexpected chat response.");
+      }
+    }, function(code, respText) {
+      aiPureChatBusy = false;
+      if (sendBtn) { sendBtn.disabled = false; }
+      if (badge) { badge.innerHTML = "READY"; badge.className = "player-badge"; }
+      appendAiPureMessage("ai-msg-err", extractErrorText(respText, "Chat failed (HTTP " + code + ")."));
+    });
+  }
+  function sendAiCommand(overridePrompt) {
+    if (aiBusy) { return; }
+    var input = el("aiPromptInput");
+    var sendBtn = el("aiSendBtn");
+    var badge = el("aiStatusBadge");
+    if (!input && !overridePrompt) { return; }
+    var prompt = overridePrompt ? String(overridePrompt) : (input.value || "");
+    prompt = prompt.replace(/^\s+|\s+$/g, "");
+    if (!prompt) { return; }
+    appendAiMessage("ai-msg-user", prompt, "");
+    if (input && !overridePrompt) { input.value = ""; }
+    aiBusy = true;
+    showAiConfirmation("", "");
+    if (sendBtn) { sendBtn.disabled = true; }
+    if (badge) { badge.innerHTML = "THINKING..."; badge.className = "player-badge playing"; }
+    var body = "prompt=" + encodeURIComponent(prompt) + "&path=" + encodeURIComponent(currentPath || "/") + driveQuerySuffix();
+    xhrRequest("POST", "/api/ai/command", body, "application/x-www-form-urlencoded", function(text) {
+      aiBusy = false;
+      if (sendBtn) { sendBtn.disabled = false; }
+      if (badge) { badge.innerHTML = "READY"; badge.className = "player-badge"; }
+      try {
+        var data = JSON.parse(text);
+        var reply = data.reply || data.reason || data.error || "Done.";
+        if (data.requiredSetup) {
+          reply += "\nSetup: " + data.requiredSetup;
+        }
+        appendAiMessage(data.ok ? "ai-msg-bot" : "ai-msg-err", reply, data.tool || "");
+        if (data.requiresConfirmation && data.confirmationToken) {
+          showAiConfirmation(data.confirmationToken, data.confirmationSummary || reply);
+        }
+        if (data.tool === "toggle_torch" || data.tool === "set_volume") {
+          pollHostStatus();
+        }
+        if (data.tool === "list_drives") {
+          loadDrives();
+        }
+      } catch (e) {
+        appendAiMessage("ai-msg-err", "Unexpected response from assistant.", "");
+      }
+    }, function(code, respText) {
+      aiBusy = false;
+      if (sendBtn) { sendBtn.disabled = false; }
+      if (badge) { badge.innerHTML = "READY"; badge.className = "player-badge"; }
+      var msg = extractErrorText(respText, "Assistant request failed (HTTP " + code + ").");
+      appendAiMessage("ai-msg-err", msg, "");
+    });
+  }
+  function respondAiConfirmation(approve) {
+    if (!pendingAiConfirmToken) {
+      showAiConfirmation("", "");
+      return;
+    }
+    var tok = pendingAiConfirmToken;
+    showAiConfirmation("", "");
+    var body = "token=" + encodeURIComponent(tok) + "&approve=" + (approve ? "1" : "0");
+    xhrRequest("POST", "/api/ai/confirm", body, "application/x-www-form-urlencoded", function(text) {
+      try {
+        var data = JSON.parse(text);
+        appendAiMessage(data.ok ? "ai-msg-bot" : "ai-msg-err", data.reply || "Processed confirmation.", data.tool || "");
+        if (data.confirmed && (data.tool === "delete_file" || data.tool === "move_file")) {
+          loadDirectory(currentPath, currentQuery);
+          refreshStats();
+          if (data.tool === "move_file") {
+            loadDrives();
+          }
+        }
+      } catch (e) {
+        appendAiMessage("ai-msg-bot", "Confirmation processed.", "");
+      }
+    }, function(code, respText) {
+      appendAiMessage("ai-msg-err", extractErrorText(respText, "Confirmation failed (HTTP " + code + ")."), "");
+    });
+  }
+  if (el("diagRefreshBtn")) {
+    el("diagRefreshBtn").onclick = function() { pollDiagnostics(); };
+  }
+  if (el("a11yBackBtn")) {
+    el("a11yBackBtn").onclick = function() { sendAccessibilityAction("back", ""); };
+  }
+  if (el("a11yHomeBtn")) {
+    el("a11yHomeBtn").onclick = function() { sendAccessibilityAction("home", ""); };
+  }
+  if (el("a11yRecentsBtn")) {
+    el("a11yRecentsBtn").onclick = function() { sendAccessibilityAction("recents", ""); };
+  }
+  if (el("a11yNotifBtn")) {
+    el("a11yNotifBtn").onclick = function() { sendAccessibilityAction("notifications", ""); };
+  }
+  if (el("a11yClickBtn")) {
+    el("a11yClickBtn").onclick = function() {
+      var inp = el("a11yClickInput");
+      var txt = inp ? (inp.value || "").replace(/^\s+|\s+$/g, "") : "";
+      if (!txt) { setStatus("Enter a button or label text to tap."); return; }
+      sendAccessibilityAction("click", txt);
+    };
+  }
+  if (el("aiSubChatBtn")) {
+    el("aiSubChatBtn").onclick = function() { switchAiSubTab("chat"); };
+  }
+  if (el("aiSubActionsBtn")) {
+    el("aiSubActionsBtn").onclick = function() { switchAiSubTab("actions"); };
+  }
+  if (el("aiPureChatSendBtn")) {
+    el("aiPureChatSendBtn").onclick = function() { sendAiPureChat(); };
+  }
+  if (el("aiPureChatInput")) {
+    el("aiPureChatInput").onkeydown = function(evt) {
+      evt = evt || window.event;
+      if ((evt.keyCode || evt.which) === 13) {
+        if (evt.preventDefault) { evt.preventDefault(); }
+        sendAiPureChat();
+      }
+    };
+  }
+  if (el("aiNewChatBtn")) {
+    el("aiNewChatBtn").onclick = function() {
+      aiPureChatHistory = [];
+      var box = el("aiPureChatLog");
+      if (box) {
+        box.innerHTML = '<div class="ai-msg ai-msg-bot">Started a new conversation. Ask anything!</div>';
+      }
+    };
+  }
+  if (el("aiSendBtn")) {
+    el("aiSendBtn").onclick = function() { sendAiCommand(""); };
+  }
+  if (el("aiPromptInput")) {
+    el("aiPromptInput").onkeydown = function(evt) {
+      evt = evt || window.event;
+      if ((evt.keyCode || evt.which) === 13) {
+        if (evt.preventDefault) { evt.preventDefault(); }
+        sendAiCommand("");
+      }
+    };
+  }
+  if (el("aiClearBtn")) {
+    el("aiClearBtn").onclick = function() {
+      var box = el("aiChatLog");
+      if (box) {
+        box.innerHTML = '<div class="ai-msg ai-msg-bot">Action log cleared. Ask anything about your host device or files.</div>';
+      }
+      showAiConfirmation("", "");
+    };
+  }
+  if (el("aiConfirmYesBtn")) {
+    el("aiConfirmYesBtn").onclick = function() { respondAiConfirmation(true); };
+  }
+  if (el("aiConfirmNoBtn")) {
+    el("aiConfirmNoBtn").onclick = function() { respondAiConfirmation(false); };
+  }
   el("heroOpenFilesBtn").onclick = function() { switchTab("files"); };
   el("heroCopyPathBtn").onclick = function() { switchTab("files"); };
   el("heroGoControlsBtn").onclick = function() { switchTab("controls"); };
@@ -7700,11 +8886,51 @@ object WebUiTemplate {
   if (el("batchClearBtn")) {
     el("batchClearBtn").onclick = clearBatchSelection;
   }
+  if (el("batchCopyBtn")) {
+    el("batchCopyBtn").onclick = function() {
+      var sel = getSelectedBatchPaths();
+      openMoveModal(sel, "Copy " + sel.length + " Selected Item(s)", "copy");
+    };
+  }
+  if (el("batchMoveBtn")) {
+    el("batchMoveBtn").onclick = function() {
+      var sel = getSelectedBatchPaths();
+      openMoveModal(sel, "Move " + sel.length + " Selected Item(s)", "move");
+    };
+  }
   if (el("batchZipBtn")) {
     el("batchZipBtn").onclick = submitBatchZip;
   }
   if (el("batchDeleteBtn")) {
     el("batchDeleteBtn").onclick = performBatchDelete;
+  }
+  if (el("refreshDrivesBtn")) {
+    el("refreshDrivesBtn").onclick = function() {
+      setStatus("Refreshing storage drives...");
+      loadDrives(function() { setStatus("Storage drives refreshed."); });
+    };
+  }
+  if (el("moveCancelBtn")) {
+    el("moveCancelBtn").onclick = closeMoveModal;
+  }
+  if (el("moveConfirmBtn")) {
+    el("moveConfirmBtn").onclick = submitMove;
+  }
+  if (el("movePickerMkdirBtn")) {
+    el("movePickerMkdirBtn").onclick = createPickerFolder;
+  }
+  if (el("movePickerUpBtn")) {
+    el("movePickerUpBtn").onclick = function() {
+      if (!pickerPath || pickerPath === "/") { return; }
+      var idx = pickerPath.lastIndexOf("/");
+      var parent = idx > 0 ? pickerPath.substring(0, idx) : "/";
+      loadMovePickerDirs(pickerDriveId, parent);
+    };
+  }
+  if (el("moveDestDriveSelect")) {
+    el("moveDestDriveSelect").onchange = function() {
+      loadMovePickerDirs(el("moveDestDriveSelect").value || "internal", "/");
+    };
   }
   if (el("batchHeaderChk")) {
     el("batchHeaderChk").onclick = function() {
@@ -7868,6 +9094,34 @@ object WebUiTemplate {
           openViewer(node.getAttribute("data-path"), node.getAttribute("data-name"));
           return;
         }
+        var drivePick = node.getAttribute("data-drive-id");
+        if (drivePick) {
+          selectDrive(drivePick);
+          return;
+        }
+        var pickerDir = node.getAttribute("data-picker-dir");
+        if (pickerDir) {
+          loadMovePickerDirs(pickerDriveId, pickerDir);
+          return;
+        }
+        var aiQuick = node.getAttribute("data-ai-quick");
+        if (aiQuick) {
+          switchAiSubTab("actions");
+          sendAiCommand(aiQuick);
+          return;
+        }
+        if (node.getAttribute("data-copy") === "1") {
+          var cpPath = node.getAttribute("data-path");
+          var cpName = node.getAttribute("data-name") || cpPath;
+          openMoveModal([cpPath], 'Copy "' + cpName + '"', "copy");
+          return;
+        }
+        if (node.getAttribute("data-move") === "1") {
+          var mvPath = node.getAttribute("data-path");
+          var mvName = node.getAttribute("data-name") || mvPath;
+          openMoveModal([mvPath], 'Move "' + mvName + '"', "move");
+          return;
+        }
         if (node.getAttribute("data-rename") === "1") {
           performRename(node.getAttribute("data-path"), node.getAttribute("data-name"));
           return;
@@ -7953,12 +9207,14 @@ object WebUiTemplate {
     loadDirectory(currentPath, "");
   }
   refreshStats();
+  loadDrives();
   pollAudioStatus();
   pollHostStatus();
   pollPhoneStatus();
   pollBtStatus();
   pollNotifications();
   pollAdminStatus();
+  pollDiagnostics();
   window.setInterval(pollAudioStatus, 1500);
   window.setInterval(pollHostStatus, 3000);
   window.setInterval(refreshStats, 5000);
@@ -7967,12 +9223,18 @@ object WebUiTemplate {
     if (activeTab === "overview") {
       pollAdminStatus();
     }
+    if (activeTab === "files" || activeTab === "diagnostics") {
+      loadDrives();
+    }
     if (activeTab === "phonebt" || btScanningCache) {
       pollPhoneStatus();
       pollBtStatus();
     }
     if (activeTab === "alerts") {
       pollNotifications();
+    }
+    if (activeTab === "diagnostics") {
+      pollDiagnostics();
     }
   }, 3000);
 })();
