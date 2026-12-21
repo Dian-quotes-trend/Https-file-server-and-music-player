@@ -72,7 +72,7 @@ object GeminiAssistantManager {
 
   private val actionPlanSchema = Schema.obj(
     properties = mapOf(
-      "reply" to Schema.string(description = "Brief natural-language response for the user on iPad 2"),
+      "reply" to Schema.string(description = "Brief natural-language response for the user in their browser"),
       "tool" to Schema.enumeration(
         values = listOf(
           "none",
@@ -123,7 +123,7 @@ object GeminiAssistantManager {
   )
 
   private val systemPromptText = """
-    You are the optional LAN FileBox host assistant running on an Android phone controlled from an iPad 2 Safari browser.
+    You are the optional LAN FileBox host assistant running on an Android phone controlled from a web browser on the local network.
     Respond concisely and pick AT MOST ONE tool from the schema to fulfill the user's request.
     Use 'delete_file' only when the user explicitly requests deleting a file/folder.
     Use 'move_file' only when the user explicitly requests moving a file/folder to another folder or drive.
@@ -238,8 +238,8 @@ object GeminiAssistantManager {
     }
 
     val prompt = buildString {
-      append("You are Gemini, a helpful conversational assistant inside LAN FileBox on an iPad 2 Safari browser. ")
-      append("Reply clearly and concisely in plain text suitable for a compact tablet screen. ")
+      append("You are Gemini, a helpful conversational assistant inside LAN FileBox on a web browser. ")
+      append("Reply clearly and concisely in plain text suitable for any screen size. ")
       append("This is Chat mode only—do not claim you modified files or toggled phone settings; tell the user to switch to the Actions sub-tab for device commands.\n")
       if (historyLines.isNotEmpty()) {
         append("\nRecent conversation:\n")
@@ -746,7 +746,7 @@ object GeminiAssistantManager {
         .put("reply", "'${file.name}' is empty.")
         .toString()
     }
-    val prompt = "Summarize this bounded excerpt (first ${excerpt.length} chars) of '${file.name}' concisely for an iPad 2 screen. User request: $userPrompt\n\n$excerpt"
+    val prompt = "Summarize this bounded excerpt (first ${excerpt.length} chars) of '${file.name}' concisely for a web browser screen. User request: $userPrompt\n\n$excerpt"
     return runTextInference("summarize_text_file", prompt)
   }
 

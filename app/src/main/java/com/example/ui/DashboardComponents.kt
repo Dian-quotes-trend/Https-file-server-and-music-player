@@ -228,7 +228,7 @@ fun ServerHeroCard(
           ) {
             Column(modifier = Modifier.padding(14.dp)) {
               Text(
-                text = if (isRunning) "IPAD 2 SAFARI URL" else "PREVIEW LAN URL",
+                text = if (isRunning) "WEB PORTAL URL" else "PREVIEW LAN URL",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -460,7 +460,7 @@ fun QrCodePanel(url: String) {
         style = MaterialTheme.typography.titleMedium,
       )
       Text(
-        text = "Type the URL above into Safari on your iPad 2 (iOS 9.3.5), or scan this QR code from a camera-equipped device on the same Wi-Fi.",
+        text = "Type the URL above into any browser on a laptop, TV, tablet, or phone, or scan this QR code on the same Wi-Fi.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )
@@ -1004,7 +1004,7 @@ fun SetupInstructionsCard(
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           Text(
-            text = "1. Connect both your Android host device and iPad 2 (iOS 9.3.5) to the same Wi-Fi network (or Android Wi-Fi hotspot).",
+            text = "1. Connect both your Android host device and your laptop, TV, tablet, or phone to the same Wi-Fi network (or Android Wi-Fi hotspot).",
             style = MaterialTheme.typography.bodyMedium,
           )
           Text(
@@ -1012,11 +1012,11 @@ fun SetupInstructionsCard(
             style = MaterialTheme.typography.bodyMedium,
           )
           Text(
-            text = "3. Tap Start Server, then open Safari on the iPad 2 and enter: $activeUrl",
+            text = "3. Tap Start Server, then open any web browser on your other device and enter: $activeUrl",
             style = MaterialTheme.typography.bodyMedium,
           )
           Text(
-            text = "4. Add the portal to your iPad Home Screen from Safari Share for instant one-tap access.",
+            text = "4. Bookmark the portal or add it to your Home Screen for instant one-tap access across any screen.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -1247,7 +1247,7 @@ fun HostAudioPlayerCard(
       }
 
       Text(
-        text = audio.trackName.ifBlank { "No track playing (controllable from iPad Web UI)" },
+        text = audio.trackName.ifBlank { "No track playing (controllable from Web UI)" },
         style = MaterialTheme.typography.bodyLarge,
         fontWeight = FontWeight.Medium,
         maxLines = 1,
@@ -1408,7 +1408,7 @@ fun HostUtilitiesCard(
       }
 
       Text(
-        text = "Control flashlight, ring/vibrate alerts, stream volumes, ringer mode, Wi-Fi clipboard sync, TTS, screen awake, and camera snapshots from your iPad browser.",
+        text = "Control flashlight, ring/vibrate alerts, stream volumes, ringer mode, Wi-Fi clipboard sync, TTS, screen awake, and camera snapshots from any browser.",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
       )

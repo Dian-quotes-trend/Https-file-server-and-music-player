@@ -2022,7 +2022,7 @@ class FileServerEngineTest {
     assertTrue(html.contains("id=\"volProfileNightBtn\""))
     assertTrue(html.contains("id=\"volProfileNormalBtn\""))
     assertTrue(html.contains("id=\"volProfileLoudBtn\""))
-    assertTrue(html.contains("iPad UI"))
+    assertTrue(html.contains("Browser UI"))
     assertTrue(html.contains("alertsReplyDrafts"))
     assertTrue(html.contains("isAlertsReplyFocused"))
     assertTrue(html.contains("mediaResumeMap"))

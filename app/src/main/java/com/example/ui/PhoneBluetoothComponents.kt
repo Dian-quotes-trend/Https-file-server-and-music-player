@@ -737,7 +737,7 @@ fun HostContactsCard(
 
       if (contacts.isEmpty()) {
         Text(
-          text = "No contacts saved yet. Add contacts here or from your iPad Web UI.",
+          text = "No contacts saved yet. Add contacts here or from your Web UI.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

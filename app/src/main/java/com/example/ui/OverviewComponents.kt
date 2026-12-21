@@ -941,7 +941,7 @@ fun QuickActionsSection(
             testTag = "quick_action_browser",
             icon = Icons.Outlined.FolderOpen,
             title = "Web browser",
-            subtitle = if (isRunning) "Open iPad portal" else "Preview portal",
+            subtitle = if (isRunning) "Open web portal" else "Preview portal",
             onClick = onOpenLocalBrowser,
           )
         },
@@ -981,7 +981,7 @@ fun QuickActionsSection(
             testTag = "quick_action_guide",
             icon = Icons.Outlined.HelpOutline,
             title = "Setup guide",
-            subtitle = "iPad 2 Safari tips",
+            subtitle = "Any browser tips",
             onClick = onOpenSetupGuide,
           )
         },

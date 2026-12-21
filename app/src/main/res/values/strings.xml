@@ -22,7 +22,7 @@
     <string name="label_wifi_lock">High-Perf Wi-Fi Lock</string>
     <string name="desc_wifi_lock">Prevent Wi-Fi radio sleep during transfers</string>
     <string name="section_permissions">Storage &amp; System Access</string>
-    <string name="section_setup_guide">iPad 2 Safari Setup Guide</string>
+    <string name="section_setup_guide">Web Browser Setup Guide</string>
     <string name="notification_channel_name">HTTP File Server</string>
     <string name="notification_channel_desc">Shows local HTTP file server status and address</string>
     <string name="cd_copy_url">Copy server URL to clipboard</string>
@@ -68,10 +68,10 @@
     <string name="label_location_access">GPS Location Access</string>
     <string name="label_write_settings">Modify System Settings</string>
     <string name="accessibility_service_label">LAN FileBox Remote Navigation Bridge</string>
-    <string name="accessibility_service_description">Optional elevated bridge allowing authorized LAN browsers (like your iPad 2) to trigger Back, Home, Recents, and targeted button clicks remotely. Does not log keystrokes or send screen contents externally.</string>
+    <string name="accessibility_service_description">Optional elevated bridge allowing authorized LAN browsers (laptop, TV, tablet, or phone) to trigger Back, Home, Recents, and targeted button clicks remotely. Does not log keystrokes or send screen contents externally.</string>
     <string name="label_accessibility_bridge">Accessibility Remote Bridge</string>
     <string name="label_gemini_enabled">Enable Gemini AI Assistant</string>
-    <string name="desc_gemini_enabled">Uses keyless Firebase AI Logic (no API key needed). When OFF, zero cloud AI calls are made and the Assistant tab stays hidden in the iPad Web UI.</string>
+    <string name="desc_gemini_enabled">Uses keyless Firebase AI Logic (no API key needed). When OFF, zero cloud AI calls are made and the Assistant tab stays hidden in the Web UI.</string>
     <string name="section_ai_assistant">Optional Gemini AI Assistant</string>
     <string name="brand_website">diansybextech.com</string>
     <string name="label_website">Website</string>
@@ -84,13 +84,13 @@
     <string name="walkthrough_done">Done</string>
     <string name="walkthrough_step_format">%1$d / %2$d</string>
     <string name="walkthrough_page1_title">Turn This Device into a Local File &amp; Media Hub</string>
-    <string name="walkthrough_page1_body">LAN FileBox serves your internal storage and attached USB OTG or SD drives straight over Wi-Fi or hotspot—built to run smoothly on iPad 2 Safari and modern browsers.</string>
+    <string name="walkthrough_page1_body">LAN FileBox serves your internal storage and attached USB OTG or SD drives straight over Wi-Fi or hotspot—built to run smoothly on any browser, from laptops and smart TVs to tablets and older Safari devices.</string>
     <string name="walkthrough_page2_title">Essential Permissions</string>
     <string name="walkthrough_page2_body">Grant these three items so the server can read drives, stay visible while running, and keep working when the screen locks.</string>
     <string name="walkthrough_page3_title">Optional Remote Bridges</string>
     <string name="walkthrough_page3_body">Enable only what you plan to control from your browser. You can change any of these later in Settings → Access.</string>
     <string name="walkthrough_page3_ai_note">Gemini AI Assistant stays OFF by default for 100% local mode. Turn it on anytime under Settings → Server.</string>
-    <string name="walkthrough_page4_title">Connect from iPad 2 or Any Browser</string>
+    <string name="walkthrough_page4_title">Connect from Any Browser or Screen</string>
     <string name="walkthrough_page4_body">Open Safari, Chrome, or Firefox on another device connected to the same Wi-Fi or hotspot and enter your server address below.</string>
     <string name="walkthrough_no_lan_ip_hint">Tip: Connect to Wi-Fi or turn on Hotspot so other devices can reach your phone on the network.</string>
     <string name="walkthrough_status_granted">Granted</string>

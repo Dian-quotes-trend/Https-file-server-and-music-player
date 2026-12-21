@@ -339,7 +339,7 @@ private fun WalkthroughOverviewPage() {
   WalkthroughFeatureTile(
     icon = Icons.Outlined.PlayCircle,
     title = "Smooth Video & Audio Streaming",
-    subtitle = "HTTP Range streaming lets you seek videos and play music smoothly—tuned for iPad 2 Safari.",
+    subtitle = "HTTP Range streaming lets you seek videos and play music smoothly on modern and legacy browsers alike.",
   )
   WalkthroughFeatureTile(
     icon = Icons.Outlined.Lock,
@@ -584,7 +584,7 @@ private fun WalkthroughConnectPage(
   WalkthroughStepCard(
     step = "1",
     title = "Join the same Wi-Fi or Hotspot",
-    subtitle = "Connect your iPad 2, laptop, or second phone to the same network as this device.",
+    subtitle = "Connect your laptop, smart TV, tablet, or second phone to the same network as this device.",
   )
   WalkthroughStepCard(
     step = "2",

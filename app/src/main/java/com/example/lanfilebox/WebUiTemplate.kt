@@ -3665,7 +3665,7 @@ object WebUiTemplate {
             <div class="explorer-head-right">
               <span class="audio-target-group">
                 <span class="audio-target-lbl">Audio:</span>
-                <button type="button" class="btn btn-sm btn-slate" id="audioTargetBrowserBtn">iPad UI</button>
+                <button type="button" class="btn btn-sm btn-slate" id="audioTargetBrowserBtn">Browser UI</button>
                 <button type="button" class="btn btn-sm btn-active" id="audioTargetHostBtn">Host</button>
               </span>
               <button type="button" class="btn btn-sm btn-active" id="viewListBtn">List</button>
@@ -3714,7 +3714,7 @@ object WebUiTemplate {
           <div class="player-head-right">
             <span class="audio-target-group">
               <span class="audio-target-lbl">Play in:</span>
-              <button type="button" class="btn btn-sm btn-slate" id="ctrlAudioTargetBrowserBtn">iPad UI</button>
+              <button type="button" class="btn btn-sm btn-slate" id="ctrlAudioTargetBrowserBtn">Browser UI</button>
               <button type="button" class="btn btn-sm btn-active" id="ctrlAudioTargetHostBtn">Host</button>
             </span>
             <span class="vol-group">
@@ -3870,7 +3870,7 @@ object WebUiTemplate {
             <div class="util-col-right">
               <div class="util-well">
                 <div class="util-label">Shared Wi-Fi Clipboard Sync</div>
-                <textarea id="clipboardInput" class="txt-input" rows="2" placeholder="Paste or pull clipboard text between iPad and host..."></textarea>
+                <textarea id="clipboardInput" class="txt-input" rows="2" placeholder="Paste or pull clipboard text between browser and host..."></textarea>
                 <div style="margin-top:6px;">
                   <button type="button" class="btn btn-sm btn-slate" id="pullClipBtn">Pull from Host</button>
                   <button type="button" class="btn btn-sm" id="pushClipBtn">Push to Host</button>
@@ -4021,7 +4021,7 @@ object WebUiTemplate {
 
             <div class="phone-audio-banner">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" style="vertical-align:middle;margin-right:5px;"><path d="M6.6 10.8a15.1 15.1 0 006.6 6.6l2.2-2.2a1 1 0 011-.24c1.12.37 2.33.57 3.6.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.27.2 2.48.57 3.6a1 1 0 01-.25 1l-2.22 2.2z" stroke="#86efac" stroke-width="2"/></svg>
-              Call audio stays on host phone (not streamed to iPad)
+              Call audio stays on host phone (not streamed to browser)
             </div>
 
             <div class="sim-bar" id="simSelectorBar">
@@ -4398,7 +4398,7 @@ object WebUiTemplate {
       <tr>
         <td class="mini-info-cell">
           <div class="mini-title-line">
-            <span class="player-badge playing" id="miniModeBadge" style="margin-right:6px;">IPAD UI</span>
+            <span class="player-badge playing" id="miniModeBadge" style="margin-right:6px;">BROWSER UI</span>
             <span id="miniTrackName">No track selected</span>
           </div>
           <div class="mini-meta-line">
@@ -5152,7 +5152,7 @@ object WebUiTemplate {
           }
         }
         if (kind === "audio") {
-          actions += '<button type="button" class="btn btn-sm btn-green" data-audio-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + (audioPlaybackTarget === "browser" ? "Play (iPad UI)" : "Play on Host") + '</button>';
+          actions += '<button type="button" class="btn btn-sm btn-green" data-audio-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + (audioPlaybackTarget === "browser" ? "Play (Browser UI)" : "Play on Host") + '</button>';
         } else if (kind === "video" || kind === "image" || kind === "pdf" || kind === "text") {
           openLabel = (kind === "video") ? "Play" : "View";
           actions += '<button type="button" class="btn btn-sm btn-green" data-open="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + openLabel + '</button>';
@@ -6292,7 +6292,7 @@ object WebUiTemplate {
     var hint = el("filesAudioHint");
     if (hint) {
       hint.innerHTML = isBrowser
-        ? "Tap folder to open &bull; Tap audio to play in iPad UI mini-player"
+        ? "Tap folder to open &bull; Tap audio to play in Browser UI mini-player"
         : "Tap folder to open &bull; Tap audio to play on host";
     }
     updateMiniPlayerUi();
@@ -6310,7 +6310,7 @@ object WebUiTemplate {
       renderGridItems(currentItemsCache);
     }
     setStatus(audioPlaybackTarget === "browser"
-      ? "Audio will play in the persistent iPad UI mini-player."
+      ? "Audio will play in the persistent Browser UI mini-player."
       : "Audio will play on the host device.");
   }
   function buildUiAudioQueueFromFolder(startPath, startName) {
@@ -6373,7 +6373,7 @@ object WebUiTemplate {
     if (aud.load) { try { aud.load(); } catch (e) {} }
     if (aud.play) { try { aud.play(); } catch (e) {} }
     updateMiniPlayerUi();
-    setStatus("Playing in iPad UI: " + uiAudioName);
+    setStatus("Playing in Browser UI: " + uiAudioName);
   }
   function stepUiAudio(delta, fromAutoEnd) {
     if (!uiAudioQueue || uiAudioQueue.length === 0) { return; }
@@ -6424,9 +6424,9 @@ object WebUiTemplate {
         uiSleepEndsAtMs = (new Date()).getTime() + (m * 60000);
         uiSleepTimerHandle = window.setTimeout(function() {
           stopUiAudio();
-          setStatus("Sleep timer ended — stopped iPad UI audio.");
+          setStatus("Sleep timer ended — stopped Browser UI audio.");
         }, m * 60000);
-        setStatus("iPad UI sleep timer set for " + m + " min.");
+        setStatus("Browser UI sleep timer set for " + m + " min.");
       } else {
         setStatus("Sleep timer turned off.");
       }
@@ -6488,7 +6488,7 @@ object WebUiTemplate {
       var cur = (aud && aud.currentTime) ? aud.currentTime : 0;
       var dur = (aud && aud.duration && !isNaN(aud.duration)) ? aud.duration : 0;
       var playing = aud ? !aud.paused : false;
-      modeBadge.innerHTML = "IPAD UI";
+      modeBadge.innerHTML = "BROWSER UI";
       modeBadge.className = playing ? "player-badge playing" : "player-badge paused";
       trackEl.innerHTML = escapeHtml(uiAudioName || "Audio track");
       timeEl.innerHTML = formatTimeMs(cur * 1000) + " / " + formatTimeMs(dur * 1000);
@@ -6512,7 +6512,7 @@ object WebUiTemplate {
       var hRep = (hs.repeat || "off").toUpperCase();
       repBtn.innerHTML = hRep === "OFF" ? "Rep" : ("Rep:" + hRep);
       repBtn.className = hRep !== "OFF" ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
-      handBtn.innerHTML = "To iPad";
+      handBtn.innerHTML = "To Browser";
       var hDur = hs.durationMs || 0;
       fillEl.style.width = (hDur > 0 ? Math.min(100, Math.round(((hs.positionMs || 0) / hDur) * 100)) : 0) + "%";
     }

@@ -442,7 +442,7 @@ fun OptionalGeminiAssistantCard(
               fontWeight = FontWeight.SemiBold,
             )
             Text(
-              text = if (geminiEnabled) "ON • Assistant tab visible on iPad 2" else "OFF • 100% local / zero AI calls",
+              text = if (geminiEnabled) "ON • Assistant tab visible in Web UI" else "OFF • 100% local / zero AI calls",
               style = MaterialTheme.typography.bodySmall,
               color = if (geminiEnabled) EmeraldOnline else MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -466,7 +466,7 @@ fun OptionalGeminiAssistantCard(
       ) {
         Text(
           text =
-            "Includes dedicated Chat and Actions sub-tabs on the iPad 2. Destructive or external actions (delete, move, reply) always require single-use confirmation.",
+            "Includes dedicated Chat and Actions sub-tabs in the Web UI. Destructive or external actions (delete, move, reply) always require single-use confirmation.",
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.padding(10.dp),
