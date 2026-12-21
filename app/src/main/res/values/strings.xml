@@ -98,4 +98,15 @@
     <string name="walkthrough_status_optional">Optional</string>
     <string name="walkthrough_action_enable">Enable</string>
     <string name="walkthrough_action_manage">Manage</string>
+    <string name="action_grant_saf_drive">Grant Drive Access (USB / SD)</string>
+    <string name="action_grant_access_short">Grant Access</string>
+    <string name="action_revoke_saf_access">Remove Access</string>
+    <string name="action_later">Later</string>
+    <string name="saf_prompt_title">Allow Access to External Drive</string>
+    <string name="saf_prompt_body_format">Android requires a one-time folder permission to read and manage files on %1$s. Tap Grant Access, select the drive, then tap \"Use this folder\" and Allow.</string>
+    <string name="saf_grant_success_format">Access granted for %1$s</string>
+    <string name="saf_grant_failed">Could not save drive permission. Make sure you selected the drive folder and tapped Allow.</string>
+    <string name="saf_revoke_success_format">Removed saved access for %1$s</string>
+    <string name="saf_banner_title_format">%1$s needs folder access</string>
+    <string name="saf_banner_subtitle">Tap to allow reading &amp; writing this drive in Android Files.</string>
 </resources>

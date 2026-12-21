@@ -14,6 +14,7 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkRequest
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
@@ -39,6 +40,7 @@ import com.example.lanfilebox.HostPhoneManager
 import com.example.lanfilebox.HostSmsManager
 import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.LanPinAuthenticator
+import com.example.lanfilebox.SafDriveManager
 import com.example.lanfilebox.ServerAddressAnnouncer
 import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.StorageVolumeRegistry
@@ -369,7 +371,7 @@ class HttpFileServerService : Service() {
         },
         onResolveDriveRoot = { driveId ->
           StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
-            ?.takeIf { it.readable }
+            ?.takeIf { it.readable && it.accessSource != "saf" }
             ?.rootDir
         },
         onDriveStatsJson = { driveId ->
@@ -384,11 +386,143 @@ class HttpFileServerService : Service() {
         },
         onDriveThumbnailGet = { driveId, relPath ->
           val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
-          val target = vol?.let { StorageVolumeRegistry.resolveSafeTarget(it, relPath) }
+          val target =
+            vol?.takeIf { it.accessSource != "saf" }
+              ?.let { StorageVolumeRegistry.resolveSafeTarget(it, relPath) }
           if (target != null && target.exists() && target.isFile) {
             ThumbnailManager.getThumbnailBytes(target, cacheDir)
           } else {
             null
+          }
+        },
+        onDriveListJson = { driveId, relPath, query, dirsOnly ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          val tree =
+            if (vol != null && vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+              Uri.parse(vol.treeUri)
+            } else {
+              null
+            }
+          tree?.let {
+            SafDriveManager.listDirectoryPayloadJson(
+              context = applicationContext,
+              treeUri = it,
+              driveId = vol!!.id,
+              relPathRaw = relPath,
+              query = query,
+              dirsOnly = dirsOnly,
+            )
+          }
+        },
+        onDriveFileStream = { driveId, relPath, rangeHeader, forceDownload, out ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          val tree =
+            if (vol != null && vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+              Uri.parse(vol.treeUri)
+            } else {
+              null
+            }
+          tree?.let {
+            SafDriveManager.streamFileWithRange(
+              context = applicationContext,
+              treeUri = it,
+              relPath = relPath,
+              rangeHeader = rangeHeader,
+              forceDownload = forceDownload,
+              out = out,
+            )
+          }
+        },
+        onDriveZipStream = { driveId, dirRel, out ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          val tree =
+            if (vol != null && vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+              Uri.parse(vol.treeUri)
+            } else {
+              null
+            }
+          if (tree != null) {
+            SafDriveManager.streamFolderAsZip(applicationContext, tree, dirRel, out)
+          } else {
+            false
+          }
+        },
+        onDriveMkdirPost = { driveId, parentRel, name ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          val tree =
+            if (vol != null && vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+              Uri.parse(vol.treeUri)
+            } else {
+              null
+            }
+          if (tree == null) {
+            null
+          } else if (!vol!!.writable) {
+            403 to """{"ok":false,"error":"Drive '${StorageOperations.escapeJson(vol.label)}' is read-only."}"""
+          } else {
+            SafDriveManager.createFolder(applicationContext, tree, parentRel, name)
+          }
+        },
+        onDriveRenamePost = { driveId, targetRel, newName ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          val tree =
+            if (vol != null && vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+              Uri.parse(vol.treeUri)
+            } else {
+              null
+            }
+          if (tree == null) {
+            null
+          } else if (!vol!!.writable) {
+            403 to """{"ok":false,"error":"Drive '${StorageOperations.escapeJson(vol.label)}' is read-only."}"""
+          } else {
+            SafDriveManager.renameTarget(applicationContext, tree, targetRel, newName)
+          }
+        },
+        onDriveDeletePost = { driveId, targetRel ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          val tree =
+            if (vol != null && vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+              Uri.parse(vol.treeUri)
+            } else {
+              null
+            }
+          if (tree == null) {
+            null
+          } else if (!vol!!.writable) {
+            403 to """{"ok":false,"error":"Drive '${StorageOperations.escapeJson(vol.label)}' is read-only."}"""
+          } else {
+            SafDriveManager.deleteTarget(applicationContext, tree, targetRel)
+          }
+        },
+        onDriveBatchZipStream = { driveId, paths, out ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          val tree =
+            if (vol != null && vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+              Uri.parse(vol.treeUri)
+            } else {
+              null
+            }
+          if (tree != null) {
+            SafDriveManager.streamBatchZip(applicationContext, tree, paths, out)
+          } else {
+            false
+          }
+        },
+        onDriveBatchDeletePost = { driveId, paths ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          val tree =
+            if (vol != null && vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+              Uri.parse(vol.treeUri)
+            } else {
+              null
+            }
+          if (tree == null) {
+            null
+          } else if (!vol!!.writable) {
+            403 to """{"ok":false,"error":"Drive '${StorageOperations.escapeJson(vol.label)}' is read-only.","deleted":0,"failed":${paths.size}}"""
+          } else {
+            SafDriveManager.batchDelete(applicationContext, tree, paths)
           }
         },
         onDriveUploadPost = { driveId, relPath, rawBodyStream, contentTypeHeader, contentLength ->
@@ -396,7 +530,17 @@ class HttpFileServerService : Service() {
           if (vol == null) {
             404 to """{"ok":false,"error":"Storage drive is not mounted."}"""
           } else if (!vol.writable) {
-            403 to """{"ok":false,"error":"Drive '${vol.label}' is read-only."}"""
+            403 to """{"ok":false,"error":"Drive '${StorageOperations.escapeJson(vol.label)}' is read-only."}"""
+          } else if (vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+            SafDriveManager.handleMultipartUpload(
+              context = applicationContext,
+              treeUri = Uri.parse(vol.treeUri),
+              initialTargetRel = relPath,
+              stagingDir = cacheDir,
+              rawBodyStream = rawBodyStream,
+              contentTypeHeader = contentTypeHeader,
+              contentLength = contentLength,
+            )
           } else {
             val targetDir = StorageVolumeRegistry.resolveSafeTarget(vol, relPath)
             if (targetDir == null) {
@@ -421,11 +565,24 @@ class HttpFileServerService : Service() {
             srcVol == null ->
               404 to """{"ok":false,"error":"Source drive '${StorageOperations.escapeJson(srcDrive)}' is not mounted.","moved":0,"failed":${paths.size},"items":[]}"""
             !srcVol.readable ->
-              403 to """{"ok":false,"error":"${StorageOperations.escapeJson(srcVol.accessHint.ifBlank { "Grant All Files Access to read '${srcVol.label}'." })}","moved":0,"failed":${paths.size},"items":[]}"""
+              403 to """{"ok":false,"error":"${StorageOperations.escapeJson(srcVol.accessHint.ifBlank { "Grant Drive Access to read '${srcVol.label}'." })}","moved":0,"failed":${paths.size},"items":[]}"""
             dstVol == null ->
               404 to """{"ok":false,"error":"Destination drive '${StorageOperations.escapeJson(dstDrive)}' is not mounted.","moved":0,"failed":${paths.size},"items":[]}"""
             !dstVol.readable ->
-              403 to """{"ok":false,"error":"${StorageOperations.escapeJson(dstVol.accessHint.ifBlank { "Grant All Files Access to write '${dstVol.label}'." })}","moved":0,"failed":${paths.size},"items":[]}"""
+              403 to """{"ok":false,"error":"${StorageOperations.escapeJson(dstVol.accessHint.ifBlank { "Grant Drive Access to write '${dstVol.label}'." })}","moved":0,"failed":${paths.size},"items":[]}"""
+            !srcVol.writable ->
+              403 to """{"ok":false,"error":"Source drive '${StorageOperations.escapeJson(srcVol.label)}' is read-only.","moved":0,"failed":${paths.size},"items":[]}"""
+            !dstVol.writable ->
+              403 to """{"ok":false,"error":"Destination drive '${StorageOperations.escapeJson(dstVol.label)}' is read-only.","moved":0,"failed":${paths.size},"items":[]}"""
+            srcVol.accessSource == "saf" || dstVol.accessSource == "saf" ->
+              SafDriveManager.transferTargets(
+                context = applicationContext,
+                srcVol = srcVol,
+                dstVol = dstVol,
+                destDirRel = destDirRel,
+                paths = paths,
+                isCopy = false,
+              )
             else ->
               StorageOperations.moveTargets(
                 sourceRootDir = srcVol.rootDir,
@@ -445,11 +602,22 @@ class HttpFileServerService : Service() {
             srcVol == null ->
               404 to """{"ok":false,"error":"Source drive '${StorageOperations.escapeJson(srcDrive)}' is not mounted.","copied":0,"failed":${paths.size},"items":[]}"""
             !srcVol.readable ->
-              403 to """{"ok":false,"error":"${StorageOperations.escapeJson(srcVol.accessHint.ifBlank { "Grant All Files Access to read '${srcVol.label}'." })}","copied":0,"failed":${paths.size},"items":[]}"""
+              403 to """{"ok":false,"error":"${StorageOperations.escapeJson(srcVol.accessHint.ifBlank { "Grant Drive Access to read '${srcVol.label}'." })}","copied":0,"failed":${paths.size},"items":[]}"""
             dstVol == null ->
               404 to """{"ok":false,"error":"Destination drive '${StorageOperations.escapeJson(dstDrive)}' is not mounted.","copied":0,"failed":${paths.size},"items":[]}"""
             !dstVol.readable ->
-              403 to """{"ok":false,"error":"${StorageOperations.escapeJson(dstVol.accessHint.ifBlank { "Grant All Files Access to write '${dstVol.label}'." })}","copied":0,"failed":${paths.size},"items":[]}"""
+              403 to """{"ok":false,"error":"${StorageOperations.escapeJson(dstVol.accessHint.ifBlank { "Grant Drive Access to write '${dstVol.label}'." })}","copied":0,"failed":${paths.size},"items":[]}"""
+            !dstVol.writable ->
+              403 to """{"ok":false,"error":"Destination drive '${StorageOperations.escapeJson(dstVol.label)}' is read-only.","copied":0,"failed":${paths.size},"items":[]}"""
+            srcVol.accessSource == "saf" || dstVol.accessSource == "saf" ->
+              SafDriveManager.transferTargets(
+                context = applicationContext,
+                srcVol = srcVol,
+                dstVol = dstVol,
+                destDirRel = destDirRel,
+                paths = paths,
+                isCopy = true,
+              )
             else ->
               StorageOperations.copyTargets(
                 sourceRootDir = srcVol.rootDir,

@@ -5341,7 +5341,7 @@ object WebUiTemplate {
       }
     }
     if (info && info.readable === false) {
-      var msg = info.accessHint || "Grant All Files Access in LAN FileBox on the phone to browse this drive.";
+      var msg = info.accessHint || "Tap Grant Drive Access in LAN FileBox on the phone to browse this drive.";
       setStatus(msg);
       return;
     }

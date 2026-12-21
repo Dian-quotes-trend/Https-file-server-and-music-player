@@ -135,6 +135,7 @@ class LanFileBoxUiTest {
     scrollAndAssertVisible("settings_lazy_list", "screen_awake_switch")
     scrollAndAssertVisible("settings_lazy_list", "storage_drives_card")
     scrollAndAssertVisible("settings_lazy_list", "refresh_drives_button")
+    scrollAndAssertVisible("settings_lazy_list", "drives_grant_saf_button")
     scrollAndAssertVisible("settings_lazy_list", "gemini_assistant_settings_card")
     scrollAndAssertVisible("settings_lazy_list", "gemini_enabled_switch")
     composeTestRule.onNodeWithTag("gemini_enabled_switch").assertIsOff()

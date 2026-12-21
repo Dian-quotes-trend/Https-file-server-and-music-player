@@ -482,6 +482,8 @@ fun StorageDrivesStatusCard(
   onRefresh: () -> Unit,
   allFilesGranted: Boolean = true,
   onGrantAllFilesAccess: (() -> Unit)? = null,
+  onGrantSafDrive: ((StorageVolumeInfo?) -> Unit)? = null,
+  onRevokeSafDrive: ((StorageVolumeInfo) -> Unit)? = null,
 ) {
   OutlinedCard(
     modifier = Modifier.fillMaxWidth().testTag("storage_drives_card"),
@@ -525,6 +527,20 @@ fun StorageDrivesStatusCard(
           Text("Refresh")
         }
       }
+      if (onGrantSafDrive != null) {
+        FilledTonalButton(
+          onClick = { onGrantSafDrive(null) },
+          modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("drives_grant_saf_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Usb,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(stringResource(R.string.action_grant_saf_drive))
+        }
+      }
       if (!allFilesGranted && onGrantAllFilesAccess != null) {
         OutlinedButton(
           onClick = onGrantAllFilesAccess,
@@ -555,8 +571,10 @@ fun StorageDrivesStatusCard(
             }
           val badgeText =
             when {
-              !vol.readable && vol.mountState == "attached" -> "Mounting"
+              !vol.readable && vol.mountState == "attached" -> "Permission Needed"
               !vol.readable -> "Access Needed"
+              vol.hasSafGrant && vol.accessSource == "saf" && vol.writable -> "SAF • Read / Write"
+              vol.hasSafGrant && vol.accessSource == "saf" -> "SAF • Read-Only"
               vol.writable -> "Read / Write"
               else -> "Read-Only"
             }
@@ -612,12 +630,76 @@ fun StorageDrivesStatusCard(
                   color = AmberAccent,
                 )
               }
+              if (!vol.readable && !vol.hasSafGrant && vol.type != StorageVolumeType.INTERNAL && onGrantSafDrive != null) {
+                OutlinedButton(
+                  onClick = { onGrantSafDrive(vol) },
+                  modifier = Modifier.minimumInteractiveComponentSize().testTag("drive_grant_saf_${vol.id}"),
+                ) {
+                  Text(stringResource(R.string.action_grant_access_short))
+                }
+              } else if (vol.hasSafGrant && vol.accessSource == "saf" && onRevokeSafDrive != null) {
+                TextButton(
+                  onClick = { onRevokeSafDrive(vol) },
+                  modifier = Modifier.minimumInteractiveComponentSize().testTag("drive_revoke_saf_${vol.id}"),
+                ) {
+                  Text(stringResource(R.string.action_revoke_saf_access))
+                }
+              }
             }
           }
           if (idx < volumes.lastIndex) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+fun RemovableDriveAccessBanner(
+  volume: StorageVolumeInfo,
+  onGrantAccess: () -> Unit,
+) {
+  OutlinedCard(
+    modifier = Modifier.fillMaxWidth().testTag("removable_drive_access_banner"),
+    shape = RoundedCornerShape(16.dp),
+    colors = CardDefaults.outlinedCardColors(
+      containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+    ),
+    border = BorderStroke(1.dp, AmberAccent.copy(alpha = 0.55f)),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Icon(
+        imageVector =
+          if (volume.type == StorageVolumeType.SD_CARD) Icons.Outlined.SdCard else Icons.Outlined.Usb,
+        contentDescription = null,
+        tint = AmberAccent,
+        modifier = Modifier.size(22.dp),
+      )
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = stringResource(R.string.saf_banner_title_format, volume.label),
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = stringResource(R.string.saf_banner_subtitle),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Button(
+        onClick = onGrantAccess,
+        modifier = Modifier.minimumInteractiveComponentSize().testTag("overview_grant_saf_button"),
+      ) {
+        Text(stringResource(R.string.action_grant_access_short))
       }
     }
   }

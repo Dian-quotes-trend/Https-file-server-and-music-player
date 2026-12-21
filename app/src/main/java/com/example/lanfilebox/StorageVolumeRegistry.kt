@@ -46,6 +46,9 @@ data class StorageVolumeInfo(
   val usedPercent: Int,
   val readable: Boolean = true,
   val accessHint: String = "",
+  val treeUri: String? = null,
+  val hasSafGrant: Boolean = false,
+  val accessSource: String = "file",
 )
 
 object StorageVolumeRegistry {
@@ -148,6 +151,18 @@ object StorageVolumeRegistry {
     }
 
     val allFilesGranted = hasAllFilesAccess(appCtx)
+    val safGrants = SafDriveManager.getValidGrants(appCtx)
+    val matchedGrantUris = HashSet<String>()
+
+    fun matchGrant(driveId: String, uuid: String?, dirName: String?): SafDriveGrant? {
+      val cleanUuid = uuid?.trim().orEmpty()
+      val cleanDir = dirName?.trim().orEmpty()
+      return safGrants.firstOrNull { g ->
+        g.driveId.equals(driveId, ignoreCase = true) ||
+          (cleanUuid.isNotEmpty() && g.uuid.equals(cleanUuid, ignoreCase = true)) ||
+          (cleanDir.isNotEmpty() && g.uuid.equals(cleanDir, ignoreCase = true))
+      }
+    }
 
     // 2. Discover via StorageManager.storageVolumes (API 24+).
     val sm = appCtx.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
@@ -171,13 +186,18 @@ object StorageVolumeRegistry {
           if (volType == StorageVolumeType.USB_OTG) "USB Drive ($suffix)" else "SD Card ($suffix)"
         }
       val id = buildStableDriveId(volType, uuid, dir?.name ?: label)
-      val readable = dir != null && isDirReadable(dir)
+      val fileReadable = dir != null && isDirReadable(dir)
+      val matchedGrant = matchGrant(id, uuid, dir?.name)
+      if (matchedGrant != null) {
+        matchedGrantUris.add(matchedGrant.treeUri)
+      }
+      val readable = fileReadable || matchedGrant != null
+      val accessSource = if (fileReadable) "file" else if (matchedGrant != null) "saf" else "file"
       val hint =
         when {
           readable -> ""
-          !allFilesGranted -> "Grant All Files Access in Settings → Access to browse this drive."
-          dir == null -> "Volume mounted without a direct file path on this Android version."
-          else -> "Access blocked by Android/OEM storage policy. Check All Files Access or re-mount."
+          dir == null -> "Tap 'Grant Drive Access' and select this drive in Android Files to read/write it."
+          else -> "Tap 'Grant Drive Access' and select this drive in Android Files to read/write it."
         }
       val resolvedDir = dir?.canonicalFile ?: File("/storage", uuid ?: "external")
       detected.add(
@@ -190,6 +210,10 @@ object StorageVolumeRegistry {
           isRemovable = vol.isRemovable,
           readable = readable,
           accessHint = hint,
+          treeUri = matchedGrant?.treeUri,
+          hasSafGrant = matchedGrant != null,
+          accessSource = accessSource,
+          safWritable = matchedGrant?.writable == true,
         ),
       )
     }
@@ -206,13 +230,19 @@ object StorageVolumeRegistry {
       if (runCatching { Environment.isExternalStorageEmulated(root) }.getOrDefault(false)) continue
       if (!seenCanonical.add(canon)) continue
       if (!root.exists() || !root.isDirectory) continue
-      val readable = isDirReadable(root)
+      val fileReadable = isDirReadable(root)
       val volType = classifyVolumeType("", root.name, isRemovable = true)
       val label =
         if (volType == StorageVolumeType.USB_OTG) "USB Drive (${root.name})" else "SD Card (${root.name})"
       val id = buildStableDriveId(volType, null, root.name)
+      val matchedGrant = matchGrant(id, null, root.name)
+      if (matchedGrant != null) {
+        matchedGrantUris.add(matchedGrant.treeUri)
+      }
+      val readable = fileReadable || matchedGrant != null
+      val accessSource = if (fileReadable) "file" else if (matchedGrant != null) "saf" else "file"
       val hint =
-        if (readable) "" else "Grant All Files Access in Settings → Access to browse this drive."
+        if (readable) "" else "Tap 'Grant Drive Access' and select this drive in Android Files to read/write it."
       detected.add(
         buildVolumeInfo(
           id = uniqueDriveId(id, detected),
@@ -223,6 +253,10 @@ object StorageVolumeRegistry {
           isRemovable = true,
           readable = readable,
           accessHint = hint,
+          treeUri = matchedGrant?.treeUri,
+          hasSafGrant = matchedGrant != null,
+          accessSource = accessSource,
+          safWritable = matchedGrant?.writable == true,
         ),
       )
     }
@@ -235,16 +269,22 @@ object StorageVolumeRegistry {
         val name = child.name
         if (name in SKIPPED_STORAGE_NAMES || name.startsWith(".")) continue
         if (!child.exists() || !child.isDirectory) continue
-        val readable = isDirReadable(child)
-        if (isMediaRw && !readable) continue
+        val fileReadable = isDirReadable(child)
+        val volType = classifyVolumeType("", name, isRemovable = true)
+        val id = buildStableDriveId(volType, null, name)
+        val matchedGrant = matchGrant(id, null, name)
+        if (isMediaRw && !fileReadable && matchedGrant == null) continue
         val canon = safeCanonicalPath(child) ?: continue
         if (!seenCanonical.add(canon)) continue
-        val volType = classifyVolumeType("", name, isRemovable = true)
+        if (matchedGrant != null) {
+          matchedGrantUris.add(matchedGrant.treeUri)
+        }
+        val readable = fileReadable || matchedGrant != null
+        val accessSource = if (fileReadable) "file" else if (matchedGrant != null) "saf" else "file"
         val label =
           if (volType == StorageVolumeType.USB_OTG) "USB Drive ($name)" else "Removable ($name)"
-        val id = buildStableDriveId(volType, null, name)
         val hint =
-          if (readable) "" else "Grant All Files Access in Settings → Access to browse this drive."
+          if (readable) "" else "Tap 'Grant Drive Access' and select this drive in Android Files to read/write it."
         detected.add(
           buildVolumeInfo(
             id = uniqueDriveId(id, detected),
@@ -255,9 +295,40 @@ object StorageVolumeRegistry {
             isRemovable = true,
             readable = readable,
             accessHint = hint,
+            treeUri = matchedGrant?.treeUri,
+            hasSafGrant = matchedGrant != null,
+            accessSource = accessSource,
+            safWritable = matchedGrant?.writable == true,
           ),
         )
       }
+    }
+
+    // 4.5 Surface any persisted SAF grants not matched to a raw StorageManager/filesystem entry.
+    for (grant in safGrants) {
+      if (grant.treeUri in matchedGrantUris) continue
+      val volType = classifyVolumeType(grant.label, grant.uuid.ifBlank { grant.driveId }, isRemovable = true)
+      val id = uniqueDriveId(grant.driveId.ifBlank { buildStableDriveId(volType, grant.uuid.ifBlank { null }, grant.label) }, detected)
+      detected.add(
+        StorageVolumeInfo(
+          id = id,
+          label = grant.label.ifBlank { if (grant.uuid.isNotBlank()) "USB Drive (${grant.uuid})" else "External Drive" },
+          type = volType,
+          rootDir = File("/storage", grant.uuid.ifBlank { id }),
+          mountState = Environment.MEDIA_MOUNTED,
+          isRemovable = true,
+          writable = grant.writable,
+          totalBytes = 0L,
+          freeBytes = 0L,
+          usedBytes = 0L,
+          usedPercent = 0,
+          readable = true,
+          accessHint = "",
+          treeUri = grant.treeUri,
+          hasSafGrant = true,
+          accessSource = "saf",
+        ),
+      )
     }
 
     // 5. Honest UsbManager check: if a USB Mass Storage device is plugged in but no file path mounted yet, surface it.
@@ -282,9 +353,9 @@ object StorageVolumeRegistry {
             readable = false,
             accessHint =
               if (!allFilesGranted) {
-                "USB device detected. Grant All Files Access, ensure it is mounted in Android Files, then tap Refresh."
+                "Tap 'Grant Drive Access' to pick it in Android Files, or wait a moment for mounting."
               } else {
-                "USB device detected but not mounted as a readable folder yet. Wait a few seconds or unlock/mount it in Android Settings, then tap Refresh."
+                "Tap 'Grant Drive Access' to pick it in Android Files, or wait a few seconds for mounting."
               },
           ),
         )
@@ -347,6 +418,8 @@ object StorageVolumeRegistry {
       .put("isRemovable", v.isRemovable)
       .put("readable", v.readable)
       .put("writable", v.writable)
+      .put("hasSafGrant", v.hasSafGrant)
+      .put("accessSource", v.accessSource)
       .put("accessHint", v.accessHint)
       .put("totalBytes", v.totalBytes)
       .put("freeBytes", v.freeBytes)
@@ -415,6 +488,10 @@ object StorageVolumeRegistry {
     isRemovable: Boolean,
     readable: Boolean = true,
     accessHint: String = "",
+    treeUri: String? = null,
+    hasSafGrant: Boolean = false,
+    accessSource: String = "file",
+    safWritable: Boolean = false,
   ): StorageVolumeInfo {
     var total = 0L
     var free = 0L
@@ -425,8 +502,9 @@ object StorageVolumeRegistry {
     }
     val used = (total - free).coerceAtLeast(0L)
     val pct = if (total > 0L) ((used * 100L) / total).toInt().coerceIn(0, 100) else 0
-    val writable =
+    val fileWritable =
       readable && mountState != Environment.MEDIA_MOUNTED_READ_ONLY && dir.exists() && dir.canWrite()
+    val writable = fileWritable || (hasSafGrant && safWritable)
     return StorageVolumeInfo(
       id = id,
       label = label,
@@ -441,6 +519,9 @@ object StorageVolumeRegistry {
       usedPercent = pct,
       readable = readable,
       accessHint = accessHint,
+      treeUri = treeUri,
+      hasSafGrant = hasSafGrant,
+      accessSource = accessSource,
     )
   }
 

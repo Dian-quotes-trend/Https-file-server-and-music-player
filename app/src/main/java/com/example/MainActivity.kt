@@ -50,6 +50,8 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +64,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -87,6 +90,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.lanfilebox.HostBluetoothManager
+import com.example.lanfilebox.SafDriveManager
+import com.example.lanfilebox.StorageVolumeInfo
+import com.example.lanfilebox.StorageVolumeType
 import com.example.ui.AboutReleaseCard
 import com.example.ui.BootDiagnosticsCard
 import com.example.ui.BrandFooter
@@ -102,6 +108,7 @@ import com.example.ui.HostTodayCallsCard
 import com.example.ui.HostUtilitiesCard
 import com.example.ui.LanSecurityAndBatteryCard
 import com.example.ui.OptionalGeminiAssistantCard
+import com.example.ui.RemovableDriveAccessBanner
 import com.example.ui.StorageDrivesStatusCard
 import com.example.ui.OverviewHeroCard
 import com.example.ui.PermissionsAndBatteryCard
@@ -207,6 +214,20 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
   var controlsSubTab by rememberSaveable { mutableStateOf(ControlsSubTab.AUDIO) }
   var phoneSubTab by rememberSaveable { mutableStateOf(PhoneSubTab.DIALER) }
   var settingsSubTab by rememberSaveable { mutableStateOf(SettingsSubTab.SERVER) }
+  var pendingSafVolume by remember { mutableStateOf<StorageVolumeInfo?>(null) }
+  var dismissedSafPromptIds by remember { mutableStateOf(setOf<String>()) }
+
+  val driveNeedingSaf =
+    remember(uiState.storageVolumes) {
+      uiState.storageVolumes.firstOrNull {
+        it.type != StorageVolumeType.INTERNAL && !it.readable && !it.hasSafGrant
+      }
+    }
+  val promptSafVolume =
+    remember(driveNeedingSaf, dismissedSafPromptIds, uiState.showLaunchSplash, uiState.showWalkthrough) {
+      if (uiState.showLaunchSplash || uiState.showWalkthrough) null
+      else driveNeedingSaf?.takeIf { it.id !in dismissedSafPromptIds }
+    }
 
   BackHandler(enabled = !uiState.showLaunchSplash && !uiState.showWalkthrough && currentTab != AppTab.OVERVIEW) {
     currentTab = AppTab.OVERVIEW
@@ -308,6 +329,38 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
         showToastMessage(msg)
       }
     }
+
+  val safDriveLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+      val treeUri = result.data?.data
+      val targetVolume = pendingSafVolume
+      pendingSafVolume = null
+      if (result.resultCode == Activity.RESULT_OK && treeUri != null) {
+        val rawFlags =
+          result.data?.flags?.and(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+          ) ?: 0
+        val grantFlags =
+          if (rawFlags != 0) rawFlags
+          else Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val grant = SafDriveManager.saveGrant(context, treeUri, targetVolume, grantFlags)
+        viewModel.refreshStorageVolumes()
+        if (grant != null) {
+          showToastMessage(context.getString(R.string.saf_grant_success_format, grant.label))
+        } else {
+          showToastMessage(context.getString(R.string.saf_grant_failed))
+        }
+      }
+    }
+
+  fun openSafDrivePicker(volume: StorageVolumeInfo?) {
+    pendingSafVolume = volume
+    val intent = SafDriveManager.buildOpenTreeIntent(context, volume)
+    runCatching { safDriveLauncher.launch(intent) }.onFailure {
+      pendingSafVolume = null
+      showToastMessage("No system Files picker found to grant folder access.")
+    }
+  }
 
   LaunchedEffect(Unit) {
     HostBluetoothManager.enablePromptEvents.collect {
@@ -613,6 +666,14 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                 if (!uiState.storagePermissionGranted) {
                   item {
                     StorageAccessBanner(onGrantAccess = ::requestStorageAccess)
+                  }
+                }
+                if (driveNeedingSaf != null) {
+                  item {
+                    RemovableDriveAccessBanner(
+                      volume = driveNeedingSaf,
+                      onGrantAccess = { openSafDrivePicker(driveNeedingSaf) },
+                    )
                   }
                 }
                 if (uiState.hostUtilities.activeAlertMessage.isNotBlank()) {
@@ -946,6 +1007,12 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                             },
                             allFilesGranted = uiState.storagePermissionGranted,
                             onGrantAllFilesAccess = { requestStorageAccess() },
+                            onGrantSafDrive = ::openSafDrivePicker,
+                            onRevokeSafDrive = { vol ->
+                              SafDriveManager.revokeGrant(context, vol.id)
+                              viewModel.refreshStorageVolumes()
+                              showToastMessage(context.getString(R.string.saf_revoke_success_format, vol.label))
+                            },
                           )
                         }
                         item {
@@ -1071,6 +1138,40 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
         onCopyUrl = ::copyUrl,
         onFinish = { viewModel.completeOnboarding() },
         onDismiss = { viewModel.dismissWalkthrough() },
+      )
+    }
+
+    if (promptSafVolume != null) {
+      AlertDialog(
+        onDismissRequest = {
+          dismissedSafPromptIds = dismissedSafPromptIds + promptSafVolume.id
+        },
+        modifier = Modifier.testTag("saf_prompt_dialog"),
+        title = { Text(stringResource(R.string.saf_prompt_title)) },
+        text = {
+          Text(stringResource(R.string.saf_prompt_body_format, promptSafVolume.label))
+        },
+        confirmButton = {
+          Button(
+            onClick = {
+              dismissedSafPromptIds = dismissedSafPromptIds + promptSafVolume.id
+              openSafDrivePicker(promptSafVolume)
+            },
+            modifier = Modifier.testTag("saf_prompt_grant_button"),
+          ) {
+            Text(stringResource(R.string.action_grant_access_short))
+          }
+        },
+        dismissButton = {
+          TextButton(
+            onClick = {
+              dismissedSafPromptIds = dismissedSafPromptIds + promptSafVolume.id
+            },
+            modifier = Modifier.testTag("saf_prompt_later_button"),
+          ) {
+            Text(stringResource(R.string.action_later))
+          }
+        },
       )
     }
 

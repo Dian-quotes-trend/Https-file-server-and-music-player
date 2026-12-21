@@ -154,6 +154,36 @@ class FileServerEngine(
       contentLength: Long,
     ) -> Pair<Int, String>)? =
     null,
+  private val onDriveListJson:
+    ((driveId: String, relPath: String, query: String, dirsOnly: Boolean) -> String?)? =
+    null,
+  private val onDriveFileStream:
+    ((
+      driveId: String,
+      relPath: String,
+      rangeHeader: String?,
+      forceDownload: Boolean,
+      out: OutputStream,
+    ) -> Pair<Int, Long>?)? =
+    null,
+  private val onDriveZipStream:
+    ((driveId: String, dirRel: String, out: OutputStream) -> Boolean)? =
+    null,
+  private val onDriveMkdirPost:
+    ((driveId: String, parentRel: String, name: String) -> Pair<Int, String>?)? =
+    null,
+  private val onDriveRenamePost:
+    ((driveId: String, targetRel: String, newName: String) -> Pair<Int, String>?)? =
+    null,
+  private val onDriveDeletePost:
+    ((driveId: String, targetRel: String) -> Pair<Int, String>?)? =
+    null,
+  private val onDriveBatchZipStream:
+    ((driveId: String, paths: List<String>, out: OutputStream) -> Boolean)? =
+    null,
+  private val onDriveBatchDeletePost:
+    ((driveId: String, paths: List<String>) -> Pair<Int, String>?)? =
+    null,
   private val onMovePost:
     ((
       sourceDrive: String,
@@ -441,36 +471,43 @@ class FileServerEngine(
                 finishMetric(200, sent)
               }
             } else {
-              val activeRoot = resolveDriveRoot(driveId)
-              if (activeRoot == null) {
-                val sent = sendUtf8Response(
-                  out,
-                  404,
-                  "Not Found",
-                  "application/json; charset=utf-8",
-                  """{"ok":false,"drive":"${StorageOperations.escapeJson(driveId)}","path":"/","items":[],"error":"Drive is not mounted or unavailable."}""",
-                )
-                finishMetric(404, sent)
+              val safJson =
+                if (!isDefaultInternal) onDriveListJson?.invoke(driveId, reqPath, q, dirsOnly) else null
+              if (safJson != null) {
+                val sent = sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", safJson)
+                finishMetric(200, sent)
               } else {
-                val targetDir = resolveSafeForRoot(activeRoot, reqPath)
-                if (targetDir == null) {
+                val activeRoot = resolveDriveRoot(driveId)
+                if (activeRoot == null) {
                   val sent = sendUtf8Response(
                     out,
-                    403,
-                    "Forbidden",
+                    404,
+                    "Not Found",
                     "application/json; charset=utf-8",
-                    """{"ok":false,"drive":"${StorageOperations.escapeJson(driveId)}","path":"/","items":[],"error":"Path is outside allowed storage root."}""",
+                    """{"ok":false,"drive":"${StorageOperations.escapeJson(driveId)}","path":"/","items":[],"error":"Drive is not mounted or unavailable."}""",
                   )
-                  finishMetric(403, sent)
+                  finishMetric(404, sent)
                 } else {
-                  val json =
-                    if (!targetDir.exists() || !targetDir.isDirectory) {
-                      StorageOperations.listDirectoryPayloadJson(activeRoot, activeRoot, q, dirsOnly, driveId)
-                    } else {
-                      StorageOperations.listDirectoryPayloadJson(activeRoot, targetDir, q, dirsOnly, driveId)
-                    }
-                  val sent = sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", json)
-                  finishMetric(200, sent)
+                  val targetDir = resolveSafeForRoot(activeRoot, reqPath)
+                  if (targetDir == null) {
+                    val sent = sendUtf8Response(
+                      out,
+                      403,
+                      "Forbidden",
+                      "application/json; charset=utf-8",
+                      """{"ok":false,"drive":"${StorageOperations.escapeJson(driveId)}","path":"/","items":[],"error":"Path is outside allowed storage root."}""",
+                    )
+                    finishMetric(403, sent)
+                  } else {
+                    val json =
+                      if (!targetDir.exists() || !targetDir.isDirectory) {
+                        StorageOperations.listDirectoryPayloadJson(activeRoot, activeRoot, q, dirsOnly, driveId)
+                      } else {
+                        StorageOperations.listDirectoryPayloadJson(activeRoot, targetDir, q, dirsOnly, driveId)
+                      }
+                    val sent = sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", json)
+                    finishMetric(200, sent)
+                  }
                 }
               }
             }
@@ -562,8 +599,20 @@ class FileServerEngine(
           }
           method == "GET" && (path == "/preview" || path == "/stream" || path == "/download") -> {
             val driveId = queryParams["drive"]?.trim().orEmpty().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
-            val activeRoot = resolveDriveRoot(driveId)
             val fileParam = queryParams["path"] ?: ""
+            val forceDownload = (path == "/download")
+            val rangeHeader = headers["range"]
+            val safStreamResult =
+              if (!driveId.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true)) {
+                onDriveFileStream?.invoke(driveId, fileParam, rangeHeader, forceDownload, out)
+              } else {
+                null
+              }
+            if (safStreamResult != null) {
+              finishMetric(safStreamResult.first, safStreamResult.second)
+              return
+            }
+            val activeRoot = resolveDriveRoot(driveId)
             val targetFile = activeRoot?.let { resolveSafeForRoot(it, fileParam) }
             if (targetFile == null || !targetFile.exists() || !targetFile.isFile) {
               val sent =
@@ -577,17 +626,32 @@ class FileServerEngine(
               finishMetric(404, sent)
               return
             }
-            val forceDownload = (path == "/download")
-            val rangeHeader = headers["range"]
             val (code, sent) = streamFileWithRange(out, targetFile, rangeHeader, forceDownload)
             finishMetric(code, sent)
           }
           method == "GET" && path == "/download-zip" -> {
             val driveId = queryParams["drive"]?.trim().orEmpty().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
-            val activeRoot = resolveDriveRoot(driveId)
             val dirParam = queryParams["path"] ?: "/"
+            val activeRoot = resolveDriveRoot(driveId)
             val targetDir = activeRoot?.let { resolveSafeForRoot(it, dirParam) }
             if (activeRoot == null || targetDir == null || !targetDir.exists() || !targetDir.isDirectory) {
+              if (!driveId.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true) && onDriveZipStream != null) {
+                val segName = dirParam.trim().trim('/').substringAfterLast('/').ifBlank { "LANFileBox_${driveId}" }
+                val safeZipName = segName.replace("\"", "_") + ".zip"
+                val extraHeaders =
+                  listOf(
+                    "Content-Type: application/zip",
+                    "Content-Disposition: attachment; filename=\"$safeZipName\"",
+                    "Cache-Control: no-store",
+                    "Connection: close",
+                  )
+                sendHeaderOnly(out, 200, "OK", extraHeaders)
+                val countingOut = CountingOutputStream(out)
+                val ok = onDriveZipStream.invoke(driveId, dirParam, countingOut)
+                out.flush()
+                finishMetric(if (ok) 200 else 404, countingOut.bytesWritten)
+                return
+              }
               val sent =
                 sendUtf8Response(
                   out,
@@ -628,11 +692,6 @@ class FileServerEngine(
             val driveId = (bodyParams["drive"] ?: queryParams["drive"]).orEmpty().trim().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
             val activeRoot = resolveDriveRoot(driveId)
             val selectedPaths = extractBatchPaths(rawQuery, bodyStr)
-            if (activeRoot == null) {
-              val sent = sendUtf8Response(out, 404, "Not Found", "application/json; charset=utf-8", """{"ok":false,"error":"Drive not mounted"}""")
-              finishMetric(404, sent)
-              return
-            }
             if (selectedPaths.isEmpty()) {
               val sent =
                 sendUtf8Response(
@@ -643,6 +702,26 @@ class FileServerEngine(
                   """{"ok":false,"error":"No items selected for ZIP download"}""",
                 )
               finishMetric(400, sent)
+              return
+            }
+            if (activeRoot == null) {
+              if (!driveId.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true) && onDriveBatchZipStream != null) {
+                val extraHeaders =
+                  listOf(
+                    "Content-Type: application/zip",
+                    "Content-Disposition: attachment; filename=\"LANFileBox_Selected.zip\"",
+                    "Cache-Control: no-store",
+                    "Connection: close",
+                  )
+                sendHeaderOnly(out, 200, "OK", extraHeaders)
+                val countingOut = CountingOutputStream(out)
+                val ok = onDriveBatchZipStream.invoke(driveId, selectedPaths, countingOut)
+                out.flush()
+                finishMetric(if (ok) 200 else 404, countingOut.bytesWritten)
+                return
+              }
+              val sent = sendUtf8Response(out, 404, "Not Found", "application/json; charset=utf-8", """{"ok":false,"error":"Drive not mounted"}""")
+              finishMetric(404, sent)
               return
             }
             val extraHeaders =
@@ -668,17 +747,21 @@ class FileServerEngine(
             val bodyStr = String(bodyBytes, Charsets.UTF_8)
             val bodyParams = parseBodyParams(bodyStr, headers["content-type"])
             val driveId = (bodyParams["drive"] ?: queryParams["drive"]).orEmpty().trim().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
-            val activeRoot = resolveDriveRoot(driveId)
             val selectedPaths = extractBatchPaths(rawQuery, bodyStr)
             val (code, msg) =
-              if (activeRoot == null) {
-                404 to """{"ok":false,"error":"Drive not mounted","deleted":0,"failed":${selectedPaths.size}}"""
-              } else {
-                StorageOperations.batchDelete(
-                  rootDir = activeRoot,
-                  resolveSafe = { p -> resolveSafeForRoot(activeRoot, p) },
-                  paths = selectedPaths,
-                )
+              (if (!driveId.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true)) {
+                onDriveBatchDeletePost?.invoke(driveId, selectedPaths)
+              } else null) ?: run {
+                val activeRoot = resolveDriveRoot(driveId)
+                if (activeRoot == null) {
+                  404 to """{"ok":false,"error":"Drive not mounted","deleted":0,"failed":${selectedPaths.size}}"""
+                } else {
+                  StorageOperations.batchDelete(
+                    rootDir = activeRoot,
+                    resolveSafe = { p -> resolveSafeForRoot(activeRoot, p) },
+                    paths = selectedPaths,
+                  )
+                }
               }
             val statusText = if (code in 200..299) "OK" else "Error"
             val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
@@ -749,9 +832,12 @@ class FileServerEngine(
               if (driveId.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true)) {
                 onDeletePost(targetRel)
               } else {
-                val activeRoot = resolveDriveRoot(driveId)
-                if (activeRoot == null) 404 to """{"ok":false,"error":"Drive not mounted"}"""
-                else StorageOperations.deleteTarget(activeRoot, resolveSafeForRoot(activeRoot, targetRel))
+                onDriveDeletePost?.invoke(driveId, targetRel)
+                  ?: run {
+                    val activeRoot = resolveDriveRoot(driveId)
+                    if (activeRoot == null) 404 to """{"ok":false,"error":"Drive not mounted"}"""
+                    else StorageOperations.deleteTarget(activeRoot, resolveSafeForRoot(activeRoot, targetRel))
+                  }
               }
             val statusText = if (code in 200..299) "OK" else "Error"
             val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
@@ -761,12 +847,16 @@ class FileServerEngine(
             val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(64 * 1024))
             val bodyParams = parseBodyParams(String(bodyBytes, Charsets.UTF_8), headers["content-type"])
             val driveId = (bodyParams["drive"] ?: queryParams["drive"]).orEmpty().trim().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
-            val activeRoot = resolveDriveRoot(driveId)
             val parentRel = bodyParams["path"] ?: queryParams["path"] ?: "/"
             val folderName = bodyParams["name"] ?: queryParams["name"] ?: ""
             val (code, msg) =
-              if (activeRoot == null) 404 to """{"ok":false,"error":"Drive not mounted"}"""
-              else StorageOperations.createFolder(activeRoot, resolveSafeForRoot(activeRoot, parentRel), folderName)
+              (if (!driveId.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true)) {
+                onDriveMkdirPost?.invoke(driveId, parentRel, folderName)
+              } else null) ?: run {
+                val activeRoot = resolveDriveRoot(driveId)
+                if (activeRoot == null) 404 to """{"ok":false,"error":"Drive not mounted"}"""
+                else StorageOperations.createFolder(activeRoot, resolveSafeForRoot(activeRoot, parentRel), folderName)
+              }
             val statusText = if (code in 200..299) "OK" else "Error"
             val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
             finishMetric(code, sent)
@@ -775,12 +865,16 @@ class FileServerEngine(
             val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(64 * 1024))
             val bodyParams = parseBodyParams(String(bodyBytes, Charsets.UTF_8), headers["content-type"])
             val driveId = (bodyParams["drive"] ?: queryParams["drive"]).orEmpty().trim().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
-            val activeRoot = resolveDriveRoot(driveId)
             val targetRel = bodyParams["path"] ?: queryParams["path"] ?: ""
             val newName = bodyParams["newName"] ?: queryParams["newName"] ?: ""
             val (code, msg) =
-              if (activeRoot == null) 404 to """{"ok":false,"error":"Drive not mounted"}"""
-              else StorageOperations.renameTarget(activeRoot, resolveSafeForRoot(activeRoot, targetRel), newName)
+              (if (!driveId.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true)) {
+                onDriveRenamePost?.invoke(driveId, targetRel, newName)
+              } else null) ?: run {
+                val activeRoot = resolveDriveRoot(driveId)
+                if (activeRoot == null) 404 to """{"ok":false,"error":"Drive not mounted"}"""
+                else StorageOperations.renameTarget(activeRoot, resolveSafeForRoot(activeRoot, targetRel), newName)
+              }
             val statusText = if (code in 200..299) "OK" else "Error"
             val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
             finishMetric(code, sent)
