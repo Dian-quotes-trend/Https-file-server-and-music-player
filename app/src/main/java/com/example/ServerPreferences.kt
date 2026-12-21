@@ -127,6 +127,7 @@ data class ServerSettings(
   val lowBatteryThresholdPercent: Int = ServerPreferences.LOW_BATTERY_OFF,
   val lowBatteryAction: String = ServerPreferences.ACTION_STOP_SERVER,
   val geminiEnabled: Boolean = false,
+  val onboardingCompleted: Boolean = false,
   val lastBootStart: String = "",
 )
 
@@ -148,6 +149,7 @@ class ServerPreferences(context: Context) {
       lowBatteryThresholdPercent = getLowBatteryThresholdPercent(),
       lowBatteryAction = getLowBatteryAction(),
       geminiEnabled = isGeminiEnabled(),
+      onboardingCompleted = isOnboardingCompleted(),
       lastBootStart = getLastBootStart(),
     )
   }
@@ -328,6 +330,12 @@ class ServerPreferences(context: Context) {
     prefs.edit().putBoolean(KEY_GEMINI_ENABLED, enabled).apply()
   }
 
+  fun isOnboardingCompleted(): Boolean = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
+
+  fun setOnboardingCompleted(completed: Boolean) {
+    prefs.edit().putBoolean(KEY_ONBOARDING_COMPLETED, completed).apply()
+  }
+
   fun getLastBootStart(): String = prefs.getString(KEY_LAST_BOOT_START, "").orEmpty()
 
   fun recordBootStartNow(): String {
@@ -385,6 +393,7 @@ class ServerPreferences(context: Context) {
     private const val KEY_LOW_BATTERY_THRESHOLD = "low_battery_threshold"
     private const val KEY_LOW_BATTERY_ACTION = "low_battery_action"
     private const val KEY_GEMINI_ENABLED = "gemini_enabled"
+    private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
     private const val KEY_LAST_BOOT_START = "last_boot_start"
     private const val HEX_CHARS = "0123456789abcdef"
 

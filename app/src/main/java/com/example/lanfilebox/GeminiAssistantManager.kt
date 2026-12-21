@@ -7,7 +7,11 @@ import android.util.Log
 import com.example.DeviceStatsProvider
 import com.example.ServerPreferences
 import com.example.ServerRuntimeBus
+import com.example.configureAppCheck
+import com.example.ensureFirebaseAppInitialized
+import com.example.isAppCheckInstalled
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -174,6 +178,24 @@ object GeminiAssistantManager {
     )
   }
 
+  private fun ensureFirebaseReady(context: Context?): Boolean {
+    if (context == null) return runCatching { FirebaseApp.getInstance(); true }.getOrDefault(false)
+    val appCtx = context.applicationContext ?: context
+    return try {
+      if (!ensureFirebaseAppInitialized(appCtx)) {
+        false
+      } else if (!isAppCheckInstalled()) {
+        // Fallback only if MainActivity hasn't launched yet (e.g. headless BootReceiver start).
+        configureAppCheck(appCtx, null)
+      } else {
+        true
+      }
+    } catch (e: Exception) {
+      Log.e(TAG, "ensureFirebaseReady failed", e)
+      false
+    }
+  }
+
   fun disabledResponse(): Pair<Int, String> {
     val obj = JSONObject()
     obj.put("ok", false)
@@ -187,10 +209,14 @@ object GeminiAssistantManager {
     prefs: ServerPreferences,
     message: String,
     historyJson: String = "[]",
+    context: Context? = null,
   ): Pair<Int, String> {
     if (!prefs.isGeminiEnabled()) {
       // Strictly zero outbound calls when OFF.
       return disabledResponse()
+    }
+    if (!ensureFirebaseReady(context)) {
+      return 503 to errorJson("Firebase AI is not initialized in this build. Rebuild with google-services.json and restart LAN FileBox.")
     }
     val cleanMessage = message.trim()
     if (cleanMessage.isEmpty()) {
@@ -262,10 +288,14 @@ object GeminiAssistantManager {
     prompt: String,
     currentPath: String = "/",
     sourceDriveId: String = StorageVolumeRegistry.INTERNAL_ID,
+    activeRootDir: File = rootDir,
   ): Pair<Int, String> {
     if (!prefs.isGeminiEnabled()) {
       // Strictly zero outbound calls when OFF.
       return disabledResponse()
+    }
+    if (!ensureFirebaseReady(context)) {
+      return 503 to errorJson("Firebase AI is not initialized in this build. Rebuild with google-services.json and restart LAN FileBox.")
     }
 
     val cleanPrompt = prompt.trim()
@@ -275,7 +305,7 @@ object GeminiAssistantManager {
 
     pruneExpiredTokens()
 
-    val compactContext = buildCompactHostContext(context, rootDir, statsProvider, resolveSafe, currentPath)
+    val compactContext = buildCompactHostContext(context, rootDir, activeRootDir, statsProvider, resolveSafe, currentPath, sourceDriveId)
     val plannerInput = "$compactContext\n\nUser request:\n${cleanPrompt.take(1_500)}"
 
     val planJsonStr =
@@ -331,7 +361,7 @@ object GeminiAssistantManager {
         if (targetDir == null || !targetDir.exists() || !targetDir.isDirectory) {
           return 404 to errorJson("Folder not found: $dirPath")
         }
-        val payload = JSONObject(StorageOperations.listDirectoryPayloadJson(rootDir, targetDir, ""))
+        val payload = JSONObject(StorageOperations.listDirectoryPayloadJson(activeRootDir, targetDir, "", driveId = sourceDriveId))
         val count = payload.optJSONArray("items")?.length() ?: 0
         val resp = JSONObject()
         resp.put("ok", true)
@@ -343,8 +373,8 @@ object GeminiAssistantManager {
       }
       "search_files" -> {
         val dirPath = toolPath.ifEmpty { currentPath.ifEmpty { "/" } }
-        val targetDir = resolveSafe(dirPath) ?: rootDir
-        val payload = JSONObject(StorageOperations.listDirectoryPayloadJson(rootDir, targetDir, toolQuery))
+        val targetDir = resolveSafe(dirPath) ?: activeRootDir
+        val payload = JSONObject(StorageOperations.listDirectoryPayloadJson(activeRootDir, targetDir, toolQuery, driveId = sourceDriveId))
         val count = payload.optJSONArray("items")?.length() ?: 0
         val resp = JSONObject()
         resp.put("ok", true)
@@ -382,8 +412,15 @@ object GeminiAssistantManager {
               if (i > 0) append(" | ")
               append(d.optString("label"))
               append(" [").append(d.optString("id")).append("] ")
-              append(d.optString("freeLabel")).append(" free")
-              if (!d.optBoolean("writable", true)) append(" (read-only)")
+              if (!d.optBoolean("readable", true)) {
+                val stateLabel = if (d.optString("mountState") == "attached") "Mounting" else "Access Needed"
+                append("(").append(stateLabel).append(")")
+                val hint = d.optString("accessHint").trim()
+                if (hint.isNotEmpty()) append(" — ").append(hint)
+              } else {
+                append(d.optString("freeLabel")).append(" free")
+                if (!d.optBoolean("writable", true)) append(" (read-only)")
+              }
             }
           }
         }
@@ -477,8 +514,8 @@ object GeminiAssistantManager {
         }
         val tokenObj = createPendingConfirmation(
           tool = "delete_file",
-          summary = "Delete '${StorageOperations.toRelativeWebPath(rootDir, target)}' from host storage?",
-          args = mapOf("path" to toolPath),
+          summary = "Delete '${StorageOperations.toRelativeWebPath(activeRootDir, target)}' from '$sourceDriveId'?",
+          args = mapOf("path" to toolPath, "sourceDrive" to sourceDriveId),
         )
         val resp = JSONObject()
         resp.put("ok", true)
@@ -499,8 +536,14 @@ object GeminiAssistantManager {
         }
         val srcVol = StorageVolumeRegistry.getVolume(sourceDriveId, context, rootDir)
           ?: return 404 to errorJson("Source drive '$sourceDriveId' is not mounted.")
+        if (!srcVol.readable) {
+          return 403 to errorJson(srcVol.accessHint.ifBlank { "Grant All Files Access to read '${srcVol.label}'." })
+        }
         val dstVol = StorageVolumeRegistry.getVolume(destDrive, context, rootDir)
           ?: return 404 to errorJson("Destination drive '$destDrive' is not mounted.")
+        if (!dstVol.readable) {
+          return 403 to errorJson(dstVol.accessHint.ifBlank { "Grant All Files Access to write '${dstVol.label}'." })
+        }
         val srcTarget = StorageVolumeRegistry.resolveSafeTarget(srcVol, toolPath)
         if (srcTarget == null || !srcTarget.exists()) {
           return 404 to errorJson("File or folder not found on '${srcVol.label}': $toolPath")
@@ -596,8 +639,19 @@ object GeminiAssistantManager {
     return when (pending.tool) {
       "delete_file" -> {
         val path = pending.args["path"].orEmpty()
-        val target = resolveSafe(path)
-        val (code, raw) = StorageOperations.deleteTarget(rootDir, target)
+        val srcDrive = pending.args["sourceDrive"].orEmpty().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
+        val (effectiveRoot, target) =
+          if (srcDrive.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true)) {
+            rootDir to resolveSafe(path)
+          } else {
+            val srcVol = StorageVolumeRegistry.getVolume(srcDrive, context, rootDir)
+              ?: return 404 to errorJson("Source drive '$srcDrive' is no longer mounted.")
+            if (!srcVol.readable) {
+              return 403 to errorJson(srcVol.accessHint.ifBlank { "Grant All Files Access to delete from '${srcVol.label}'." })
+            }
+            srcVol.rootDir to StorageVolumeRegistry.resolveSafeTarget(srcVol, path)
+          }
+        val (code, raw) = StorageOperations.deleteTarget(effectiveRoot, target)
         val resultObj = runCatching { JSONObject(raw) }.getOrElse { JSONObject().put("raw", raw) }
         val obj = JSONObject()
         obj.put("ok", code in 200..299)
@@ -792,15 +846,17 @@ object GeminiAssistantManager {
 
   private fun buildCompactHostContext(
     context: Context,
-    rootDir: File,
+    internalRootDir: File,
+    activeRootDir: File,
     statsProvider: DeviceStatsProvider,
     resolveSafe: (String) -> File?,
     currentPath: String,
+    sourceDriveId: String,
   ): String {
-    val stats = statsProvider.getStats(rootDir)
-    val dir = resolveSafe(currentPath)?.takeIf { it.exists() && it.isDirectory } ?: rootDir
+    val stats = statsProvider.getStats(internalRootDir)
+    val dir = resolveSafe(currentPath)?.takeIf { it.exists() && it.isDirectory } ?: activeRootDir
     val filesArr = runCatching {
-      val arr = JSONObject(StorageOperations.listDirectoryPayloadJson(rootDir, dir, "")).optJSONArray("items")
+      val arr = JSONObject(StorageOperations.listDirectoryPayloadJson(activeRootDir, dir, "", driveId = sourceDriveId)).optJSONArray("items")
       arr ?: JSONArray()
     }.getOrDefault(JSONArray())
     val fileNames = ArrayList<String>()
@@ -816,18 +872,24 @@ object GeminiAssistantManager {
       "key=${rec.key} app=${rec.appLabel} title=${rec.title.take(50)} text=${rec.text.take(80)} replyIdx=${rec.actions.firstOrNull { it.supportsReply }?.index ?: -1}"
     }
 
-    val drives = StorageVolumeRegistry.refresh(context, rootDir)
+    val drives = StorageVolumeRegistry.refresh(context, internalRootDir)
     val driveLines = drives.map { d ->
-      "id=${d.id} label=${d.label} type=${d.type.name} free=${com.example.DeviceStats.formatBytes(d.freeBytes)} writable=${d.writable}"
+      val status = when {
+        !d.readable && d.mountState == "attached" -> "mounting hint=${d.accessHint}"
+        !d.readable -> "access_needed hint=${d.accessHint}"
+        else -> "free=${com.example.DeviceStats.formatBytes(d.freeBytes)} writable=${d.writable}"
+      }
+      "id=${d.id} label=${d.label} type=${d.type.name} readable=${d.readable} $status"
     }
 
     return buildString {
       append("Host context:\n")
+      append("- Active drive: ").append(sourceDriveId).append('\n')
       append("- Current folder: ").append(currentPath.ifEmpty { "/" }).append('\n')
       append("- Battery: ").append(stats.batteryPercent).append("% charging=").append(stats.isCharging).append('\n')
       append("- Storage used: ").append(stats.usedPercent).append("% RAM used: ").append(stats.ramUsedPercent).append("%\n")
       append("- Accessibility enabled: ").append(HostAccessibilityManager.isServiceEnabledInSettings(context)).append('\n')
-      append("- Mounted storage drives:\n")
+      append("- Detected storage drives:\n")
       driveLines.forEach { append("  ").append(it).append('\n') }
       append("- Visible files (max ").append(MAX_CONTEXT_ITEMS).append("):\n")
       if (fileNames.isEmpty()) append("  (empty)\n")

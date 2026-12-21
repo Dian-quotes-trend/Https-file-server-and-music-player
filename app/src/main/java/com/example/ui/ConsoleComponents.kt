@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SdCard
 import androidx.compose.material.icons.outlined.Security
@@ -28,10 +30,12 @@ import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -275,7 +279,9 @@ fun HostCapabilitiesStatusCard(
 }
 
 @Composable
-fun AboutReleaseCard() {
+fun AboutReleaseCard(
+  onReplayWalkthrough: () -> Unit = {},
+) {
   val isDebug = BuildConfig.DEBUG
   val channelLabel = if (isDebug) "Debug Build" else "Production Release"
   val accentColor = if (isDebug) AmberAccent else EmeraldOnline
@@ -348,8 +354,27 @@ fun AboutReleaseCard() {
 
         AboutMetaRow("Version", "v${BuildConfig.VERSION_NAME}")
         AboutMetaRow("Build Code", "${BuildConfig.VERSION_CODE}")
-        AboutMetaRow("Package ID", BuildConfig.APPLICATION_ID)
+        AboutMetaRow(stringResource(R.string.label_website), stringResource(R.string.brand_website))
         AboutMetaRow("Release Track", "Production (Permanent Upload Keystore)")
+
+        FilledTonalButton(
+          onClick = onReplayWalkthrough,
+          modifier =
+            Modifier.fillMaxWidth()
+              .heightIn(min = 48.dp)
+              .testTag("about_replay_walkthrough_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.PlayCircle,
+            contentDescription = stringResource(R.string.action_replay_walkthrough),
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(
+            text = stringResource(R.string.action_replay_walkthrough),
+            fontWeight = FontWeight.SemiBold,
+          )
+        }
 
         Surface(
           shape = RoundedCornerShape(12.dp),
@@ -455,6 +480,8 @@ fun OptionalGeminiAssistantCard(
 fun StorageDrivesStatusCard(
   volumes: List<StorageVolumeInfo>,
   onRefresh: () -> Unit,
+  allFilesGranted: Boolean = true,
+  onGrantAllFilesAccess: (() -> Unit)? = null,
 ) {
   OutlinedCard(
     modifier = Modifier.fillMaxWidth().testTag("storage_drives_card"),
@@ -480,7 +507,7 @@ fun StorageDrivesStatusCard(
             fontWeight = FontWeight.SemiBold,
           )
           Text(
-            text = "${volumes.size} mounted drive(s) visible in Files tab",
+            text = "${volumes.count { it.readable }} ready • ${volumes.size} detected",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -498,6 +525,14 @@ fun StorageDrivesStatusCard(
           Text("Refresh")
         }
       }
+      if (!allFilesGranted && onGrantAllFilesAccess != null) {
+        OutlinedButton(
+          onClick = onGrantAllFilesAccess,
+          modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("drives_grant_storage_button"),
+        ) {
+          Text("Grant All Files Access for OTG & SD")
+        }
+      }
       if (volumes.isEmpty()) {
         Text(
           text = "No storage volumes detected yet. Tap Refresh or plug in a USB OTG drive / SD card.",
@@ -512,8 +547,19 @@ fun StorageDrivesStatusCard(
               StorageVolumeType.SD_CARD -> Icons.Outlined.SdCard
               StorageVolumeType.INTERNAL -> Icons.Outlined.Storage
             }
-          val badgeColor = if (vol.writable) EmeraldOnline else AmberAccent
-          val badgeText = if (vol.writable) "Read / Write" else "Read-Only"
+          val badgeColor =
+            when {
+              !vol.readable -> AmberAccent
+              vol.writable -> EmeraldOnline
+              else -> AmberAccent
+            }
+          val badgeText =
+            when {
+              !vol.readable && vol.mountState == "attached" -> "Mounting"
+              !vol.readable -> "Access Needed"
+              vol.writable -> "Read / Write"
+              else -> "Read-Only"
+            }
           Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -522,7 +568,7 @@ fun StorageDrivesStatusCard(
             Icon(
               imageVector = icon,
               contentDescription = vol.type.name,
-              tint = MaterialTheme.colorScheme.primary,
+              tint = if (vol.readable) MaterialTheme.colorScheme.primary else AmberAccent,
               modifier = Modifier.size(22.dp),
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -537,7 +583,9 @@ fun StorageDrivesStatusCard(
                   fontWeight = FontWeight.Medium,
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f),
                 )
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                   text = badgeText,
                   style = MaterialTheme.typography.labelSmall,
@@ -545,16 +593,25 @@ fun StorageDrivesStatusCard(
                   fontWeight = FontWeight.SemiBold,
                 )
               }
-              Text(
-                text =
-                  "${DeviceStats.formatBytes(vol.freeBytes)} free of ${DeviceStats.formatBytes(vol.totalBytes)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-              LinearProgressIndicator(
-                progress = { (vol.usedPercent / 100f).coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
-              )
+              if (vol.totalBytes > 0L) {
+                Text(
+                  text =
+                    "${DeviceStats.formatBytes(vol.freeBytes)} free of ${DeviceStats.formatBytes(vol.totalBytes)}",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LinearProgressIndicator(
+                  progress = { (vol.usedPercent / 100f).coerceIn(0f, 1f) },
+                  modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                )
+              }
+              if (vol.accessHint.isNotBlank()) {
+                Text(
+                  text = vol.accessHint,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = AmberAccent,
+                )
+              }
             }
           }
           if (idx < volumes.lastIndex) {

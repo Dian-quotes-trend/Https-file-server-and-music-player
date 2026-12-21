@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Environment
@@ -42,6 +44,8 @@ data class StorageVolumeInfo(
   val freeBytes: Long,
   val usedBytes: Long,
   val usedPercent: Int,
+  val readable: Boolean = true,
+  val accessHint: String = "",
 )
 
 object StorageVolumeRegistry {
@@ -143,6 +147,8 @@ object StorageVolumeRegistry {
       )
     }
 
+    val allFilesGranted = hasAllFilesAccess(appCtx)
+
     // 2. Discover via StorageManager.storageVolumes (API 24+).
     val sm = appCtx.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
     val vols = runCatching { sm?.storageVolumes.orEmpty() }.getOrDefault(emptyList())
@@ -152,26 +158,38 @@ object StorageVolumeRegistry {
       if (state != Environment.MEDIA_MOUNTED && state != Environment.MEDIA_MOUNTED_READ_ONLY) {
         continue
       }
-      val dir = extractVolumeDirectory(vol) ?: continue
-      val canon = safeCanonicalPath(dir) ?: continue
-      if (!seenCanonical.add(canon)) continue
-      if (!dir.exists() || !dir.isDirectory || !dir.canRead()) continue
-
+      val uuid = runCatching { vol.uuid }.getOrNull()
       val rawDesc = runCatching { vol.getDescription(appCtx) }.getOrNull().orEmpty().trim()
-      val volType = classifyVolumeType(rawDesc, dir.name, vol.isRemovable)
+      val dir = extractVolumeDirectory(vol) ?: probeVolumeDirByUuid(uuid)
+      val canon = dir?.let { safeCanonicalPath(it) }
+      if (canon != null && !seenCanonical.add(canon)) continue
+
+      val volType = classifyVolumeType(rawDesc, dir?.name ?: uuid.orEmpty(), vol.isRemovable)
       val label =
         rawDesc.ifBlank {
-          if (volType == StorageVolumeType.USB_OTG) "USB Drive (${dir.name})" else "SD Card (${dir.name})"
+          val suffix = dir?.name ?: uuid ?: "external"
+          if (volType == StorageVolumeType.USB_OTG) "USB Drive ($suffix)" else "SD Card ($suffix)"
         }
-      val id = buildStableDriveId(volType, runCatching { vol.uuid }.getOrNull(), dir.name)
+      val id = buildStableDriveId(volType, uuid, dir?.name ?: label)
+      val readable = dir != null && isDirReadable(dir)
+      val hint =
+        when {
+          readable -> ""
+          !allFilesGranted -> "Grant All Files Access in Settings → Access to browse this drive."
+          dir == null -> "Volume mounted without a direct file path on this Android version."
+          else -> "Access blocked by Android/OEM storage policy. Check All Files Access or re-mount."
+        }
+      val resolvedDir = dir?.canonicalFile ?: File("/storage", uuid ?: "external")
       detected.add(
         buildVolumeInfo(
           id = uniqueDriveId(id, detected),
           label = label,
           type = volType,
-          dir = dir.canonicalFile,
+          dir = resolvedDir,
           mountState = state,
           isRemovable = vol.isRemovable,
+          readable = readable,
+          accessHint = hint,
         ),
       )
     }
@@ -187,11 +205,14 @@ object StorageVolumeRegistry {
       if (primaryExtCanon != null && canon == primaryExtCanon) continue
       if (runCatching { Environment.isExternalStorageEmulated(root) }.getOrDefault(false)) continue
       if (!seenCanonical.add(canon)) continue
-      if (!root.exists() || !root.isDirectory || !root.canRead()) continue
+      if (!root.exists() || !root.isDirectory) continue
+      val readable = isDirReadable(root)
       val volType = classifyVolumeType("", root.name, isRemovable = true)
       val label =
         if (volType == StorageVolumeType.USB_OTG) "USB Drive (${root.name})" else "SD Card (${root.name})"
       val id = buildStableDriveId(volType, null, root.name)
+      val hint =
+        if (readable) "" else "Grant All Files Access in Settings → Access to browse this drive."
       detected.add(
         buildVolumeInfo(
           id = uniqueDriveId(id, detected),
@@ -200,33 +221,74 @@ object StorageVolumeRegistry {
           dir = root.canonicalFile,
           mountState = Environment.MEDIA_MOUNTED,
           isRemovable = true,
+          readable = readable,
+          accessHint = hint,
         ),
       )
     }
 
-    // 4. Safe fallback scan of /storage for mounted removable partitions (e.g., OTG disks on some phones).
-    val storageRoot = File("/storage")
-    val children = runCatching { storageRoot.listFiles() }.getOrNull().orEmpty()
-    for (child in children) {
-      val name = child.name
-      if (name in SKIPPED_STORAGE_NAMES || name.startsWith(".")) continue
-      if (!child.exists() || !child.isDirectory || !child.canRead()) continue
-      val canon = safeCanonicalPath(child) ?: continue
-      if (!seenCanonical.add(canon)) continue
-      val volType = classifyVolumeType("", name, isRemovable = true)
-      val label =
-        if (volType == StorageVolumeType.USB_OTG) "USB Drive ($name)" else "Removable ($name)"
-      val id = buildStableDriveId(volType, null, name)
-      detected.add(
-        buildVolumeInfo(
-          id = uniqueDriveId(id, detected),
-          label = label,
-          type = volType,
-          dir = child.canonicalFile,
-          mountState = Environment.MEDIA_MOUNTED,
-          isRemovable = true,
-        ),
-      )
+    // 4. Safe fallback scan of /storage and /mnt/media_rw for mounted removable partitions.
+    for (scanBase in listOf(File("/storage"), File("/mnt/media_rw"))) {
+      val isMediaRw = scanBase.path.startsWith("/mnt/media_rw")
+      val children = runCatching { scanBase.listFiles() }.getOrNull().orEmpty()
+      for (child in children) {
+        val name = child.name
+        if (name in SKIPPED_STORAGE_NAMES || name.startsWith(".")) continue
+        if (!child.exists() || !child.isDirectory) continue
+        val readable = isDirReadable(child)
+        if (isMediaRw && !readable) continue
+        val canon = safeCanonicalPath(child) ?: continue
+        if (!seenCanonical.add(canon)) continue
+        val volType = classifyVolumeType("", name, isRemovable = true)
+        val label =
+          if (volType == StorageVolumeType.USB_OTG) "USB Drive ($name)" else "Removable ($name)"
+        val id = buildStableDriveId(volType, null, name)
+        val hint =
+          if (readable) "" else "Grant All Files Access in Settings → Access to browse this drive."
+        detected.add(
+          buildVolumeInfo(
+            id = uniqueDriveId(id, detected),
+            label = label,
+            type = volType,
+            dir = child.canonicalFile,
+            mountState = Environment.MEDIA_MOUNTED,
+            isRemovable = true,
+            readable = readable,
+            accessHint = hint,
+          ),
+        )
+      }
+    }
+
+    // 5. Honest UsbManager check: if a USB Mass Storage device is plugged in but no file path mounted yet, surface it.
+    val attachedUsb = detectAttachedUsbMassStorageNames(appCtx)
+    val hasAnyUsb = detected.any { it.type == StorageVolumeType.USB_OTG }
+    if (attachedUsb.isNotEmpty() && !hasAnyUsb) {
+      for (usbName in attachedUsb) {
+        val id = uniqueDriveId(buildStableDriveId(StorageVolumeType.USB_OTG, null, usbName), detected)
+        detected.add(
+          StorageVolumeInfo(
+            id = id,
+            label = usbName,
+            type = StorageVolumeType.USB_OTG,
+            rootDir = File("/storage", "usb-pending"),
+            mountState = "attached",
+            isRemovable = true,
+            writable = false,
+            totalBytes = 0L,
+            freeBytes = 0L,
+            usedBytes = 0L,
+            usedPercent = 0,
+            readable = false,
+            accessHint =
+              if (!allFilesGranted) {
+                "USB device detected. Grant All Files Access, ensure it is mounted in Android Files, then tap Refresh."
+              } else {
+                "USB device detected but not mounted as a readable folder yet. Wait a few seconds or unlock/mount it in Android Settings, then tap Refresh."
+              },
+          ),
+        )
+      }
     }
 
     _volumesState.value = detected
@@ -242,8 +304,8 @@ object StorageVolumeRegistry {
     val effectiveId = cleanId.ifEmpty { INTERNAL_ID }
     val current = _volumesState.value.ifEmpty { refresh(context, internalRootDir) }
     val match = current.firstOrNull { it.id.equals(effectiveId, ignoreCase = true) }
-    if (match != null) return match
-    // Retry once in case a drive was just attached.
+    if (match != null && match.readable) return match
+    // Retry once in case a drive was just attached or All Files Access was just granted.
     return refresh(context, internalRootDir).firstOrNull { it.id.equals(effectiveId, ignoreCase = true) }
   }
 
@@ -270,6 +332,8 @@ object StorageVolumeRegistry {
     return JSONObject()
       .put("ok", true)
       .put("defaultDrive", INTERNAL_ID)
+      .put("allFilesAccessGranted", hasAllFilesAccess(context))
+      .put("usbMassStorageCount", detectAttachedUsbMassStorageNames(context).size)
       .put("drives", arr)
       .toString()
   }
@@ -281,7 +345,9 @@ object StorageVolumeRegistry {
       .put("type", v.type.name)
       .put("mountState", v.mountState)
       .put("isRemovable", v.isRemovable)
+      .put("readable", v.readable)
       .put("writable", v.writable)
+      .put("accessHint", v.accessHint)
       .put("totalBytes", v.totalBytes)
       .put("freeBytes", v.freeBytes)
       .put("usedBytes", v.usedBytes)
@@ -291,6 +357,55 @@ object StorageVolumeRegistry {
       .put("usedLabel", DeviceStats.formatBytes(v.usedBytes))
   }
 
+  private fun hasAllFilesAccess(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+    } else {
+      true
+    }
+  }
+
+  private fun isDirReadable(dir: File): Boolean {
+    if (!dir.exists() || !dir.isDirectory) return false
+    if (runCatching { dir.listFiles() != null }.getOrDefault(false)) return true
+    return runCatching { dir.canRead() }.getOrDefault(false)
+  }
+
+  private fun probeVolumeDirByUuid(uuid: String?): File? {
+    val clean = uuid?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    val candidates = listOf(File("/storage", clean), File("/mnt/media_rw", clean), File("/mnt/usb", clean))
+    return candidates.firstOrNull { it.exists() && it.isDirectory }
+  }
+
+  private fun detectAttachedUsbMassStorageNames(context: Context): List<String> {
+    return runCatching {
+      val usb = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return emptyList()
+      val out = ArrayList<String>()
+      for (device in usb.deviceList.values) {
+        if (isMassStorageDevice(device)) {
+          val name =
+            listOfNotNull(
+              runCatching { device.productName }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() },
+              runCatching { device.manufacturerName }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() },
+            ).joinToString(" ").ifBlank { "USB Storage (${device.deviceId})" }
+          out.add(name)
+        }
+      }
+      out
+    }.getOrDefault(emptyList())
+  }
+
+  private fun isMassStorageDevice(device: UsbDevice): Boolean {
+    if (device.deviceClass == UsbConstants.USB_CLASS_MASS_STORAGE) return true
+    val count = runCatching { device.interfaceCount }.getOrDefault(0)
+    for (i in 0 until count) {
+      val iface = runCatching { device.getInterface(i) }.getOrNull() ?: continue
+      if (iface.interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE) return true
+    }
+    return false
+  }
+
   private fun buildVolumeInfo(
     id: String,
     label: String,
@@ -298,6 +413,8 @@ object StorageVolumeRegistry {
     dir: File,
     mountState: String,
     isRemovable: Boolean,
+    readable: Boolean = true,
+    accessHint: String = "",
   ): StorageVolumeInfo {
     var total = 0L
     var free = 0L
@@ -309,7 +426,7 @@ object StorageVolumeRegistry {
     val used = (total - free).coerceAtLeast(0L)
     val pct = if (total > 0L) ((used * 100L) / total).toInt().coerceIn(0, 100) else 0
     val writable =
-      mountState != Environment.MEDIA_MOUNTED_READ_ONLY && dir.exists() && dir.canWrite()
+      readable && mountState != Environment.MEDIA_MOUNTED_READ_ONLY && dir.exists() && dir.canWrite()
     return StorageVolumeInfo(
       id = id,
       label = label,
@@ -322,6 +439,8 @@ object StorageVolumeRegistry {
       freeBytes = free,
       usedBytes = used,
       usedPercent = pct,
+      readable = readable,
+      accessHint = accessHint,
     )
   }
 

@@ -153,6 +153,8 @@ class HttpFileServerService : Service() {
     statsProvider = DeviceStatsProvider(this)
     addressAnnouncer = ServerAddressAnnouncer(this)
     createNotificationChannel()
+    ensureFirebaseAppInitialized(this)
+    StorageVolumeRegistry.init(this)
     HostUtilitiesManager.init(this)
     HostPhoneManager.init(this)
     HostBluetoothManager.init(this)
@@ -366,7 +368,9 @@ class HttpFileServerService : Service() {
           StorageVolumeRegistry.toDrivesJson(applicationContext, rootDir)
         },
         onResolveDriveRoot = { driveId ->
-          StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)?.rootDir
+          StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+            ?.takeIf { it.readable }
+            ?.rootDir
         },
         onDriveStatsJson = { driveId ->
           val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
@@ -413,39 +417,49 @@ class HttpFileServerService : Service() {
         onMovePost = { srcDrive, dstDrive, destDirRel, paths ->
           val srcVol = StorageVolumeRegistry.getVolume(srcDrive, applicationContext, rootDir)
           val dstVol = StorageVolumeRegistry.getVolume(dstDrive, applicationContext, rootDir)
-          if (srcVol == null) {
-            404 to """{"ok":false,"error":"Source drive '${StorageOperations.escapeJson(srcDrive)}' is not mounted.","moved":0,"failed":${paths.size},"items":[]}"""
-          } else if (dstVol == null) {
-            404 to """{"ok":false,"error":"Destination drive '${StorageOperations.escapeJson(dstDrive)}' is not mounted.","moved":0,"failed":${paths.size},"items":[]}"""
-          } else {
-            StorageOperations.moveTargets(
-              sourceRootDir = srcVol.rootDir,
-              destRootDir = dstVol.rootDir,
-              resolveSourceSafe = { rel -> StorageVolumeRegistry.resolveSafeTarget(srcVol, rel) },
-              destDir = StorageVolumeRegistry.resolveSafeTarget(dstVol, destDirRel),
-              paths = paths,
-              sourceDriveId = srcVol.id,
-              destDriveId = dstVol.id,
-            )
+          when {
+            srcVol == null ->
+              404 to """{"ok":false,"error":"Source drive '${StorageOperations.escapeJson(srcDrive)}' is not mounted.","moved":0,"failed":${paths.size},"items":[]}"""
+            !srcVol.readable ->
+              403 to """{"ok":false,"error":"${StorageOperations.escapeJson(srcVol.accessHint.ifBlank { "Grant All Files Access to read '${srcVol.label}'." })}","moved":0,"failed":${paths.size},"items":[]}"""
+            dstVol == null ->
+              404 to """{"ok":false,"error":"Destination drive '${StorageOperations.escapeJson(dstDrive)}' is not mounted.","moved":0,"failed":${paths.size},"items":[]}"""
+            !dstVol.readable ->
+              403 to """{"ok":false,"error":"${StorageOperations.escapeJson(dstVol.accessHint.ifBlank { "Grant All Files Access to write '${dstVol.label}'." })}","moved":0,"failed":${paths.size},"items":[]}"""
+            else ->
+              StorageOperations.moveTargets(
+                sourceRootDir = srcVol.rootDir,
+                destRootDir = dstVol.rootDir,
+                resolveSourceSafe = { rel -> StorageVolumeRegistry.resolveSafeTarget(srcVol, rel) },
+                destDir = StorageVolumeRegistry.resolveSafeTarget(dstVol, destDirRel),
+                paths = paths,
+                sourceDriveId = srcVol.id,
+                destDriveId = dstVol.id,
+              )
           }
         },
         onCopyPost = { srcDrive, dstDrive, destDirRel, paths ->
           val srcVol = StorageVolumeRegistry.getVolume(srcDrive, applicationContext, rootDir)
           val dstVol = StorageVolumeRegistry.getVolume(dstDrive, applicationContext, rootDir)
-          if (srcVol == null) {
-            404 to """{"ok":false,"error":"Source drive '${StorageOperations.escapeJson(srcDrive)}' is not mounted.","copied":0,"failed":${paths.size},"items":[]}"""
-          } else if (dstVol == null) {
-            404 to """{"ok":false,"error":"Destination drive '${StorageOperations.escapeJson(dstDrive)}' is not mounted.","copied":0,"failed":${paths.size},"items":[]}"""
-          } else {
-            StorageOperations.copyTargets(
-              sourceRootDir = srcVol.rootDir,
-              destRootDir = dstVol.rootDir,
-              resolveSourceSafe = { rel -> StorageVolumeRegistry.resolveSafeTarget(srcVol, rel) },
-              destDir = StorageVolumeRegistry.resolveSafeTarget(dstVol, destDirRel),
-              paths = paths,
-              sourceDriveId = srcVol.id,
-              destDriveId = dstVol.id,
-            )
+          when {
+            srcVol == null ->
+              404 to """{"ok":false,"error":"Source drive '${StorageOperations.escapeJson(srcDrive)}' is not mounted.","copied":0,"failed":${paths.size},"items":[]}"""
+            !srcVol.readable ->
+              403 to """{"ok":false,"error":"${StorageOperations.escapeJson(srcVol.accessHint.ifBlank { "Grant All Files Access to read '${srcVol.label}'." })}","copied":0,"failed":${paths.size},"items":[]}"""
+            dstVol == null ->
+              404 to """{"ok":false,"error":"Destination drive '${StorageOperations.escapeJson(dstDrive)}' is not mounted.","copied":0,"failed":${paths.size},"items":[]}"""
+            !dstVol.readable ->
+              403 to """{"ok":false,"error":"${StorageOperations.escapeJson(dstVol.accessHint.ifBlank { "Grant All Files Access to write '${dstVol.label}'." })}","copied":0,"failed":${paths.size},"items":[]}"""
+            else ->
+              StorageOperations.copyTargets(
+                sourceRootDir = srcVol.rootDir,
+                destRootDir = dstVol.rootDir,
+                resolveSourceSafe = { rel -> StorageVolumeRegistry.resolveSafeTarget(srcVol, rel) },
+                destDir = StorageVolumeRegistry.resolveSafeTarget(dstVol, destDirRel),
+                paths = paths,
+                sourceDriveId = srcVol.id,
+                destDriveId = dstVol.id,
+              )
           }
         },
         pinAuthenticator = pinAuthenticator,
@@ -1075,6 +1089,7 @@ class HttpFileServerService : Service() {
           prefs = prefs,
           message = message,
           historyJson = historyJson,
+          context = applicationContext,
         )
       }
       method == "POST" && path == "/api/ai/command" -> {
@@ -1082,19 +1097,21 @@ class HttpFileServerService : Service() {
         val currentPath = param("path").ifBlank { "/" }
         val driveId = param("drive").ifBlank { StorageVolumeRegistry.INTERNAL_ID }
         val activeVol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
-        val effectiveRoot = activeVol?.rootDir ?: rootDir
+        val readableVol = activeVol?.takeIf { it.readable }
+        val effectiveRoot = readableVol?.rootDir ?: rootDir
         GeminiAssistantManager.handleCommand(
           context = applicationContext,
           rootDir = rootDir,
           statsProvider = statsProvider,
           prefs = prefs,
           resolveSafe = { rel ->
-            activeVol?.let { StorageVolumeRegistry.resolveSafeTarget(it, rel) }
-              ?: resolveSafeTarget(effectiveRoot, rel)
+            readableVol?.let { StorageVolumeRegistry.resolveSafeTarget(it, rel) }
+              ?: resolveSafeTarget(rootDir, rel)
           },
           prompt = prompt,
           currentPath = currentPath,
-          sourceDriveId = activeVol?.id ?: StorageVolumeRegistry.INTERNAL_ID,
+          sourceDriveId = readableVol?.id ?: StorageVolumeRegistry.INTERNAL_ID,
+          activeRootDir = effectiveRoot,
         )
       }
       method == "POST" && path == "/api/ai/confirm" -> {

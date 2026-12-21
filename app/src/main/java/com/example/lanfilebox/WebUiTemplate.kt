@@ -447,6 +447,8 @@ object WebUiTemplate {
     max-width: 1080px;
     margin: 12px auto 0 auto;
     padding: 0 14px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
   }
   .nav-bar {
     background-color: #141d29;
@@ -456,6 +458,7 @@ object WebUiTemplate {
     display: table;
     width: 100%;
     table-layout: fixed;
+    box-sizing: border-box;
   }
   .nav-item {
     display: table-cell;
@@ -2415,6 +2418,19 @@ object WebUiTemplate {
       padding-left: 0;
       padding-right: 0;
     }
+    .nav-bar {
+      table-layout: auto;
+      width: auto;
+      min-width: 100%;
+    }
+    .nav-item {
+      padding: 0 2px;
+      white-space: nowrap;
+    }
+    .nav-btn {
+      padding: 8px 10px;
+      font-size: 11px;
+    }
     .topbar-right, .explorer-head-right, .hero-well-act {
       margin-top: 8px;
     }
@@ -2462,7 +2478,7 @@ object WebUiTemplate {
   @media (max-width: 520px) {
     .nav-btn {
       font-size: 11px;
-      padding: 8px 4px;
+      padding: 8px 10px;
     }
     .nav-ico {
       display: block;
@@ -5272,14 +5288,20 @@ object WebUiTemplate {
       return;
     }
     var html = "";
-    var i, d, cls, typeTag, metaTxt, roBadge;
+    var i, d, cls, typeTag, metaTxt, roBadge, isReadable;
     for (i = 0; i < drivesListCache.length; i++) {
       d = drivesListCache[i];
+      isReadable = (d.readable !== false);
       cls = (d.id === activeDriveId) ? "drive-pill active" : "drive-pill";
       typeTag = (d.type === "USB_OTG") ? "[USB] " : ((d.type === "SD_CARD") ? "[SD] " : "[Phone] ");
-      roBadge = (d.writable === false) ? '<span class="drive-pill-ro">RO</span>' : '';
-      metaTxt = (d.totalBytes && d.totalBytes > 0) ? (formatBytes(d.freeBytes) + " free / " + formatBytes(d.totalBytes)) : ((d.mountState === "mounted") ? "Mounted" : "Unavailable");
-      html += '<button type="button" class="' + cls + '" data-drive-id="' + escapeHtml(d.id) + '">' +
+      if (!isReadable) {
+        roBadge = '<span class="drive-pill-ro">' + ((d.mountState === "attached") ? "MOUNTING" : "LOCKED") + '</span>';
+        metaTxt = d.accessHint || "Grant All Files Access on host phone";
+      } else {
+        roBadge = (d.writable === false) ? '<span class="drive-pill-ro">RO</span>' : '';
+        metaTxt = (d.totalBytes && d.totalBytes > 0) ? (formatBytes(d.freeBytes) + " free / " + formatBytes(d.totalBytes)) : ((d.mountState === "mounted") ? "Mounted" : "Unavailable");
+      }
+      html += '<button type="button" class="' + cls + '" data-drive-id="' + escapeHtml(d.id) + '" title="' + escapeHtml(d.accessHint || d.label || d.id) + '">' +
         typeTag + escapeHtml(d.label || d.id) + roBadge +
         '<span class="drive-pill-meta">' + escapeHtml(metaTxt) + '</span></button>';
     }
@@ -5293,14 +5315,14 @@ object WebUiTemplate {
         var foundActive = false;
         var i;
         for (i = 0; i < drivesListCache.length; i++) {
-          if (drivesListCache[i].id === activeDriveId) {
+          if (drivesListCache[i].id === activeDriveId && drivesListCache[i].readable !== false) {
             foundActive = true;
             break;
           }
         }
         if (!foundActive && activeDriveId !== "internal") {
           activeDriveId = "internal";
-          setStatus("External drive was disconnected. Switched to Internal Storage.");
+          setStatus("External drive was disconnected or inaccessible. Switched to Internal Storage.");
           loadDirectory("/", "");
         }
         renderDrivesBar();
@@ -5311,6 +5333,18 @@ object WebUiTemplate {
   }
   function selectDrive(driveId) {
     if (!driveId) { return; }
+    var i, info = null;
+    for (i = 0; i < drivesListCache.length; i++) {
+      if (drivesListCache[i].id === driveId) {
+        info = drivesListCache[i];
+        break;
+      }
+    }
+    if (info && info.readable === false) {
+      var msg = info.accessHint || "Grant All Files Access in LAN FileBox on the phone to browse this drive.";
+      setStatus(msg);
+      return;
+    }
     activeDriveId = driveId;
     currentQuery = "";
     if (el("searchInput")) { el("searchInput").value = ""; }
@@ -5334,6 +5368,7 @@ object WebUiTemplate {
     if (drivesListCache && drivesListCache.length > 0) {
       for (i = 0; i < drivesListCache.length; i++) {
         d = drivesListCache[i];
+        if (d.readable === false) { continue; }
         lbl = (d.label || d.id) + ((d.writable === false) ? " (Read-Only)" : "");
         html += '<option value="' + escapeHtml(d.id) + '"' + (d.id === pickerDriveId ? ' selected="selected"' : '') + '>' + escapeHtml(lbl) + '</option>';
       }
@@ -5372,7 +5407,7 @@ object WebUiTemplate {
           html += '<button type="button" class="move-dir-row" data-picker-dir="' + escapeHtml(p) + '">[Folder] ' + escapeHtml(it.name || p) + '</button>';
         }
         if (!html) {
-          html = '<div style="padding:12px;color:#8fa1b7;font-size:12px;">No subfolders here. You can move directly into this folder or create a new one below.</div>';
+          html = '<div style="padding:12px;color:#8fa1b7;font-size:12px;">No subfolders here. You can ' + ((moveModalMode === "copy") ? "copy" : "move") + ' directly into this folder or create a new one below.</div>';
         }
         if (listEl) { listEl.innerHTML = html; }
       } catch (e) {
@@ -5458,14 +5493,22 @@ object WebUiTemplate {
     xhrRequest("POST", endpoint, parts.join("&"), "application/x-www-form-urlencoded", function(resp) {
       if (confirmBtn) { confirmBtn.disabled = false; }
       var doneCount = movePathsList.length;
+      var failCount = 0;
+      var failMsg = "";
       try {
         var parsed = JSON.parse(resp);
         if (isCopy && typeof parsed.copied === "number") { doneCount = parsed.copied; }
         else if (!isCopy && typeof parsed.moved === "number") { doneCount = parsed.moved; }
+        if (typeof parsed.failed === "number") { failCount = parsed.failed; }
+        if (parsed.error) { failMsg = parsed.error; }
       } catch (e) {}
       selectedPathsMap = {};
       closeMoveModal();
-      setStatus((isCopy ? "Copied " : "Moved ") + doneCount + " item(s) to " + getDriveDisplayLabel(pickerDriveId) + ":" + pickerPath);
+      var summary = (isCopy ? "Copied " : "Moved ") + doneCount + " item(s) to " + getDriveDisplayLabel(pickerDriveId) + ":" + pickerPath;
+      if (failCount > 0) {
+        summary += " (" + failCount + " failed" + (failMsg ? ": " + failMsg : "") + ")";
+      }
+      setStatus(summary);
       loadDirectory(currentPath, currentQuery);
       refreshStats();
       loadDrives();

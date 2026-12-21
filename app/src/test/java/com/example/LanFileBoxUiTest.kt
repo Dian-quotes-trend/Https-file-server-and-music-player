@@ -1,18 +1,26 @@
 package com.example
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
+import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -21,8 +29,18 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36])
 class LanFileBoxUiTest {
 
-  @get:Rule
+  private val resetPrefsRule =
+    object : ExternalResource() {
+      override fun before() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        ctx.getSharedPreferences("lan_filebox_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+      }
+    }
+
   val composeTestRule = createAndroidComposeRule<MainActivity>()
+
+  @get:Rule
+  val ruleChain: RuleChain = RuleChain.outerRule(resetPrefsRule).around(composeTestRule)
 
   private fun scrollAndAssertVisible(listTag: String, nodeTag: String) {
     composeTestRule.onNodeWithTag(listTag).performScrollToNode(hasTestTag(nodeTag))
@@ -32,9 +50,21 @@ class LanFileBoxUiTest {
     composeTestRule.onNodeWithTag(nodeTag).assertIsDisplayed()
   }
 
+  private fun dismissSplashAndWalkthroughIfVisible() {
+    composeTestRule.waitForIdle()
+    if (composeTestRule.onAllNodesWithTag("launch_splash_overlay").fetchSemanticsNodes().isNotEmpty()) {
+      composeTestRule.onNodeWithTag("launch_splash_overlay").performClick()
+      composeTestRule.waitForIdle()
+    }
+    if (composeTestRule.onAllNodesWithTag("walkthrough_skip_button").fetchSemanticsNodes().isNotEmpty()) {
+      composeTestRule.onNodeWithTag("walkthrough_skip_button").performClick()
+      composeTestRule.waitForIdle()
+    }
+  }
+
   @Test
   fun `overview tab renders hero vitals services quick actions and production badge`() {
-    composeTestRule.waitForIdle()
+    dismissSplashAndWalkthroughIfVisible()
 
     composeTestRule.onNodeWithTag("top_bar_title").assertIsDisplayed().assertTextEquals("Overview")
     composeTestRule.onNodeWithTag("production_version_badge").assertIsDisplayed()
@@ -71,7 +101,7 @@ class LanFileBoxUiTest {
 
   @Test
   fun `bottom navigation switches across overview controls and settings sub tabs cleanly`() {
-    composeTestRule.waitForIdle()
+    dismissSplashAndWalkthroughIfVisible()
 
     composeTestRule.onNodeWithTag("nav_tab_controls").performClick()
     composeTestRule.waitForIdle()
@@ -133,6 +163,12 @@ class LanFileBoxUiTest {
     composeTestRule.onNodeWithTag("settings_subtab_about").performClick()
     composeTestRule.waitForIdle()
     scrollAndAssertVisible("settings_lazy_list", "about_release_card")
+    composeTestRule.onNodeWithText("diansybextech.com").assertIsDisplayed()
+    assertTrue(
+      "About card should omit raw applicationId",
+      composeTestRule.onAllNodesWithTag("about_replay_walkthrough_button").fetchSemanticsNodes().isNotEmpty(),
+    )
+    composeTestRule.onNodeWithText(BuildConfig.APPLICATION_ID).assertDoesNotExist()
     scrollAndAssertVisible("settings_lazy_list", "setup_guide_card")
     composeTestRule.onNodeWithTag("setup_guide_card").performClick()
     composeTestRule.waitForIdle()
@@ -145,7 +181,7 @@ class LanFileBoxUiTest {
 
   @Test
   fun `quick action shortcuts and system back navigate cleanly across tabs`() {
-    composeTestRule.waitForIdle()
+    dismissSplashAndWalkthroughIfVisible()
 
     scrollAndAssertVisible("overview_lazy_list", "quick_action_controls")
     composeTestRule.onNodeWithTag("quick_action_controls").performClick()
@@ -189,7 +225,7 @@ class LanFileBoxUiTest {
     assertEquals(4, BuildConfig.VERSION_CODE)
     assertEquals("4.0", BuildConfig.VERSION_NAME)
 
-    composeTestRule.waitForIdle()
+    dismissSplashAndWalkthroughIfVisible()
     com.example.lanfilebox.HostPhoneManager.recordRecentCallForTest(
       composeTestRule.activity.applicationContext,
       "*100#",
@@ -239,5 +275,54 @@ class LanFileBoxUiTest {
     scrollAndAssertVisible("phone_bt_lazy_list", "bt_enable_button")
     scrollAndAssertVisible("phone_bt_lazy_list", "bt_scan_button")
     scrollAndAssertVisible("phone_bt_lazy_list", "bt_settings_button")
+  }
+
+  @Test
+  fun `logo draw splash transitions to four step walkthrough and replays from about`() {
+    val prefs = ServerPreferences(composeTestRule.activity.applicationContext)
+    assertFalse("Onboarding defaults to false on fresh install", prefs.isOnboardingCompleted())
+    assertEquals("diansybextech.com", composeTestRule.activity.getString(R.string.brand_website))
+
+    composeTestRule.waitForIdle()
+    // Tap splash to skip into walkthrough
+    composeTestRule.onNodeWithTag("launch_splash_overlay").assertIsDisplayed().performClick()
+    composeTestRule.waitUntil(timeoutMillis = 5_000L) {
+      composeTestRule.onAllNodesWithTag("launch_splash_overlay").fetchSemanticsNodes().isEmpty()
+    }
+    composeTestRule.mainClock.advanceTimeBy(500L)
+    composeTestRule.waitForIdle()
+
+    // Page 1 -> 2 -> 3 -> 4
+    composeTestRule.onNodeWithTag("walkthrough_screen").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("walkthrough_next_button").assertIsDisplayed().performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("walkthrough_perm_storage_btn").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("walkthrough_next_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("walkthrough_perm_listener_btn").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("walkthrough_next_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("walkthrough_copy_url_button").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("walkthrough_finish_button").performClick()
+    composeTestRule.waitForIdle()
+
+    assertTrue("Onboarding flag persists after completion", prefs.isOnboardingCompleted())
+    composeTestRule.onNodeWithTag("top_bar_title").assertIsDisplayed().assertTextEquals("Overview")
+
+    // Replay walkthrough from Settings -> About and verify Back returns cleanly
+    composeTestRule.onNodeWithTag("nav_tab_settings").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("settings_subtab_about").performClick()
+    composeTestRule.waitForIdle()
+    scrollAndAssertVisible("settings_lazy_list", "about_replay_walkthrough_button")
+    composeTestRule.onNodeWithTag("about_replay_walkthrough_button").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("walkthrough_screen").assertIsDisplayed()
+
+    composeTestRule.activityRule.scenario.onActivity { activity ->
+      activity.onBackPressedDispatcher.onBackPressed()
+    }
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("about_release_card").assertIsDisplayed()
   }
 }

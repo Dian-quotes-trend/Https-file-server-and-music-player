@@ -56,6 +56,9 @@ data class MainUiState(
   val batteryOptimizationIgnored: Boolean = false,
   val showQrCode: Boolean = true,
   val showSetupGuide: Boolean = false,
+  val showLaunchSplash: Boolean = true,
+  val showWalkthrough: Boolean = false,
+  val isWalkthroughReplay: Boolean = false,
   val rootPresets: List<RootPreset> = emptyList(),
   val storageVolumes: List<StorageVolumeInfo> = emptyList(),
   val hostAudio: HostAudioStatus = HostAudioStatus(),
@@ -178,6 +181,9 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
       writeSettingsGranted = HostDisplayManager.canWriteSettings(appContext),
       accessibilityEnabled = HostAccessibilityManager.isServiceEnabledInSettings(appContext),
       batteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
+      showLaunchSplash = true,
+      showWalkthrough = !settings.onboardingCompleted,
+      isWalkthroughReplay = false,
       rootPresets = buildRootPresets(),
     )
   }
@@ -304,6 +310,50 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
 
   fun toggleSetupGuide() {
     _uiState.update { it.copy(showSetupGuide = !it.showSetupGuide) }
+  }
+
+  fun finishLaunchSplash() {
+    _uiState.update { prev ->
+      val needsOnboarding = !prev.settings.onboardingCompleted
+      prev.copy(
+        showLaunchSplash = false,
+        showWalkthrough = prev.showWalkthrough || needsOnboarding,
+      )
+    }
+  }
+
+  fun completeOnboarding() {
+    prefs.setOnboardingCompleted(true)
+    _uiState.update {
+      it.copy(
+        settings = prefs.load(),
+        showWalkthrough = false,
+        isWalkthroughReplay = false,
+      )
+    }
+  }
+
+  fun openWalkthroughReplay() {
+    _uiState.update {
+      it.copy(
+        showLaunchSplash = false,
+        showWalkthrough = true,
+        isWalkthroughReplay = true,
+      )
+    }
+  }
+
+  fun dismissWalkthrough() {
+    if (_uiState.value.isWalkthroughReplay) {
+      _uiState.update {
+        it.copy(
+          showWalkthrough = false,
+          isWalkthroughReplay = false,
+        )
+      }
+    } else {
+      completeOnboarding()
+    }
   }
 
   fun playOrToggleAudio() {

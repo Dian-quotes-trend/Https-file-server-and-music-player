@@ -426,9 +426,20 @@ class FileServerEngine(
             val dirsOnly = queryParams["dirsOnly"] == "1" || queryParams["dirsOnly"].equals("true", ignoreCase = true)
             val isDefaultInternal = driveId.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true)
             if (isDefaultInternal && !dirsOnly) {
-              val json = onListJson(reqPath, q)
-              val sent = sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", json)
-              finishMetric(200, sent)
+              if (resolveSafeForRoot(rootDir, reqPath) == null) {
+                val sent = sendUtf8Response(
+                  out,
+                  403,
+                  "Forbidden",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"drive":"${StorageOperations.escapeJson(driveId)}","path":"/","items":[],"error":"Path is outside allowed storage root."}""",
+                )
+                finishMetric(403, sent)
+              } else {
+                val json = onListJson(reqPath, q)
+                val sent = sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", json)
+                finishMetric(200, sent)
+              }
             } else {
               val activeRoot = resolveDriveRoot(driveId)
               if (activeRoot == null) {

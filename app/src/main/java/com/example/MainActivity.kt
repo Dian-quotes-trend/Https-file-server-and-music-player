@@ -21,6 +21,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -82,13 +83,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.lanfilebox.HostBluetoothManager
 import com.example.ui.AboutReleaseCard
 import com.example.ui.BootDiagnosticsCard
 import com.example.ui.BrandFooter
+import com.example.ui.FirstRunWalkthroughScreen
 import com.example.ui.HostAudioPlayerCard
+import com.example.ui.LogoDrawSplashOverlay
 import com.example.ui.HostBluetoothCard
 import com.example.ui.HostCapabilitiesStatusCard
 import com.example.ui.HostContactsCard
@@ -174,7 +178,9 @@ private enum class SettingsSubTab(val label: String, val testTag: String) {
 
 class MainActivity : ComponentActivity() {
 
-  private val viewModel: ServerViewModel by viewModels()
+  private val viewModel: ServerViewModel by viewModels {
+    ViewModelProvider.AndroidViewModelFactory(application)
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -202,7 +208,7 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
   var phoneSubTab by rememberSaveable { mutableStateOf(PhoneSubTab.DIALER) }
   var settingsSubTab by rememberSaveable { mutableStateOf(SettingsSubTab.SERVER) }
 
-  BackHandler(enabled = currentTab != AppTab.OVERVIEW) {
+  BackHandler(enabled = !uiState.showLaunchSplash && !uiState.showWalkthrough && currentTab != AppTab.OVERVIEW) {
     currentTab = AppTab.OVERVIEW
   }
 
@@ -493,10 +499,11 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
     }
   }
 
-  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-    val useRail = maxWidth >= 600.dp
+  Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+      val useRail = maxWidth >= 600.dp
 
-    Scaffold(
+      Scaffold(
       modifier = Modifier.fillMaxSize(),
       containerColor = MaterialTheme.colorScheme.background,
       contentWindowInsets = WindowInsets.safeDrawing,
@@ -937,6 +944,8 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                               viewModel.refreshStorageVolumes()
                               showToastMessage("Storage drives refreshed")
                             },
+                            allFilesGranted = uiState.storagePermissionGranted,
+                            onGrantAllFilesAccess = { requestStorageAccess() },
                           )
                         }
                         item {
@@ -1017,7 +1026,9 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                       }
                       SettingsSubTab.ABOUT -> {
                         item {
-                          AboutReleaseCard()
+                          AboutReleaseCard(
+                            onReplayWalkthrough = { viewModel.openWalkthroughReplay() },
+                          )
                         }
                         item {
                           SetupInstructionsCard(
@@ -1038,6 +1049,35 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
           }
         }
       }
+    }
+    }
+
+    AnimatedVisibility(
+      visible = uiState.showWalkthrough,
+      enter = fadeIn(tween(220)),
+      exit = fadeOut(tween(200)),
+    ) {
+      FirstRunWalkthroughScreen(
+        uiState = uiState,
+        isReplay = uiState.isWalkthroughReplay,
+        onRequestStorage = ::requestStorageAccess,
+        onRequestNotifications = ::requestNotificationAccess,
+        onOpenBatterySettings = ::openBatteryOptimizationSettings,
+        onOpenNotificationListenerSettings = ::openNotificationListenerSettings,
+        onOpenAccessibilitySettings = ::openAccessibilitySettings,
+        onRequestCamera = ::requestCameraAccess,
+        onRequestSms = ::requestSmsPermissions,
+        onRequestLocation = ::requestLocationPermissions,
+        onCopyUrl = ::copyUrl,
+        onFinish = { viewModel.completeOnboarding() },
+        onDismiss = { viewModel.dismissWalkthrough() },
+      )
+    }
+
+    if (uiState.showLaunchSplash) {
+      LogoDrawSplashOverlay(
+        onFinished = { viewModel.finishLaunchSplash() },
+      )
     }
   }
 }

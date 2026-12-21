@@ -418,5 +418,67 @@ class StorageVolumesAndMoveTest {
     assertTrue(html.contains("""id="batchCopyBtn""""))
     assertTrue(html.contains("""data-copy="1""""))
     assertTrue(html.contains("/api/copy"))
+    assertTrue(html.contains("overflow-x: auto;"))
+    assertTrue(html.contains("table-layout: auto;"))
+  }
+
+  @Test
+  fun `unreadable mounted drive emits readable false and accessHint honestly`() {
+    val locked =
+      StorageVolumeInfo(
+        id = "usb-locked",
+        label = "USB Drive (LOCKED)",
+        type = StorageVolumeType.USB_OTG,
+        rootDir = File(usbRoot.parentFile, "locked_missing"),
+        mountState = "mounted",
+        isRemovable = true,
+        writable = false,
+        totalBytes = 0L,
+        freeBytes = 0L,
+        usedBytes = 0L,
+        usedPercent = 0,
+        readable = false,
+        accessHint = "Grant All Files Access in Settings → Access to browse this drive.",
+      )
+    StorageVolumeRegistry.setTestVolumes(
+      listOf(
+        makeVolume("internal", "Internal Storage", StorageVolumeType.INTERNAL, internalRoot),
+        locked,
+      ),
+    )
+
+    val (code, body) = request("GET", "/api/drives")
+    assertEquals(200, code)
+    val json = JSONObject(body)
+    assertTrue(json.has("allFilesAccessGranted"))
+    assertTrue(json.has("usbMassStorageCount"))
+    val usb = json.getJSONArray("drives").getJSONObject(1)
+    assertEquals("usb-locked", usb.getString("id"))
+    assertFalse(usb.getBoolean("readable"))
+    assertTrue(usb.getString("accessHint").contains("All Files Access"))
+  }
+
+  @Test
+  fun `internal list blocks traversal and delete_file confirm respects sourceDrive`() {
+    val (travCode, _) = request("GET", "/api/list?drive=internal&path=../outside")
+    assertEquals(403, travCode)
+
+    // Same filename on both internal and USB OTG — deleting on USB must keep internal untouched!
+    val internalTwin = File(internalRoot, "twin.txt").apply { writeText("internal-keep") }
+    val usbTwin = File(usbRoot, "twin.txt").apply { writeText("usb-delete") }
+    prefs.setGeminiEnabled(true)
+
+    val tok =
+      GeminiAssistantManager.createPendingConfirmation(
+        tool = "delete_file",
+        summary = "Delete '/twin.txt' from 'usb-sandisk'?",
+        args = mapOf("path" to "/twin.txt", "sourceDrive" to "usb-sandisk"),
+      )
+    val (okCode, okBody) =
+      request("POST", "/api/ai/confirm", """{"token":"${tok.token}","approve":"1"}""", "application/json")
+    assertEquals(200, okCode)
+    assertTrue(JSONObject(okBody).getBoolean("confirmed"))
+    assertTrue(internalTwin.exists())
+    assertFalse(usbTwin.exists())
   }
 }
