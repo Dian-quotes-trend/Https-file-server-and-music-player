@@ -462,7 +462,7 @@ class FileServerEngineTest {
     assertTrue("Should include 3-tab Web UI navigation and Overview vitals/services/quick-actions/tools", html.contains("tabOverviewBtn") && html.contains("tabFilesBtn") && html.contains("tabControlsBtn") && html.contains("tabOverviewPanel") && html.contains("tabFilesPanel") && html.contains("tabControlsPanel") && html.contains("vitalBatVal") && html.contains("vitalTempVal") && html.contains("vitalCpuVal") && html.contains("vitalRamVal") && html.contains("vitalStoVal") && html.contains("vitalNetVal") && html.contains("svcFilesRow") && html.contains("svcAudioRow") && html.contains("quickTorchTile") && html.contains("quickRingTile") && html.contains("screenAwakeCtrlBtn"))
     assertTrue("Web UI should allow configuring iPad UI vs Host audio playback", html.contains("audioTargetBrowserBtn") && html.contains("audioTargetHostBtn") && html.contains("ctrlAudioTargetBrowserBtn") && html.contains("ctrlAudioTargetHostBtn") && html.contains("viewerPlayOnHostBtn") && html.contains("lanbox_audio_target") && html.contains("data-audio-play") && html.contains("<audio id=\"persistentAudioEl\""))
     assertFalse("Spoken server URL announcer must have no UI", html.contains("announceUrl") || html.contains("Announce URL"))
-    assertTrue("Should include diansybextech branding", html.contains("Created by diansybextech"))
+    assertTrue("Should include Dian Sybex Tech branding", html.contains("Created by Dian Sybex Tech"))
     assertTrue("Should pre-render notes.txt", html.contains("notes.txt"))
   }
 
@@ -643,7 +643,7 @@ class FileServerEngineTest {
     val prefs = ServerPreferences(app)
     prefs.setPort(9095)
     assertEquals(9095, ServerPreferences(app).getPort())
-    assertEquals("Created by diansybextech", app.getString(R.string.brand_credit))
+    assertEquals("Created by Dian Sybex Tech", app.getString(R.string.brand_credit))
 
     val shadowApp = Shadows.shadowOf(app)
     shadowApp.clearStartedServices()
@@ -1034,7 +1034,7 @@ class FileServerEngineTest {
     assertTrue(html.contains("*100#"))
     assertTrue(html.contains("id=\"btPairedList\""))
     assertTrue(html.contains("id=\"btNearbyList\""))
-    assertTrue(html.contains("Created by diansybextech"))
+    assertTrue(html.contains("Created by Dian Sybex Tech"))
 
     // Verify Apple Web App Home Screen meta tags & icon link, batch controls, viewer prev/next/auto-play, recent calls, lock button
     assertTrue(html.contains("name=\"apple-mobile-web-app-capable\" content=\"yes\""))

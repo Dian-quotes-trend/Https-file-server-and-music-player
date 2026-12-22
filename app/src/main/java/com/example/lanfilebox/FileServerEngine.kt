@@ -200,6 +200,14 @@ class FileServerEngine(
       paths: List<String>,
     ) -> Pair<Int, String>)? =
     null,
+  private val onInfoApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      bodyParams: Map<String, String>,
+    ) -> Pair<Int, String>)? =
+    null,
   private val pinAuthenticator: LanPinAuthenticator? = null,
 ) {
   private val isRunning = AtomicBoolean(false)
@@ -529,6 +537,25 @@ class FileServerEngine(
             val code = if (onDiagnosticsJson != null) 200 else 404
             val sent = sendUtf8Response(out, code, if (code == 200) "OK" else "Not Found", "application/json; charset=utf-8", json)
             finishMetric(code, sent)
+          }
+          (method == "GET" && path == "/api/info") || (method == "POST" && path == "/api/report") -> {
+            val bodyParams =
+              if (method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(32 * 1024))
+                parseBodyParams(String(bodyBytes, Charsets.UTF_8), headers["content-type"])
+              } else {
+                emptyMap()
+              }
+            val result = onInfoApi?.invoke(method, path, queryParams, bodyParams)
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            } else {
+              val sent = sendUtf8Response(out, 404, "Not Found", "application/json; charset=utf-8", """{"ok":false,"error":"Info endpoint not configured"}""")
+              finishMetric(404, sent)
+            }
           }
           method == "GET" && path == "/api/subtitles" -> {
             val driveId = queryParams["drive"]?.trim().orEmpty().ifBlank { StorageVolumeRegistry.INTERNAL_ID }

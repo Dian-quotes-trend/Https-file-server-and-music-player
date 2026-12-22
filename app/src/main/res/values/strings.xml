@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">LAN FileBox</string>
-    <string name="brand_credit">Created by diansybextech</string>
+    <string name="brand_credit">Created by Dian Sybex Tech</string>
     <string name="status_running">Server Online</string>
     <string name="status_stopped">Server Stopped</string>
     <string name="status_starting">Starting Server…</string>
@@ -73,7 +73,7 @@
     <string name="label_gemini_enabled">Enable Gemini AI Assistant</string>
     <string name="desc_gemini_enabled">Uses keyless Firebase AI Logic (no API key needed). When OFF, zero cloud AI calls are made and the Assistant tab stays hidden in the Web UI.</string>
     <string name="section_ai_assistant">Optional Gemini AI Assistant</string>
-    <string name="brand_website">diansybextech.com</string>
+    <string name="brand_website">diansybextech.site</string>
     <string name="label_website">Website</string>
     <string name="action_replay_walkthrough">Replay Setup Walkthrough</string>
     <string name="cd_launch_logo">LAN FileBox animated logo</string>
@@ -109,4 +109,21 @@
     <string name="saf_revoke_success_format">Removed saved access for %1$s</string>
     <string name="saf_banner_title_format">%1$s needs folder access</string>
     <string name="saf_banner_subtitle">Tap to allow reading &amp; writing this drive in Android Files.</string>
+    <string name="section_developer_contact">Developer &amp; Support</string>
+    <string name="label_developer">Developer</string>
+    <string name="label_whatsapp">WhatsApp</string>
+    <string name="label_email">Email</string>
+    <string name="label_github">GitHub</string>
+    <string name="section_usage_diagnostics">Usage &amp; Diagnostics (Opt-In)</string>
+    <string name="label_telemetry_opt_in">Share anonymous usage stats</string>
+    <string name="desc_telemetry_opt_in">Sends a daily summary to Dian Sybex Tech: device model, Android &amp; app version, country/locale from device settings, and usage frequency. No GPS, no files, no passwords, and no messages.</string>
+    <string name="action_sync_telemetry">Sync Now</string>
+    <string name="action_reset_install_id">Reset Anonymous ID</string>
+    <string name="action_report_bug">Report a Bug</string>
+    <string name="action_send_report">Send Report</string>
+    <string name="action_send_email">Send via Email</string>
+    <string name="action_send_whatsapp">Send via WhatsApp</string>
+    <string name="crash_banner_title">Previous crash detected</string>
+    <string name="crash_banner_body">A sanitized crash summary was saved locally. Would you like to review and send it to Dian Sybex Tech?</string>
+    <string name="action_review_send">Review &amp; Send</string>
 </resources>

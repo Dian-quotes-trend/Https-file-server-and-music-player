@@ -352,6 +352,85 @@ object SafDriveManager {
       .toString()
   }
 
+  fun searchDirectoryPayloadJson(
+    context: Context,
+    treeUri: Uri,
+    driveId: String,
+    relPathRaw: String,
+    query: String,
+    maxDepth: Int = 6,
+    maxResults: Int = 200,
+  ): String {
+    val cleanRel = normalizeRelPath(relPathRaw)
+    val startDir = resolveDocument(context, treeUri, cleanRel)
+      ?: return JSONObject()
+        .put("ok", false)
+        .put("drive", driveId)
+        .put("path", cleanRel)
+        .put("items", JSONArray())
+        .put("error", "Folder not found on drive: $cleanRel")
+        .toString()
+    if (!startDir.isDirectory) {
+      return JSONObject()
+        .put("ok", false)
+        .put("drive", driveId)
+        .put("path", cleanRel)
+        .put("items", JSONArray())
+        .put("error", "Path is not a folder: $cleanRel")
+        .toString()
+    }
+
+    val q = query.trim().lowercase(Locale.US)
+    val matches = ArrayList<SafDocEntry>()
+
+    fun walk(dir: SafDocEntry, depth: Int) {
+      if (depth > maxDepth || matches.size >= maxResults) return
+      val prefix = if (dir.relPath == "/") "" else dir.relPath
+      val children = listChildren(context, treeUri, dir.docId, prefix)
+      for (child in children) {
+        if (matches.size >= maxResults) return
+        if (q.isEmpty() || child.name.lowercase(Locale.US).contains(q)) {
+          matches.add(child)
+        }
+        if (child.isDirectory && depth < maxDepth) {
+          walk(child, depth + 1)
+        }
+      }
+    }
+
+    walk(startDir, 0)
+    matches.sortWith(compareByDescending<SafDocEntry> { it.isDirectory }.thenBy { it.relPath.lowercase(Locale.US) })
+
+    val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+    val arr = JSONArray()
+    for (entry in matches) {
+      val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.US)
+      val modLabel =
+        if (entry.lastModifiedMs > 0L) dateFormat.format(Date(entry.lastModifiedMs)) else "-"
+      arr.put(
+        JSONObject()
+          .put("name", entry.name)
+          .put("path", entry.relPath)
+          .put("isDirectory", entry.isDirectory)
+          .put("size", if (entry.isDirectory) 0L else entry.sizeBytes)
+          .put("modified", modLabel)
+          .put("ext", if (entry.isDirectory) "" else ext)
+          .put("mime", entry.mimeType)
+          .put("kind", if (entry.isDirectory) "folder" else classifyKind(entry.name, entry.mimeType))
+          .put("hasThumb", false),
+      )
+    }
+
+    return JSONObject()
+      .put("ok", true)
+      .put("drive", driveId)
+      .put("path", startDir.relPath)
+      .put("count", arr.length())
+      .put("accessSource", "saf")
+      .put("items", arr)
+      .toString()
+  }
+
   fun streamFileWithRange(
     context: Context,
     treeUri: Uri,

@@ -24,9 +24,13 @@ import com.example.lanfilebox.HostPlaybackState
 import com.example.lanfilebox.HostSmsManager
 import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.HostUtilitiesStatus
+import com.example.lanfilebox.ReportDispatchResult
 import com.example.lanfilebox.StorageVolumeInfo
 import com.example.lanfilebox.StorageVolumeRegistry
+import com.example.lanfilebox.TelemetryAndReportManager
+import com.example.lanfilebox.TelemetrySnapshot
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class RootPreset(val label: String, val path: String)
 
@@ -65,6 +70,12 @@ data class MainUiState(
   val hostUtilities: HostUtilitiesStatus = HostUtilitiesStatus(),
   val hostPhone: HostPhoneStatus = HostPhoneStatus(),
   val hostBluetooth: HostBluetoothStatus = HostBluetoothStatus(),
+  val telemetry: TelemetrySnapshot = TelemetrySnapshot(),
+  val isTelemetrySyncing: Boolean = false,
+  val showBugReportDialog: Boolean = false,
+  val bugReportIncludeCrash: Boolean = false,
+  val isSubmittingReport: Boolean = false,
+  val lastReportResult: ReportDispatchResult? = null,
 ) {
   val activeDisplayUrl: String
     get() {
@@ -133,6 +144,12 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch {
       StorageVolumeRegistry.volumesState.collect { vols ->
         _uiState.update { it.copy(storageVolumes = vols) }
+      }
+    }
+    TelemetryAndReportManager.getSnapshot(appContext)
+    viewModelScope.launch {
+      TelemetryAndReportManager.state.collect { snap ->
+        _uiState.update { it.copy(telemetry = snap) }
       }
     }
     ensureAutoStartedOnLaunch()
@@ -506,6 +523,88 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     HostPhoneManager.clearCallHistory(appContext)
   }
 
+  fun onAppOpened() {
+    TelemetryAndReportManager.recordAppOpen(appContext)
+    if (TelemetryAndReportManager.shouldSendHeartbeat(appContext)) {
+      viewModelScope.launch {
+        _uiState.update { it.copy(isTelemetrySyncing = true) }
+        withContext(Dispatchers.IO) {
+          TelemetryAndReportManager.syncTelemetryIfDue(appContext, force = false)
+        }
+        _uiState.update { it.copy(isTelemetrySyncing = false) }
+      }
+    }
+  }
+
+  fun setTelemetryOptIn(enabled: Boolean) {
+    TelemetryAndReportManager.setOptIn(appContext, enabled)
+    if (enabled && TelemetryAndReportManager.shouldSendHeartbeat(appContext)) {
+      syncTelemetryNow()
+    }
+  }
+
+  fun resetTelemetryInstallId() {
+    TelemetryAndReportManager.resetInstallId(appContext)
+  }
+
+  fun syncTelemetryNow() {
+    if (_uiState.value.isTelemetrySyncing) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isTelemetrySyncing = true) }
+      withContext(Dispatchers.IO) {
+        TelemetryAndReportManager.syncTelemetryIfDue(appContext, force = true)
+      }
+      _uiState.update { it.copy(isTelemetrySyncing = false) }
+    }
+  }
+
+  fun openBugReport(includeCrash: Boolean) {
+    _uiState.update {
+      it.copy(
+        showBugReportDialog = true,
+        bugReportIncludeCrash = includeCrash && it.telemetry.hasPendingCrash,
+        lastReportResult = null,
+      )
+    }
+  }
+
+  fun dismissBugReport() {
+    _uiState.update {
+      it.copy(
+        showBugReportDialog = false,
+        bugReportIncludeCrash = false,
+        lastReportResult = null,
+      )
+    }
+  }
+
+  fun submitBugReport(
+    category: String,
+    description: String,
+    includeDeviceInfo: Boolean,
+    includePendingCrash: Boolean,
+  ) {
+    if (_uiState.value.isSubmittingReport) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isSubmittingReport = true, lastReportResult = null) }
+      val result =
+        withContext(Dispatchers.IO) {
+          TelemetryAndReportManager.submitBugReport(
+            context = appContext,
+            category = category,
+            description = description,
+            includeDeviceInfo = includeDeviceInfo,
+            includePendingCrash = includePendingCrash,
+            source = "android",
+          )
+        }
+      _uiState.update { it.copy(isSubmittingReport = false, lastReportResult = result) }
+    }
+  }
+
+  fun dismissPendingCrash() {
+    TelemetryAndReportManager.clearPendingCrash(appContext)
+  }
 
   private fun checkStoragePermission(): Boolean {
     return ServerPreferences.hasSharedStorageWriteAccess(appContext)

@@ -409,6 +409,7 @@ fun AboutReleaseCard(
 fun OptionalGeminiAssistantCard(
   geminiEnabled: Boolean,
   onToggleGemini: (Boolean) -> Unit,
+  firebaseDiag: com.example.FirebaseInitDiagnostic? = null,
 ) {
   OutlinedCard(
     modifier = Modifier.fillMaxWidth().testTag("gemini_assistant_settings_card"),
@@ -454,6 +455,43 @@ fun OptionalGeminiAssistantCard(
           modifier = Modifier.testTag("gemini_enabled_switch"),
         )
       }
+      if (firebaseDiag != null) {
+        val ready = firebaseDiag.firebaseInitialized && firebaseDiag.appCheckInstalled
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color =
+            if (ready) EmeraldOnline.copy(alpha = 0.12f)
+            else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+          border =
+            BorderStroke(
+              1.dp,
+              if (ready) EmeraldOnline.copy(alpha = 0.45f)
+              else MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
+            ),
+          modifier = Modifier.fillMaxWidth().testTag("gemini_firebase_status_banner"),
+        ) {
+          Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+          ) {
+            Text(
+              text =
+                if (ready) "Firebase AI Ready • gemini-4-hydrogen (+ flash-lite fallback)"
+                else "Firebase AI: ${firebaseDiag.statusLabel}",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = if (ready) EmeraldOnline else MaterialTheme.colorScheme.onErrorContainer,
+            )
+            if (!ready && firebaseDiag.errorDetail.isNotBlank()) {
+              Text(
+                text = firebaseDiag.errorDetail,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+              )
+            }
+          }
+        }
+      }
       Text(
         text = stringResource(R.string.desc_gemini_enabled),
         style = MaterialTheme.typography.bodySmall,
@@ -466,7 +504,7 @@ fun OptionalGeminiAssistantCard(
       ) {
         Text(
           text =
-            "Includes dedicated Chat and Actions sub-tabs in the Web UI. Destructive or external actions (delete, move, reply) always require single-use confirmation.",
+            "Includes dedicated Chat and Actions sub-tabs in the Web UI. Actions can control flashlight, volume, brightness, ringer, apps, alerts, clipboard, speech, drives, and files. Destructive or external actions always require single-use confirmation.",
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.padding(10.dp),

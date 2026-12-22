@@ -27,6 +27,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.lanfilebox.CapabilityCatalog
+import com.example.lanfilebox.DeveloperInfo
 import com.example.lanfilebox.FileServerEngine
 import com.example.lanfilebox.GeminiAssistantManager
 import com.example.lanfilebox.HostAccessibilityManager
@@ -44,6 +45,7 @@ import com.example.lanfilebox.SafDriveManager
 import com.example.lanfilebox.ServerAddressAnnouncer
 import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.StorageVolumeRegistry
+import com.example.lanfilebox.TelemetryAndReportManager
 import com.example.lanfilebox.ThumbnailManager
 import com.example.lanfilebox.WebUiTemplate
 import java.io.File
@@ -630,6 +632,9 @@ class HttpFileServerService : Service() {
               )
           }
         },
+        onInfoApi = { method, path, _, bodyParams ->
+          handleInfoApi(method, path, bodyParams)
+        },
         pinAuthenticator = pinAuthenticator,
       )
     }
@@ -678,6 +683,7 @@ class HttpFileServerService : Service() {
       )
     }
     addressAnnouncer.start { ServerRuntimeBus.state.value.primaryUrl }
+    runCatching { TelemetryAndReportManager.recordServerStart(applicationContext) }
   }
 
   private fun handleStartFailure(
@@ -1209,6 +1215,66 @@ class HttpFileServerService : Service() {
     return obj.toString()
   }
 
+  private fun handleInfoApi(
+    method: String,
+    path: String,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    if (method == "GET" && path == "/api/info") {
+      val snap = TelemetryAndReportManager.getSnapshot(applicationContext)
+      val info = DeveloperInfo.toJsonObject()
+        .put("ok", true)
+        .put("appVersion", BuildConfig.VERSION_NAME)
+        .put("versionCode", BuildConfig.VERSION_CODE)
+        .put("webhookConfigured", snap.webhookConfigured)
+        .put("deviceName", snap.deviceName)
+        .put("countryLabel", snap.countryLabel)
+        .put("telemetryOptIn", snap.optIn)
+      return 200 to info.toString()
+    }
+    if (method == "POST" && path == "/api/report") {
+      val category = bodyParams["category"].orEmpty().ifBlank { "Web UI" }
+      val description = bodyParams["description"].orEmpty().trim()
+      if (description.isEmpty()) {
+        return 400 to JSONObject()
+          .put("ok", false)
+          .put("error", "Please describe the bug or issue before sending.")
+          .toString()
+      }
+      val includeRaw = bodyParams["includeDeviceInfo"]?.trim()?.lowercase().orEmpty()
+      val includeDeviceInfo = includeRaw != "0" && includeRaw != "false" && includeRaw != "off"
+      val result =
+        TelemetryAndReportManager.submitBugReport(
+          context = applicationContext,
+          category = category,
+          description = description,
+          includeDeviceInfo = includeDeviceInfo,
+          includePendingCrash = false,
+          source = "web_ui",
+        )
+      val readable =
+        TelemetryAndReportManager.buildReadableReportText(
+          context = applicationContext,
+          category = category,
+          description = description,
+          includeDeviceInfo = includeDeviceInfo,
+        )
+      val encSubject = java.net.URLEncoder.encode("LAN FileBox Bug Report - $category", "UTF-8")
+      val encBody = java.net.URLEncoder.encode(readable, "UTF-8")
+      val resp = JSONObject()
+        .put("ok", result.ok)
+        .put("uploaded", result.uploaded)
+        .put("queued", result.queued)
+        .put("endpointConfigured", result.endpointConfigured)
+        .put("message", result.statusMessage)
+        .put("emailUrl", "${DeveloperInfo.EMAIL_URL}?subject=$encSubject&body=$encBody")
+        .put("whatsappUrl", "${DeveloperInfo.WHATSAPP_URL}?text=$encBody")
+      val code = if (result.ok) 200 else 503
+      return code to resp.toString()
+    }
+    return 404 to """{"ok":false,"error":"Unknown info endpoint"}"""
+  }
+
   private fun handleAccessibilityApi(
     method: String,
     path: String,
@@ -1244,10 +1310,19 @@ class HttpFileServerService : Service() {
     return when {
       method == "GET" && path == "/api/ai/status" -> {
         val enabled = prefs.isGeminiEnabled()
+        val diag = getFirebaseInitDiagnostic(applicationContext)
         val obj = JSONObject()
         obj.put("ok", true)
         obj.put("geminiEnabled", enabled)
         obj.put("provider", "firebase_ai_logic")
+        obj.put("firebaseReady", diag.firebaseInitialized && diag.appCheckInstalled)
+        obj.put("firebaseInitialized", diag.firebaseInitialized)
+        obj.put("appCheckInstalled", diag.appCheckInstalled)
+        obj.put("hasGoogleServicesResources", diag.hasGoogleServicesResources)
+        obj.put("modelName", GeminiAssistantManager.PRIMARY_MODEL_NAME)
+        obj.put("fallbackModel", GeminiAssistantManager.FALLBACK_MODEL_NAME)
+        obj.put("statusLabel", diag.statusLabel)
+        obj.put("lastError", diag.errorDetail)
         200 to obj.toString()
       }
       method == "POST" && path == "/api/ai/chat" -> {

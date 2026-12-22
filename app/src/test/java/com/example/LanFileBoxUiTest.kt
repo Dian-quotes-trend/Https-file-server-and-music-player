@@ -164,12 +164,14 @@ class LanFileBoxUiTest {
     composeTestRule.onNodeWithTag("settings_subtab_about").performClick()
     composeTestRule.waitForIdle()
     scrollAndAssertVisible("settings_lazy_list", "about_release_card")
-    composeTestRule.onNodeWithText("diansybextech.com").assertIsDisplayed()
+    composeTestRule.onNodeWithText("diansybextech.site").assertIsDisplayed()
     assertTrue(
       "About card should omit raw applicationId",
       composeTestRule.onAllNodesWithTag("about_replay_walkthrough_button").fetchSemanticsNodes().isNotEmpty(),
     )
     composeTestRule.onNodeWithText(BuildConfig.APPLICATION_ID).assertDoesNotExist()
+    scrollAndAssertVisible("settings_lazy_list", "developer_contact_card")
+    scrollAndAssertVisible("settings_lazy_list", "usage_diagnostics_card")
     scrollAndAssertVisible("settings_lazy_list", "setup_guide_card")
     composeTestRule.onNodeWithTag("setup_guide_card").performClick()
     composeTestRule.waitForIdle()
@@ -282,7 +284,7 @@ class LanFileBoxUiTest {
   fun `logo draw splash transitions to four step walkthrough and replays from about`() {
     val prefs = ServerPreferences(composeTestRule.activity.applicationContext)
     assertFalse("Onboarding defaults to false on fresh install", prefs.isOnboardingCompleted())
-    assertEquals("diansybextech.com", composeTestRule.activity.getString(R.string.brand_website))
+    assertEquals("diansybextech.site", composeTestRule.activity.getString(R.string.brand_website))
 
     composeTestRule.waitForIdle()
     // Tap splash to skip into walkthrough

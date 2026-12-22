@@ -135,7 +135,7 @@ object WebUiTemplate {
         <button type="submit" class="unlock-btn" id="unlockBtn">Unlock</button>
       </form>
       <div class="gate-err" id="gateErr">$safeErr</div>
-      <div class="gate-brand">LAN FileBox &bull; Created by diansybextech</div>
+      <div class="gate-brand">LAN FileBox &bull; Created by ${DeveloperInfo.DEVELOPER_NAME}</div>
     </div>
   </div>
 <script>
@@ -254,6 +254,7 @@ object WebUiTemplate {
             </div>
           </div>
         </div>
+        <div id="aiInitBanner" class="ai-confirm-card" style="display:none;margin-bottom:8px;"></div>
 
         <div id="aiSubChatPanel">
           <div class="util-note" style="margin-bottom:8px;">
@@ -292,9 +293,13 @@ object WebUiTemplate {
             <button type="button" class="ai-quick-chip" data-ai-quick="List files in the current folder">List Current Folder</button>
             <button type="button" class="ai-quick-chip" data-ai-quick="Turn flashlight on">Flashlight On</button>
             <button type="button" class="ai-quick-chip" data-ai-quick="Turn flashlight off">Flashlight Off</button>
+            <button type="button" class="ai-quick-chip" data-ai-quick="Set media volume to 50%">Volume 50%</button>
+            <button type="button" class="ai-quick-chip" data-ai-quick="Set screen brightness to 60%">Brightness 60%</button>
+            <button type="button" class="ai-quick-chip" data-ai-quick="List installed apps">List Apps</button>
+            <button type="button" class="ai-quick-chip" data-ai-quick="Ring my phone to help find it">Ring Phone</button>
           </div>
           <div class="ai-chat-box" id="aiChatLog">
-            <div class="ai-msg ai-msg-bot">Ask me to check host battery/storage, list mounted OTG/SD drives, find or move files, launch apps, toggle flashlight, set volume, or navigate with Accessibility.</div>
+            <div class="ai-msg ai-msg-bot">Ask me to check battery/storage, list OTG/SD drives, find/move/summarize files, inspect images, list or launch apps, control flashlight, volume, brightness, ringer, alerts, clipboard, speech, or Accessibility.</div>
           </div>
           <div class="ai-confirm-card" id="aiConfirmBox" style="display:none;">
             <div class="ai-confirm-title">Confirmation Required</div>
@@ -1699,6 +1704,50 @@ object WebUiTemplate {
     padding: 14px 8px 4px 8px;
     border-top: 1px solid #1e2938;
     margin-top: 10px;
+  }
+  .footer-link {
+    color: #7dd3fc;
+    text-decoration: none;
+    cursor: pointer;
+  }
+  .info-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 6px;
+  }
+  .info-table td {
+    padding: 7px 6px;
+    border-bottom: 1px solid #223248;
+    font-size: 13px;
+    vertical-align: top;
+  }
+  .info-label {
+    color: #93a8c1;
+    width: 30%;
+  }
+  .info-val a {
+    color: #7dd3fc;
+    text-decoration: none;
+    word-break: break-all;
+  }
+  .report-status {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    font-size: 12px;
+    background-color: #162336;
+    border: 1px solid #2e435d;
+    color: #cbd5e1;
+  }
+  .report-status-ok {
+    background-color: #0f2c1f;
+    border-color: #1e6041;
+    color: #86efac;
+  }
+  .report-status-warn {
+    background-color: #2f2410;
+    border-color: #6e521d;
+    color: #fcd34d;
   }
   /* Media & File Viewer Modal */
   .modal-bg {
@@ -3153,7 +3202,7 @@ object WebUiTemplate {
             </span>
             <span class="brand-text-group">
               <span class="brand-title" id="pageSectionTitle">Overview</span>
-              <span class="brand-credit">Created by diansybextech</span>
+              <span class="brand-credit">Created by ${DeveloperInfo.DEVELOPER_NAME}</span>
               <span class="brand-sub">LAN FileBox &bull; <span id="hostLocationLabel">Folder: $safePath</span></span>
             </span>
           </div>
@@ -4300,9 +4349,77 @@ object WebUiTemplate {
           </tbody>
         </table>
       </div>
+
+      <div class="card">
+        <div class="player-head-table">
+          <div class="player-head-left">
+            <span class="card-title">About &amp; Developer Support</span>
+          </div>
+          <div class="player-head-right">
+            <span class="player-badge">v${BuildConfig.VERSION_NAME}</span>
+          </div>
+        </div>
+        <table class="info-table">
+          <tr>
+            <td class="info-label">Application</td>
+            <td class="info-val">${DeveloperInfo.APP_NAME} (v${BuildConfig.VERSION_NAME})</td>
+          </tr>
+          <tr>
+            <td class="info-label">Developer</td>
+            <td class="info-val">${DeveloperInfo.DEVELOPER_NAME}</td>
+          </tr>
+          <tr>
+            <td class="info-label">WhatsApp</td>
+            <td class="info-val"><a href="${DeveloperInfo.WHATSAPP_URL}" target="_blank" rel="noopener">${DeveloperInfo.WHATSAPP_DISPLAY}</a></td>
+          </tr>
+          <tr>
+            <td class="info-label">Email</td>
+            <td class="info-val"><a href="${DeveloperInfo.EMAIL_URL}">${DeveloperInfo.EMAIL}</a></td>
+          </tr>
+          <tr>
+            <td class="info-label">Website</td>
+            <td class="info-val"><a href="${DeveloperInfo.WEBSITE_URL}" target="_blank" rel="noopener">${DeveloperInfo.WEBSITE_HOST}</a></td>
+          </tr>
+          <tr>
+            <td class="info-label">GitHub</td>
+            <td class="info-val"><a href="${DeveloperInfo.GITHUB_URL}" target="_blank" rel="noopener">${DeveloperInfo.GITHUB_HANDLE}</a></td>
+          </tr>
+        </table>
+      </div>
+
+      <div class="card">
+        <div class="player-head-table">
+          <div class="player-head-left">
+            <span class="card-title">Report a Bug</span>
+          </div>
+          <div class="player-head-right">
+            <span class="player-badge" id="reportEndpointBadge">SUPPORT</span>
+          </div>
+        </div>
+        <div class="util-label" style="margin-bottom:4px;">Category</div>
+        <select id="reportCategorySelect" class="select-input" style="width:100%;margin-bottom:8px;">
+          <option value="Web UI">Web UI</option>
+          <option value="Crash / Error">Crash / Error</option>
+          <option value="USB / SD Drive">USB / SD Drive</option>
+          <option value="AI Assistant">AI Assistant</option>
+          <option value="Audio / Controls">Audio / Controls</option>
+          <option value="Other">Other</option>
+        </select>
+        <div class="util-label" style="margin-bottom:4px;">Description</div>
+        <textarea id="reportDescInput" class="text-input" rows="3" style="width:100%;margin-bottom:8px;" placeholder="Describe the issue or steps to reproduce..."></textarea>
+        <div style="margin-bottom:8px;font-size:12px;color:#cbd5e1;">
+          <label><input type="checkbox" id="reportIncludeDeviceChk" checked="checked"> Attach safe device summary (model, Android, country/locale, app opens)</label>
+        </div>
+        <div>
+          <button type="button" class="btn btn-sm btn-blue" id="reportSubmitBtn">Send Bug Report</button>
+          <a href="${DeveloperInfo.EMAIL_URL}" id="reportEmailFallbackLink" class="btn btn-sm btn-slate" style="text-decoration:none;display:inline-block;">Email Report</a>
+          <a href="${DeveloperInfo.WHATSAPP_URL}" id="reportWhatsAppFallbackLink" target="_blank" rel="noopener" class="btn btn-sm btn-slate" style="text-decoration:none;display:inline-block;">WhatsApp Report</a>
+        </div>
+        <div id="reportStatusBox" class="report-status" style="display:none;"></div>
+      </div>
     </div>$assistantPanelHtml
 
-    <div class="footer-brand">LAN FileBox &bull; Created by diansybextech</div>
+    <div class="footer-brand"><a href="#info" id="footerInfoLink" class="footer-link">${DeveloperInfo.APP_NAME} &bull; Created by ${DeveloperInfo.DEVELOPER_NAME} &mdash; Info &amp; Support</a></div>
   </div>
 
   <!-- Viewer Modal (Video with Subtitles & Maximize, Image, Text/PDF) with Download & Delete -->
@@ -4614,6 +4731,8 @@ object WebUiTemplate {
       pollNotifications();
     } else if (t === "diagnostics") {
       pollDiagnostics();
+    } else if (t === "assistant") {
+      pollAiStatus();
     }
     try {
       if (window.localStorage) {
@@ -8126,6 +8245,31 @@ object WebUiTemplate {
       box.style.display = pendingAiConfirmToken ? "block" : "none";
     }
   }
+  function pollAiStatus() {
+    var badge = el("aiStatusBadge");
+    var banner = el("aiInitBanner");
+    xhrRequest("GET", "/api/ai/status", null, null, function(text) {
+      try {
+        var data = JSON.parse(text);
+        if (!data.geminiEnabled) {
+          if (badge) { badge.innerHTML = "OFF"; badge.className = "player-badge"; }
+          if (banner) { banner.style.display = "none"; }
+          return;
+        }
+        if (data.firebaseReady) {
+          if (badge) { badge.innerHTML = "READY"; badge.className = "player-badge playing"; }
+          if (banner) { banner.style.display = "none"; }
+        } else {
+          if (badge) { badge.innerHTML = "SETUP"; badge.className = "player-badge"; }
+          if (banner) {
+            var msg = data.lastError || "Firebase AI is not initialized in this build.";
+            banner.innerHTML = "<div class=\"ai-confirm-title\">Gemini Setup Needed (" + escapeHtml(data.statusLabel || "Not Ready") + ")</div><div class=\"ai-confirm-text\">" + escapeHtml(msg) + "</div>";
+            banner.style.display = "block";
+          }
+        }
+      } catch (e) {}
+    }, function() {});
+  }
   function switchAiSubTab(mode) {
     aiSubTab = (mode === "actions") ? "actions" : "chat";
     var chatPanel = el("aiSubChatPanel");
@@ -8136,6 +8280,7 @@ object WebUiTemplate {
     if (actPanel) { actPanel.style.display = (aiSubTab === "actions") ? "block" : "none"; }
     if (chatBtn) { chatBtn.className = (aiSubTab === "chat") ? "ai-subtab-btn active" : "ai-subtab-btn"; }
     if (actBtn) { actBtn.className = (aiSubTab === "actions") ? "ai-subtab-btn active" : "ai-subtab-btn"; }
+    pollAiStatus();
   }
   function appendAiPureMessage(cls, text) {
     var box = el("aiPureChatLog");
@@ -8176,6 +8321,7 @@ object WebUiTemplate {
           appendAiPureMessage("ai-msg-bot", reply);
         } else {
           appendAiPureMessage("ai-msg-err", reply);
+          pollAiStatus();
         }
       } catch (e) {
         appendAiPureMessage("ai-msg-err", "Unexpected chat response.");
@@ -8185,6 +8331,7 @@ object WebUiTemplate {
       if (sendBtn) { sendBtn.disabled = false; }
       if (badge) { badge.innerHTML = "READY"; badge.className = "player-badge"; }
       appendAiPureMessage("ai-msg-err", extractErrorText(respText, "Chat failed (HTTP " + code + ")."));
+      pollAiStatus();
     });
   }
   function sendAiCommand(overridePrompt) {
@@ -8214,11 +8361,17 @@ object WebUiTemplate {
           reply += "\nSetup: " + data.requiredSetup;
         }
         appendAiMessage(data.ok ? "ai-msg-bot" : "ai-msg-err", reply, data.tool || "");
+        if (!data.ok) {
+          pollAiStatus();
+        }
         if (data.requiresConfirmation && data.confirmationToken) {
           showAiConfirmation(data.confirmationToken, data.confirmationSummary || reply);
         }
-        if (data.tool === "toggle_torch" || data.tool === "set_volume") {
+        if (data.tool === "toggle_torch" || data.tool === "set_volume" || data.tool === "set_ringer_mode" || data.tool === "ring_device" || data.tool === "vibrate_device" || data.tool === "set_clipboard" || data.tool === "send_alert" || data.tool === "speak_tts") {
           pollHostStatus();
+        }
+        if (data.tool === "set_brightness") {
+          pollDisplayStatus();
         }
         if (data.tool === "list_drives") {
           loadDrives();
@@ -8232,6 +8385,7 @@ object WebUiTemplate {
       if (badge) { badge.innerHTML = "READY"; badge.className = "player-badge"; }
       var msg = extractErrorText(respText, "Assistant request failed (HTTP " + code + ").");
       appendAiMessage("ai-msg-err", msg, "");
+      pollAiStatus();
     });
   }
   function respondAiConfirmation(approve) {
@@ -8262,6 +8416,98 @@ object WebUiTemplate {
   }
   if (el("diagRefreshBtn")) {
     el("diagRefreshBtn").onclick = function() { pollDiagnostics(); };
+  }
+  if (el("footerInfoLink")) {
+    el("footerInfoLink").onclick = function(evt) {
+      if (evt && evt.preventDefault) { evt.preventDefault(); }
+      switchTab("diagnostics");
+      try { window.scrollTo(0, 0); } catch (e) {}
+      return false;
+    };
+  }
+  function updateReportFallbackLinks() {
+    var catEl = el("reportCategorySelect");
+    var descEl = el("reportDescInput");
+    var cat = catEl ? (catEl.value || "Web UI") : "Web UI";
+    var desc = descEl ? (descEl.value || "") : "";
+    var msg = "LAN FileBox Bug Report\nCategory: " + cat + "\n\n" + desc;
+    var emailLink = el("reportEmailFallbackLink");
+    if (emailLink) {
+      emailLink.href = "${DeveloperInfo.EMAIL_URL}?subject=" + encodeURIComponent("LAN FileBox Bug Report - " + cat) + "&body=" + encodeURIComponent(msg);
+    }
+    var waLink = el("reportWhatsAppFallbackLink");
+    if (waLink) {
+      waLink.href = "${DeveloperInfo.WHATSAPP_URL}?text=" + encodeURIComponent(msg);
+    }
+  }
+  if (el("reportCategorySelect")) {
+    el("reportCategorySelect").onchange = updateReportFallbackLinks;
+  }
+  if (el("reportDescInput")) {
+    el("reportDescInput").onkeyup = updateReportFallbackLinks;
+    el("reportDescInput").onchange = updateReportFallbackLinks;
+  }
+  if (el("reportSubmitBtn")) {
+    el("reportSubmitBtn").onclick = function() {
+      var catEl = el("reportCategorySelect");
+      var descEl = el("reportDescInput");
+      var incEl = el("reportIncludeDeviceChk");
+      var btn = el("reportSubmitBtn");
+      var box = el("reportStatusBox");
+      var cat = catEl ? (catEl.value || "Web UI") : "Web UI";
+      var desc = descEl ? (descEl.value || "").replace(/^\s+|\s+$/g, "") : "";
+      var inc = (!incEl || incEl.checked) ? "1" : "0";
+      if (!desc) {
+        if (box) {
+          box.style.display = "block";
+          box.className = "report-status report-status-warn";
+          box.innerHTML = "Please describe the bug or issue before sending.";
+        }
+        return;
+      }
+      if (btn) { btn.disabled = true; }
+      if (box) {
+        box.style.display = "block";
+        box.className = "report-status";
+        box.innerHTML = "Sending bug report...";
+      }
+      var body = "category=" + encodeURIComponent(cat) + "&description=" + encodeURIComponent(desc) + "&includeDeviceInfo=" + inc;
+      xhrRequest("POST", "/api/report", body, "application/x-www-form-urlencoded", function(text) {
+        if (btn) { btn.disabled = false; }
+        var data = null;
+        try { data = JSON.parse(text); } catch (e) {}
+        if (data && data.emailUrl && el("reportEmailFallbackLink")) {
+          el("reportEmailFallbackLink").href = data.emailUrl;
+        }
+        if (data && data.whatsappUrl && el("reportWhatsAppFallbackLink")) {
+          el("reportWhatsAppFallbackLink").href = data.whatsappUrl;
+        }
+        if (box) {
+          box.style.display = "block";
+          box.className = (data && data.uploaded) ? "report-status report-status-ok" : "report-status report-status-warn";
+          box.innerHTML = escapeHtml((data && data.message) ? data.message : "Report processed.");
+        }
+        if (data && data.uploaded && descEl) {
+          descEl.value = "";
+        }
+      }, function(code, respText) {
+        if (btn) { btn.disabled = false; }
+        var data = null;
+        try { data = JSON.parse(respText); } catch (e) {}
+        if (data && data.emailUrl && el("reportEmailFallbackLink")) {
+          el("reportEmailFallbackLink").href = data.emailUrl;
+        }
+        if (data && data.whatsappUrl && el("reportWhatsAppFallbackLink")) {
+          el("reportWhatsAppFallbackLink").href = data.whatsappUrl;
+        }
+        var msg = (data && (data.message || data.error)) ? (data.message || data.error) : ("Could not send report (HTTP " + code + "). Use Email or WhatsApp below.");
+        if (box) {
+          box.style.display = "block";
+          box.className = "report-status report-status-warn";
+          box.innerHTML = escapeHtml(msg);
+        }
+      });
+    };
   }
   if (el("a11yBackBtn")) {
     el("a11yBackBtn").onclick = function() { sendAccessibilityAction("back", ""); };

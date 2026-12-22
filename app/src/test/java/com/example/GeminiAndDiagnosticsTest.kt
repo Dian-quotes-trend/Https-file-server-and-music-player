@@ -4,9 +4,13 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.lanfilebox.CapabilityCatalog
 import com.example.lanfilebox.CapabilityTier
+import com.example.lanfilebox.DisplayStatus
 import com.example.lanfilebox.FileServerEngine
 import com.example.lanfilebox.GeminiAssistantManager
 import com.example.lanfilebox.HostAccessibilityManager
+import com.example.lanfilebox.HostAppsManager
+import com.example.lanfilebox.HostDisplayManager
+import com.example.lanfilebox.LaunchableAppInfo
 import com.example.lanfilebox.WebUiTemplate
 import java.io.File
 import java.net.HttpURLConnection
@@ -230,6 +234,8 @@ class GeminiAndDiagnosticsTest {
     engine.stop()
     GeminiAssistantManager.clearPendingTokensForTest()
     HostAccessibilityManager.resetForTest()
+    HostAppsManager.resetForTest()
+    HostDisplayManager.resetForTest()
     tempRoot.deleteRecursively()
   }
 
@@ -414,5 +420,255 @@ class GeminiAndDiagnosticsTest {
       request("POST", "/api/notifications/reply", """{"key":"k1","replyText":"On my way"}""", "application/json")
     assertEquals(200, replyCode)
     assertEquals("On my way", JSONObject(replyBody).getString("replyText"))
+  }
+
+  @Test
+  fun `ai tools ignore pre execution filler text and return real executed results`() {
+    prefs.setGeminiEnabled(true)
+    val docsDir = File(tempRoot, "Docs").apply { mkdirs() }
+    File(docsDir, "budget.txt").writeText("2026 numbers")
+
+    // list_drives must return actual detected drive info, not "Checking..."
+    val drivesPlan = JSONObject()
+      .put("tool", "list_drives")
+      .put("reply", "Checking your mounted storage drives and free space...")
+    val (drivesCode, drivesBody) = GeminiAssistantManager.executeToolPlan(
+      context = context,
+      rootDir = tempRoot,
+      statsProvider = statsProvider,
+      prefs = prefs,
+      resolveSafe = ::resolveSafe,
+      plan = drivesPlan,
+      userPrompt = "check mounted drives and free space",
+    )
+    assertEquals(200, drivesCode)
+    val drivesReply = JSONObject(drivesBody).getString("reply")
+    assertFalse("Must not return filler text: $drivesReply", drivesReply.contains("Checking your mounted"))
+    assertTrue("Must list real drives: $drivesReply", drivesReply.contains("Detected"))
+    assertTrue("Must include internal drive id: $drivesReply", drivesReply.contains("internal"))
+    assertTrue("Must include free space: $drivesReply", drivesReply.contains("free"))
+
+    // list_files must show actual directory & file names using isDirectory/size schema
+    val listPlan = JSONObject()
+      .put("tool", "list_files")
+      .put("path", "/")
+      .put("reply", "Listing your files now...")
+    val (listCode, listBody) = GeminiAssistantManager.executeToolPlan(
+      context = context,
+      rootDir = tempRoot,
+      statsProvider = statsProvider,
+      prefs = prefs,
+      resolveSafe = ::resolveSafe,
+      plan = listPlan,
+      userPrompt = "list files",
+    )
+    assertEquals(200, listCode)
+    val listReply = JSONObject(listBody).getString("reply")
+    assertFalse(listReply.contains("Listing your files now"))
+    assertTrue(listReply.contains("[DIR] Docs"))
+    assertTrue(listReply.contains("sample.txt"))
+
+    // search_files must return matching relative path and reject empty query
+    val badSearch = GeminiAssistantManager.executeToolPlan(
+      context = context,
+      rootDir = tempRoot,
+      statsProvider = statsProvider,
+      prefs = prefs,
+      resolveSafe = ::resolveSafe,
+      plan = JSONObject().put("tool", "search_files").put("query", "").put("reply", "Searching..."),
+      userPrompt = "search files",
+    )
+    assertEquals(400, badSearch.first)
+
+    val (searchCode, searchBody) = GeminiAssistantManager.executeToolPlan(
+      context = context,
+      rootDir = tempRoot,
+      statsProvider = statsProvider,
+      prefs = prefs,
+      resolveSafe = ::resolveSafe,
+      plan = JSONObject().put("tool", "search_files").put("query", "budget").put("reply", "Searching..."),
+      userPrompt = "find budget",
+    )
+    assertEquals(200, searchCode)
+    val searchReply = JSONObject(searchBody).getString("reply")
+    assertFalse(searchReply.contains("Searching..."))
+    assertTrue(searchReply.contains("/Docs/budget.txt"))
+
+    // get_stats must return actual host metrics
+    val (statsCode, statsBody) = GeminiAssistantManager.executeToolPlan(
+      context = context,
+      rootDir = tempRoot,
+      statsProvider = statsProvider,
+      prefs = prefs,
+      resolveSafe = ::resolveSafe,
+      plan = JSONObject().put("tool", "get_stats").put("reply", "Checking phone status..."),
+      userPrompt = "check battery and storage",
+    )
+    assertEquals(200, statsCode)
+    val statsReply = JSONObject(statsBody).getString("reply")
+    assertFalse(statsReply.contains("Checking phone status"))
+    assertTrue("Expected Battery line in: $statsReply", statsReply.contains("Battery:"))
+    assertTrue("Expected Internal storage line in: $statsReply", statsReply.contains("Internal storage:"))
+    val populatedStatsReply = GeminiAssistantManager.formatStatsReply(
+      JSONObject()
+        .put("deviceModel", "Pixel Test")
+        .put("batteryPercent", 84)
+        .put("isCharging", true)
+        .put("batteryTempC", "31.5")
+        .put("usedBytes", 20_000_000_000L)
+        .put("freeBytes", 44_000_000_000L)
+        .put("totalBytes", 64_000_000_000L)
+        .put("usedPercent", 31)
+        .put("ramUsedBytes", 3_000_000_000L)
+        .put("ramTotalBytes", 8_000_000_000L)
+        .put("ramUsedPercent", 38)
+        .put("wifiSummary", "Wi-Fi Connected (-52 dBm)")
+        .put("primaryIp", "192.168.1.42")
+        .put("port", 8080)
+        .put("serverUptimeLabel", "12m 5s")
+        .put("requestsHandled", 42L),
+    )
+    assertTrue(populatedStatsReply.contains("84% (charging, 31.5°C)"))
+    assertTrue(populatedStatsReply.contains("RAM:"))
+    assertTrue(populatedStatsReply.contains("38% used"))
+    assertTrue(populatedStatsReply.contains("Wi-Fi Connected (-52 dBm)"))
+    assertTrue(populatedStatsReply.contains("http://192.168.1.42:8080"))
+
+    // list_apps and launch_app must return actual app data and message
+    HostAppsManager.setTestApps(
+      listOf(LaunchableAppInfo("Calculator", "com.android.calculator2", isSystem = false)),
+    )
+    val (appsCode, appsBody) = GeminiAssistantManager.executeToolPlan(
+      context = context,
+      rootDir = tempRoot,
+      statsProvider = statsProvider,
+      prefs = prefs,
+      resolveSafe = ::resolveSafe,
+      plan = JSONObject().put("tool", "list_apps").put("reply", "Looking up apps..."),
+      userPrompt = "list installed apps",
+    )
+    assertEquals(200, appsCode)
+    val appsReply = JSONObject(appsBody).getString("reply")
+    assertFalse(appsReply.contains("Looking up apps"))
+    assertTrue(appsReply.contains("Calculator"))
+    assertTrue(appsReply.contains("com.android.calculator2"))
+
+    val (launchCode, launchBody) = GeminiAssistantManager.executeToolPlan(
+      context = context,
+      rootDir = tempRoot,
+      statsProvider = statsProvider,
+      prefs = prefs,
+      resolveSafe = ::resolveSafe,
+      plan = JSONObject()
+        .put("tool", "launch_app")
+        .put("packageName", "com.android.calculator2")
+        .put("reply", "Opening Calculator..."),
+      userPrompt = "open calculator",
+    )
+    assertEquals(200, launchCode)
+    val launchReply = JSONObject(launchBody).getString("reply")
+    assertFalse(launchReply.contains("Opening Calculator"))
+    assertEquals("Launched Calculator.", launchReply)
+
+    // set_volume with missing percent reports current volumes instead of changing to 50%
+    val (volCode, volBody) = GeminiAssistantManager.executeToolPlan(
+      context = context,
+      rootDir = tempRoot,
+      statsProvider = statsProvider,
+      prefs = prefs,
+      resolveSafe = ::resolveSafe,
+      plan = JSONObject().put("tool", "set_volume").put("stream", "media").put("reply", "Adjusting volume..."),
+      userPrompt = "check media volume",
+    )
+    assertEquals(200, volCode)
+    val volReply = JSONObject(volBody).getString("reply")
+    assertFalse(volReply.contains("Adjusting volume"))
+    assertTrue(volReply.contains("Current volumes:"))
+
+    // set_brightness reports post-execution percent & mode
+    HostDisplayManager.setTestDisplayState(
+      DisplayStatus(
+        writeSettingsGranted = true,
+        brightnessRaw = 128,
+        brightnessPercent = 50,
+        autoBrightness = false,
+        autoRotate = true,
+        screenTimeoutMs = 60_000,
+      ),
+    )
+    val (brCode, brBody) = GeminiAssistantManager.executeToolPlan(
+      context = context,
+      rootDir = tempRoot,
+      statsProvider = statsProvider,
+      prefs = prefs,
+      resolveSafe = ::resolveSafe,
+      plan = JSONObject()
+        .put("tool", "set_brightness")
+        .put("percent", 72)
+        .put("autoBrightness", false)
+        .put("reply", "Changing brightness..."),
+      userPrompt = "set brightness to 72%",
+    )
+    assertEquals(200, brCode)
+    val brReply = JSONObject(brBody).getString("reply")
+    assertFalse(brReply.contains("Changing brightness"))
+    assertEquals("Display brightness is now 72% (Manual).", brReply)
+
+    // delete_file rejects root and uses real confirmation summary (not filler text)
+    val (rootDelCode, _) = GeminiAssistantManager.executeToolPlan(
+      context = context,
+      rootDir = tempRoot,
+      statsProvider = statsProvider,
+      prefs = prefs,
+      resolveSafe = ::resolveSafe,
+      plan = JSONObject().put("tool", "delete_file").put("path", "/").put("reply", "Deleting..."),
+      userPrompt = "delete root",
+    )
+    assertEquals(400, rootDelCode)
+
+    val (delCode, delBody) = GeminiAssistantManager.executeToolPlan(
+      context = context,
+      rootDir = tempRoot,
+      statsProvider = statsProvider,
+      prefs = prefs,
+      resolveSafe = ::resolveSafe,
+      plan = JSONObject().put("tool", "delete_file").put("path", "/sample.txt").put("reply", "Checking file..."),
+      userPrompt = "delete sample.txt",
+    )
+    assertEquals(200, delCode)
+    val delJson = JSONObject(delBody)
+    assertTrue(delJson.getBoolean("requiresConfirmation"))
+    assertTrue(delJson.getString("reply").startsWith("Confirmation required:"))
+    assertFalse(delJson.getString("reply").contains("Checking file"))
+
+    // move_file rejects moving a folder into itself
+    val (selfMoveCode, _) = GeminiAssistantManager.executeToolPlan(
+      context = context,
+      rootDir = tempRoot,
+      statsProvider = statsProvider,
+      prefs = prefs,
+      resolveSafe = ::resolveSafe,
+      plan = JSONObject()
+        .put("tool", "move_file")
+        .put("path", "/Docs")
+        .put("destDrive", "internal")
+        .put("destDir", "/Docs")
+        .put("reply", "Moving..."),
+      userPrompt = "move Docs into Docs",
+    )
+    assertEquals(400, selfMoveCode)
+
+    // tool == "none" preserves Gemini's direct answer
+    val (noneCode, noneBody) = GeminiAssistantManager.executeToolPlan(
+      context = context,
+      rootDir = tempRoot,
+      statsProvider = statsProvider,
+      prefs = prefs,
+      resolveSafe = ::resolveSafe,
+      plan = JSONObject().put("tool", "none").put("reply", "Hello from Gemini."),
+      userPrompt = "hi",
+    )
+    assertEquals(200, noneCode)
+    assertEquals("Hello from Gemini.", JSONObject(noneBody).getString("reply"))
   }
 }

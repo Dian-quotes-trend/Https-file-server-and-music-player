@@ -89,13 +89,18 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.lanfilebox.DeveloperInfo
 import com.example.lanfilebox.HostBluetoothManager
 import com.example.lanfilebox.SafDriveManager
 import com.example.lanfilebox.StorageVolumeInfo
 import com.example.lanfilebox.StorageVolumeType
+import com.example.lanfilebox.TelemetryAndReportManager
 import com.example.ui.AboutReleaseCard
 import com.example.ui.BootDiagnosticsCard
 import com.example.ui.BrandFooter
+import com.example.ui.BugReportDialog
+import com.example.ui.CrashRecoveryBanner
+import com.example.ui.DeveloperContactCard
 import com.example.ui.FirstRunWalkthroughScreen
 import com.example.ui.HostAudioPlayerCard
 import com.example.ui.LogoDrawSplashOverlay
@@ -121,9 +126,11 @@ import com.example.ui.ServicesStackSection
 import com.example.ui.SetupInstructionsCard
 import com.example.ui.StorageAccessBanner
 import com.example.ui.SubTabOption
+import com.example.ui.UsageDiagnosticsConsentCard
 import com.example.ui.VersionProductionPill
 import com.example.ui.VitalsGridSection
 import com.example.ui.theme.LanFileBoxTheme
+import java.net.URLEncoder
 import kotlinx.coroutines.launch
 
 private enum class AppTab(
@@ -191,6 +198,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    TelemetryAndReportManager.installCrashHandler(applicationContext)
     // Configure Firebase App Check with launch intent before any UI or Firebase calls.
     configureAppCheck(this, intent)
     enableEdgeToEdge()
@@ -235,9 +243,13 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
 
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_RESUME) {
-        viewModel.refreshEnvironment()
-        viewModel.syncClipboardFromForeground()
+      when (event) {
+        Lifecycle.Event.ON_START -> viewModel.onAppOpened()
+        Lifecycle.Event.ON_RESUME -> {
+          viewModel.refreshEnvironment()
+          viewModel.syncClipboardFromForeground()
+        }
+        else -> Unit
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -545,6 +557,65 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
     showToastMessage("Copied $url")
   }
 
+  fun copyText(label: String, value: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("LAN FileBox $label", value))
+    showToastMessage("Copied $label: $value")
+  }
+
+  fun openExternalUrl(url: String, fallbackCopy: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    runCatching { context.startActivity(intent) }.onFailure {
+      copyText("Link", fallbackCopy)
+    }
+  }
+
+  fun sendBugReportEmail(
+    category: String,
+    description: String,
+    includeDeviceInfo: Boolean,
+    includePendingCrash: Boolean,
+  ) {
+    val crash = if (includePendingCrash) uiState.telemetry.pendingCrashSummary else null
+    val body =
+      TelemetryAndReportManager.buildReadableReportText(
+        context = context,
+        category = category,
+        description = description,
+        includeDeviceInfo = includeDeviceInfo,
+        crashTrace = crash,
+      )
+    val intent =
+      Intent(Intent.ACTION_SENDTO).apply {
+        data = Uri.parse(DeveloperInfo.EMAIL_URL)
+        putExtra(Intent.EXTRA_SUBJECT, "LAN FileBox Bug Report - $category")
+        putExtra(Intent.EXTRA_TEXT, body)
+      }
+    runCatching { context.startActivity(intent) }.onFailure {
+      copyText("Bug Report", body)
+    }
+  }
+
+  fun sendBugReportWhatsApp(
+    category: String,
+    description: String,
+    includeDeviceInfo: Boolean,
+    includePendingCrash: Boolean,
+  ) {
+    val crash = if (includePendingCrash) uiState.telemetry.pendingCrashSummary else null
+    val body =
+      TelemetryAndReportManager.buildReadableReportText(
+        context = context,
+        category = category,
+        description = description,
+        includeDeviceInfo = includeDeviceInfo,
+        crashTrace = crash,
+      )
+    val encoded = runCatching { URLEncoder.encode(body, "UTF-8") }.getOrDefault("")
+    val url = "${DeveloperInfo.WHATSAPP_URL}?text=$encoded"
+    openExternalUrl(url, DeveloperInfo.WHATSAPP_DISPLAY)
+  }
+
   fun openLocalBrowser(url: String) {
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
     runCatching { context.startActivity(intent) }.onFailure {
@@ -663,6 +734,14 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
               ) {
+                if (uiState.telemetry.hasPendingCrash) {
+                  item {
+                    CrashRecoveryBanner(
+                      onReviewAndSend = { viewModel.openBugReport(includeCrash = true) },
+                      onDismiss = { viewModel.dismissPendingCrash() },
+                    )
+                  }
+                }
                 if (!uiState.storagePermissionGranted) {
                   item {
                     StorageAccessBanner(onGrantAccess = ::requestStorageAccess)
@@ -1016,6 +1095,9 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                           )
                         }
                         item {
+                          val firebaseDiag = remember(uiState.settings.geminiEnabled, uiState.runtime.status) {
+                            getFirebaseInitDiagnostic(context)
+                          }
                           OptionalGeminiAssistantCard(
                             geminiEnabled = uiState.settings.geminiEnabled,
                             onToggleGemini = { enabled ->
@@ -1025,6 +1107,7 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                                 else "Gemini AI Assistant disabled (100% local mode)"
                               )
                             },
+                            firebaseDiag = firebaseDiag,
                           )
                         }
                       }
@@ -1095,6 +1178,27 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                         item {
                           AboutReleaseCard(
                             onReplayWalkthrough = { viewModel.openWalkthroughReplay() },
+                          )
+                        }
+                        item {
+                          DeveloperContactCard(
+                            onOpenUrl = ::openExternalUrl,
+                            onCopyText = ::copyText,
+                          )
+                        }
+                        item {
+                          UsageDiagnosticsConsentCard(
+                            snapshot = uiState.telemetry,
+                            isSyncing = uiState.isTelemetrySyncing,
+                            onToggleOptIn = { viewModel.setTelemetryOptIn(it) },
+                            onSyncNow = { viewModel.syncTelemetryNow() },
+                            onResetId = {
+                              viewModel.resetTelemetryInstallId()
+                              showToastMessage("Generated a new anonymous install ID.")
+                            },
+                            onOpenBugReport = { includeCrash ->
+                              viewModel.openBugReport(includeCrash)
+                            },
                           )
                         }
                         item {
@@ -1172,6 +1276,21 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
             Text(stringResource(R.string.action_later))
           }
         },
+      )
+    }
+
+    if (uiState.showBugReportDialog) {
+      BugReportDialog(
+        snapshot = uiState.telemetry,
+        includeCrashDefault = uiState.bugReportIncludeCrash,
+        isSubmitting = uiState.isSubmittingReport,
+        lastResult = uiState.lastReportResult,
+        onDismiss = { viewModel.dismissBugReport() },
+        onSubmit = { cat, desc, includeInfo, includeCrash ->
+          viewModel.submitBugReport(cat, desc, includeInfo, includeCrash)
+        },
+        onSendEmail = ::sendBugReportEmail,
+        onSendWhatsApp = ::sendBugReportWhatsApp,
       )
     }
 

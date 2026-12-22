@@ -19,6 +19,11 @@ android {
     versionCode = 4
     versionName = "4.0"
 
+    val reportWebhookUrl = (System.getenv("REPORT_WEBHOOK_URL") ?: "")
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "REPORT_WEBHOOK_URL", "\"$reportWebhookUrl\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
