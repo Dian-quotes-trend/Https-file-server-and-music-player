@@ -216,6 +216,9 @@ object WhatsAppEngineManager {
     }
     val manifestRes = fetchAndValidateManifest()
     return manifestRes.map { manifest ->
+      if (Build.VERSION.SDK_INT < manifest.minAndroidSdk) {
+        return@map null
+      }
       val installed = loadPersistedRecord(WhatsAppKeystoreManager.ensureStorageLayout(appCtx).installationDir)
       val newer =
         installed == null ||
@@ -649,8 +652,10 @@ object WhatsAppEngineManager {
       )
     }
     val prevRuntimeBackup = File(layout.backupDir, "runtime_prev").apply { deleteRecursively() }
+    val prevModulesBackup = File(layout.backupDir, "node_modules_prev").apply { deleteRecursively() }
+    val targetModules = File(layout.engineDir, "node_modules")
     val swapped = runCatching {
-      if (isUpdate && WhatsAppForegroundService.isRunning()) {
+      if ((isUpdate || isRepair) && WhatsAppForegroundService.isRunning()) {
         stopEngine(context)
       }
       if (!nativeAlreadyBundled) {
@@ -663,14 +668,18 @@ object WhatsAppEngineManager {
       }
 
       if (stagedDeps != null) {
-        val targetModules = File(layout.engineDir, "node_modules")
         val nextModulesSrc = File(stagedDeps, "node_modules")
         if (nextModulesSrc.exists()) {
+          if (targetModules.exists() && targetModules.listFiles()?.isNotEmpty() == true) {
+            targetModules.copyRecursively(prevModulesBackup, overwrite = true)
+          }
           targetModules.deleteRecursively()
           nextModulesSrc.copyRecursively(targetModules, overwrite = true)
         }
       } else if (!nativeAlreadyBundled && File(layout.runtimeDir, "node_modules").exists()) {
-        val targetModules = File(layout.engineDir, "node_modules")
+        if (targetModules.exists() && targetModules.listFiles()?.isNotEmpty() == true) {
+          targetModules.copyRecursively(prevModulesBackup, overwrite = true)
+        }
         targetModules.deleteRecursively()
         File(layout.runtimeDir, "node_modules").copyRecursively(targetModules, overwrite = true)
       }
@@ -680,13 +689,21 @@ object WhatsAppEngineManager {
     }
 
     if (swapped.isFailure) {
-      // Roll back previous runtime cleanly
+      // Roll back previous runtime AND node_modules cleanly
       if (prevRuntimeBackup.exists()) {
         runCatching {
           layout.runtimeDir.deleteRecursively()
           prevRuntimeBackup.copyRecursively(layout.runtimeDir, overwrite = true)
         }
       }
+      if (prevModulesBackup.exists()) {
+        runCatching {
+          targetModules.deleteRecursively()
+          prevModulesBackup.copyRecursively(targetModules, overwrite = true)
+        }
+      }
+      prevRuntimeBackup.deleteRecursively()
+      prevModulesBackup.deleteRecursively()
       fail("INSTALL_SWAP_FAILED", swapped.exceptionOrNull()?.message ?: "Atomic installation failed; previous runtime restored.", 3)
       return
     }
@@ -703,6 +720,7 @@ object WhatsAppEngineManager {
       )
     savePersistedRecord(layout.installationDir, record)
     prevRuntimeBackup.deleteRecursively()
+    prevModulesBackup.deleteRecursively()
     cleanupStagingAndPartials(layout)
 
     val postCheck = WhatsAppNodeBridge.inspectRuntime(context)
@@ -710,9 +728,15 @@ object WhatsAppEngineManager {
     updateStep(3, ProvisionStepStatus.DONE, "Verified")
     _snapshot.update {
       it.copy(
-        state = EngineInstallState.READY,
+        state = if (autoStart) EngineInstallState.STARTING else EngineInstallState.READY,
         progressPercent = 100,
-        currentOperation = if (isUpdate) "Updated to ${manifest.runtimeVersion}." else "WhatsApp engine ready.",
+        currentOperation = if (autoStart) {
+          "Installation verified. Starting local WhatsApp engine…"
+        } else if (isUpdate) {
+          "Updated to ${manifest.runtimeVersion}."
+        } else {
+          "WhatsApp engine ready."
+        },
         steps = steps.toList(),
         installedRuntime = record,
         availableUpdate = null,
@@ -865,7 +889,7 @@ object WhatsAppEngineManager {
 
   private fun computeWxNotice(check: RuntimeCheckResult): String {
     return if (!check.hasBundledNativeLibs && check.hasPrivateNativeLibs && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      "Runtime downloaded & verified in private storage, but Android 10+ (API ${Build.VERSION.SDK_INT}) blocks loading downloaded .so binaries from writable data folders (W^X). Install the runtime-enabled APK release built with NDK r27+ to execute libnode.so directly."
+      "Runtime downloaded & verified in private storage, but Android 10+ (API ${Build.VERSION.SDK_INT}) blocks loading downloaded .so binaries from writable data folders (W^X). Install the runtime-enabled APK release built with NDK r29+ to execute libnode.so directly."
     } else {
       ""
     }

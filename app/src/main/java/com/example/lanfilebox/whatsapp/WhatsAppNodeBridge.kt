@@ -147,8 +147,16 @@ object WhatsAppNodeBridge {
     if (!started.compareAndSet(false, true)) {
       return true to "Embedded Node.js engine already running."
     }
+    if (!check.hasBundledNativeLibs) {
+      started.set(false)
+      return false to "Native libraries must be packaged inside the APK native library directory (lib/arm64-v8a/) to load safely via System.loadLibrary()."
+    }
     return try {
       if (!bridgeLoaded) {
+        val nativeDir = File(context.applicationInfo.nativeLibraryDir ?: "")
+        if (File(nativeDir, "libc++_shared.so").exists()) {
+          System.loadLibrary("c++_shared")
+        }
         System.loadLibrary("node")
         System.loadLibrary(BRIDGE_LOAD_NAME)
         bridgeLoaded = true
@@ -160,14 +168,29 @@ object WhatsAppNodeBridge {
       val worker =
         Thread(
           {
+            var exitCode = -1
             try {
-              nativeStartNode(
-                entryScript = entryScript.absolutePath,
-                dataDir = layout.rootDir.absolutePath,
-                port = port,
-                apiKey = apiKey,
-                tmpDir = tmpDir.absolutePath,
-              )
+              exitCode =
+                nativeStartNode(
+                  entryScript = entryScript.absolutePath,
+                  dataDir = layout.rootDir.absolutePath,
+                  port = port,
+                  apiKey = apiKey,
+                  tmpDir = tmpDir.absolutePath,
+                )
+              if (exitCode != 0) {
+                android.util.Log.e("WaNodeBridge", "Embedded Node.js exited with non-zero code $exitCode")
+                WhatsAppApiClient.updateEngineState {
+                  it.copy(
+                    engineState = "error",
+                    lastError = "Embedded Node.js exited with code $exitCode.",
+                  )
+                }
+                WhatsAppEngineManager.syncRuntimeStatusFromService(
+                  "error",
+                  "Embedded Node.js exited with code $exitCode.",
+                )
+              }
             } finally {
               started.set(false)
             }

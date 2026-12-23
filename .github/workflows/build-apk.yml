@@ -45,10 +45,10 @@ jobs:
         with:
           accept-android-sdk-licenses: true
 
-      - name: Ensure Android SDK 36.1, NDK r27, CMake 3.22.1, and licenses
+      - name: Ensure Android SDK 36.1, NDK r29, CMake 3.22.1, and licenses
         run: |
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager --install "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          sdkmanager --install "platform-tools" "platforms;android-36.1" "build-tools;36.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
 
       - name: Install verification tools
         run: |
@@ -124,10 +124,23 @@ jobs:
 
           DEST_DIR="app/src/main/jniLibs/arm64-v8a"
           mkdir -p "$DEST_DIR"
+          rm -f "$DEST_DIR/libc++_shared.so"
           cp "$NODE_SRC" "$DEST_DIR/libnode.so"
           cp "$BRIDGE_SRC" "$DEST_DIR/libwa_node_bridge.so"
+          LIBCPP_SRC=$(find "$TMP_DIR/extracted" -name "libc++_shared.so" -type f | head -n 1 || true)
+          CHECK_LIST=("$DEST_DIR/libnode.so" "$DEST_DIR/libwa_node_bridge.so")
+          if [ -n "$LIBCPP_SRC" ]; then
+            cp "$LIBCPP_SRC" "$DEST_DIR/libc++_shared.so"
+            CHECK_LIST+=("$DEST_DIR/libc++_shared.so")
+            echo "needs_libcpp=true" >> "$GITHUB_OUTPUT"
+          elif readelf -d "$DEST_DIR/libnode.so" | grep -q "libc++_shared.so" || readelf -d "$DEST_DIR/libwa_node_bridge.so" | grep -q "libc++_shared.so"; then
+            echo "::error::Runtime library requires libc++_shared.so (DT_NEEDED), but it is missing from the runtime archive!"
+            exit 1
+          else
+            echo "needs_libcpp=false" >> "$GITHUB_OUTPUT"
+          fi
 
-          for SO in "$DEST_DIR/libnode.so" "$DEST_DIR/libwa_node_bridge.so"; do
+          for SO in "${CHECK_LIST[@]}"; do
             file "$SO"
             file "$SO" | grep -q "ELF 64-bit LSB shared object, ARM aarch64"
             BAD_ALIGN=""
@@ -189,6 +202,7 @@ jobs:
       - name: Verify final APK native library packaging
         env:
           BUNDLED: ${{ steps.runtime.outputs.bundled }}
+          NEEDS_LIBCPP: ${{ steps.runtime.outputs.needs_libcpp }}
         run: |
           APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
           echo "Inspecting APK: $APK"
@@ -201,7 +215,15 @@ jobs:
               echo "::error::Final APK is missing lib/arm64-v8a/libwa_node_bridge.so!"
               exit 1
             }
-            echo "Confirmed APK packages both lib/arm64-v8a/libnode.so and lib/arm64-v8a/libwa_node_bridge.so."
+            if [ "$NEEDS_LIBCPP" = "true" ]; then
+              unzip -l "$APK" | grep -q "lib/arm64-v8a/libc++_shared.so" || {
+                echo "::error::Final APK is missing required lib/arm64-v8a/libc++_shared.so!"
+                exit 1
+              }
+              echo "Confirmed APK packages libnode.so, libwa_node_bridge.so, and libc++_shared.so."
+            else
+              echo "Confirmed APK packages both lib/arm64-v8a/libnode.so and lib/arm64-v8a/libwa_node_bridge.so."
+            fi
           else
             echo "::warning::Runtime-disabled APK built (no packaged arm64-v8a libnode.so / libwa_node_bridge.so)."
           fi

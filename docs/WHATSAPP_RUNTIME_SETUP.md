@@ -28,25 +28,32 @@ Publishing a release via the workflow below (with `make_latest: "true"`) resolve
 ## Two-Workflow Architecture (Required Before Push)
 1. **`.github/workflows/build-whatsapp-runtime.yml` (`workflow_dispatch` only)**
    - Job `build-runtime-arm64` (`permissions: contents: read`):
-     - Installs **Android NDK r27** (`27.2.12479018`) and **CMake 3.22.1**
-     - Cross-compiles `libnode.so` from official `https://nodejs.org/dist/v<version>/node-v<version>.tar.xz` (SHA-256 verified against `SHASUMS256.txt`) — **or** verifies a supplied prebuilt HTTPS `libnode.so` + SHA-256
-     - Strictly asserts ELF `ARM aarch64`, exported `node::Start(int, char**)` symbol (`_ZN4node5StartEiPPc`), and **16 KB (`0x4000`) `LOAD` alignment**
+     - Installs **Python 3.13** (`actions/setup-python@v5`), **Android NDK r29** (`29.0.14206865`), and **CMake 3.22.1**
+     - Downloads and SHA-256 verifies official `https://nodejs.org/dist/v<version>/node-v<version>.tar.xz` against `SHASUMS256.txt` (**or** verifies a supplied prebuilt HTTPS `libnode.so` + SHA-256)
+     - Applies **`scripts/apply_node22_android_patches.py`** — a reproducible, fail-fast, idempotent backport of upstream Node.js Android arm64 fixes (issue [`nodejs/node#65771`](https://github.com/nodejs/node/issues/65771)):
+       - **PR `#65772`**: separates Android target compilers (`CC_target`/`CXX_target`) from Linux host compilers (`CC_host`/`CXX_host`) in `android_configure.py` and forwards extra `./configure` options
+       - **PR `#65773`**: compiles Android NDK `cpu-features.c` inside zlib (`deps/zlib/android-cpu-features.c` + `deps/zlib/zlib.gyp`)
+       - **PR `#65774`**: selects required V8 POSIX and host simulator trap-handler sources on `OS=="android"` (`tools/v8_gypfiles/v8.gyp`) while keeping unsafe Android target trap-handler activation disabled (`deps/v8/src/trap-handler/trap-handler.h`)
+     - Runs a fast **preflight stage** after `./android-configure` (defaults to API **`30`**) before starting `make`: asserts `config.gypi` (`target_arch=arm64`, `node_shared=true`, `OS=android`), verifies `out/` generated build files reference `android-cpu-features.c`, `handler-inside-posix.cc`, `handler-outside-posix.cc`, and `handler-outside-simulator.cc`, and rejects collapsed host/target compilers
+     - Cross-compiles `libnode.so` with `-Wl,-z,max-page-size=16384`, strictly asserts ELF `ARM aarch64`, exported `node::Start(int, char**)` symbol (`_ZN4node5StartEiPPc`), and **16 KB (`0x4000`) `LOAD` alignment**
      - Compiles `app/src/main/cpp/wa_node_bridge.cpp` → `libwa_node_bridge.so`, verifies ELF `aarch64`, JNI entry symbol, and strict 16 KB alignment
+     - Checks `DT_NEEDED` on both libraries and packages matching NDK r29 **`libc++_shared.so`** (verified ELF `aarch64` + 16 KB alignment) into `wa-runtime-<version>-arm64-v8a.zip` whenever required
      - Stages `wa-toolkit` in a temp directory, runs `node --check android-entry.js`, `npm run check`, `npm install --omit=dev --omit=optional` (skipping `sharp`), confirms zero native `.node`/`.so` addons in `node_modules/`, verifies Baileys ESM import, and zips `wa-deps-<version>.zip`
-     - Generates `runtime-manifest.json` with exact byte sizes and SHA-256 checksums via environment variables
+     - Generates `runtime-manifest.json` with exact byte sizes, SHA-256 checksums, and `minAndroidSdk` matching the configured `android_api_level` (default `30`)
    - Job `publish-release` (`permissions: contents: write`, `needs: build-runtime-arm64`):
      - Re-verifies every archive's size and SHA-256 digest against `runtime-manifest.json`
      - Publishes `wa-runtime-<version>` with `make_latest: "true"`
 
 2. **`.github/workflows/build-apk.yml` (`push` to `main` + `workflow_dispatch`)**
    - `permissions: contents: read`
+   - Installs **Android NDK r29** (`29.0.14206865`) and **CMake 3.22.1**
    - Fetches `runtime-manifest.json` from `releases/latest/download/runtime-manifest.json` (or an explicit `runtime_tag` input)
-   - If the release exists: verifies URL origin, byte size, SHA-256, ELF `aarch64`, and strict 16 KB alignment, places **`libnode.so` and `libwa_node_bridge.so`** into `app/src/main/jniLibs/arm64-v8a/`, builds the APK (Gradle skips duplicate CMake rebuild when prebuilt `libwa_node_bridge.so` is already present), verifies the finished APK zip contains both `lib/arm64-v8a/libnode.so` and `lib/arm64-v8a/libwa_node_bridge.so`, and uploads `lan-filebox-debug-apk-wa-<version>`
+   - If the release exists: verifies URL origin, byte size, SHA-256, ELF `aarch64`, and strict 16 KB alignment, places **`libnode.so`**, **`libwa_node_bridge.so`**, and (when required by `DT_NEEDED`) **`libc++_shared.so`** into `app/src/main/jniLibs/arm64-v8a/`, builds the APK (Gradle skips duplicate CMake rebuild when prebuilt `libwa_node_bridge.so` is already present), verifies the finished APK zip contains all required `lib/arm64-v8a/*.so` libraries, and uploads `lan-filebox-debug-apk-wa-<version>`
    - If no runtime release exists yet: fails clearly when `require_runtime=true`, otherwise emits a loud warning and names the artifact **`lan-filebox-debug-apk-RUNTIME-DISABLED`**
 
 ## Expected User Flow (Android 10+ W^X Compliant)
-1. Install runtime-enabled **LAN FileBox APK** (contains read-only `libnode.so` + `libwa_node_bridge.so` inside `lib/arm64-v8a/`).
-2. Open **WhatsApp** tab → native runtime is detected immediately inside the APK.
+1. Install runtime-enabled **LAN FileBox APK** (contains read-only `libnode.so`, `libwa_node_bridge.so`, and `libc++_shared.so` if required inside `lib/arm64-v8a/`).
+2. Open **WhatsApp** tab → native runtime is detected immediately inside the APK (`WhatsAppNodeBridge` preloads `c++_shared` before `node` when packaged).
 3. Tap **Install / Start** → downloads & SHA-256 verifies pure JavaScript **`wa-deps-<version>.zip`** into private `files/whatsapp/engine/node_modules/` (never downloads `.so` binaries on Android 10+).
 4. Embedded Node.js starts on `127.0.0.1:38411` → Baileys starts → connect WhatsApp via QR or 8-character pairing code.
 
@@ -60,11 +67,11 @@ Publishing a release via the workflow below (with `make_latest: "true"`) resolve
   "downloadUrl": "https://github.com/Dian-quotes-trend/Https-file-server-and-music-player/releases/download/wa-runtime-1.0.0/wa-runtime-1.0.0-arm64-v8a.zip",
   "archiveSizeBytes": 0,
   "sha256": "<64-char lowercase hex>",
-  "minAndroidSdk": 24,
+  "minAndroidSdk": 30,
   "dependenciesUrl": "https://github.com/Dian-quotes-trend/Https-file-server-and-music-player/releases/download/wa-runtime-1.0.0/wa-deps-1.0.0.zip",
   "dependenciesSizeBytes": 0,
   "dependenciesSha256": "<64-char lowercase hex>",
-  "releaseNotes": "Initial Node.js 20+ arm64-v8a runtime"
+  "releaseNotes": "Node.js 22 LTS arm64-v8a runtime (NDK r29, API 30, upstream PR #65772/#65773/#65774 backports)"
 }
 ```
 
