@@ -130,7 +130,17 @@ jobs:
           for SO in "$DEST_DIR/libnode.so" "$DEST_DIR/libwa_node_bridge.so"; do
             file "$SO"
             file "$SO" | grep -q "ELF 64-bit LSB shared object, ARM aarch64"
-            BAD_ALIGN=$(readelf -lW "$SO" | awk '$1=="LOAD" { al=$NF; sub(/^0x/, "", al); if (strtonum("0x" al) < 16384) print $0 }')
+            BAD_ALIGN=""
+            while read -r line; do
+              fields=($line)
+              if [ "${fields[0]}" = "LOAD" ]; then
+                al="${fields[-1]#0x}"
+                al="${al#0X}"
+                if (( 16#$al < 16384 )); then
+                  BAD_ALIGN="${BAD_ALIGN}${line}"$'\n'
+                fi
+              fi
+            done < <(readelf -lW "$SO")
             if [ -n "$BAD_ALIGN" ]; then
               echo "::error::$SO contains LOAD segment(s) with alignment < 16 KB (0x4000):"
               echo "$BAD_ALIGN"

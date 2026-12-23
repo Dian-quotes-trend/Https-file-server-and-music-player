@@ -75,11 +75,31 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Set up Python 3.13 (required by Node.js 22.14.0 configure)
+        id: setup-python
+        if: inputs.libnode_url == ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Verify selected Python 3.13 interpreter
+        if: inputs.libnode_url == ''
+        env:
+          PYTHON_BIN: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          echo "setup-python path: $PYTHON_BIN"
+          "$PYTHON_BIN" --version
+          python3 --version
+          python --version
+          "$PYTHON_BIN" -c "import sys; assert sys.version_info[:2] == (3, 13), f'Expected Python 3.13, got {sys.version}'"
+          python3 -c "import sys; assert sys.version_info[:2] == (3, 13), f'python3 is not 3.13: {sys.version}'"
+          python -c "import sys; assert sys.version_info[:2] == (3, 13), f'python is not 3.13: {sys.version}'"
+
       - name: Install native build dependencies
         if: inputs.libnode_url == ''
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential python3 xz-utils binutils file zip
+          sudo apt-get install -y --no-install-recommends build-essential xz-utils binutils file zip
 
       - name: Install verification tools (prebuilt mode)
         if: inputs.libnode_url != ''
@@ -111,6 +131,7 @@ jobs:
         if: inputs.libnode_url == ''
         env:
           NVER: ${{ inputs.node_version }}
+          PYTHON_BIN: ${{ steps.setup-python.outputs.python-path }}
         run: |
           CLEAN_VER="${NVER#v}"
           NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
@@ -129,6 +150,7 @@ jobs:
           cd "node-v${CLEAN_VER}"
 
           export PATH="$TOOLCHAIN/bin:$PATH"
+          export PYTHON="$PYTHON_BIN"
           export CC="$TOOLCHAIN/bin/aarch64-linux-android${API_LEVEL}-clang"
           export CXX="$TOOLCHAIN/bin/aarch64-linux-android${API_LEVEL}-clang++"
           export AR="$TOOLCHAIN/bin/llvm-ar"
@@ -137,7 +159,9 @@ jobs:
           export CXX_host="g++"
           export LDFLAGS="-Wl,-z,max-page-size=16384"
 
-          ./configure \
+          echo "Invoking Node.js configure with: $PYTHON_BIN"
+          "$PYTHON_BIN" --version
+          "$PYTHON_BIN" ./configure \
             --shared \
             --dest-os=android \
             --dest-cpu=arm64 \
@@ -165,7 +189,17 @@ jobs:
             exit 1
           }
           readelf -lW "$LIBNODE" | grep LOAD
-          BAD_ALIGN=$(readelf -lW "$LIBNODE" | awk '$1=="LOAD" { al=$NF; sub(/^0x/, "", al); if (strtonum("0x" al) < 16384) print $0 }')
+          BAD_ALIGN=""
+          while read -r line; do
+            fields=($line)
+            if [ "${fields[0]}" = "LOAD" ]; then
+              al="${fields[-1]#0x}"
+              al="${al#0X}"
+              if (( 16#$al < 16384 )); then
+                BAD_ALIGN="${BAD_ALIGN}${line}"$'\n'
+              fi
+            fi
+          done < <(readelf -lW "$LIBNODE")
           if [ -n "$BAD_ALIGN" ]; then
             echo "::error::libnode.so contains LOAD segment(s) with alignment < 16 KB (0x4000):"
             echo "$BAD_ALIGN"
@@ -190,7 +224,17 @@ jobs:
             exit 1
           }
           readelf -lW "$BRIDGE_SO" | grep LOAD
-          BAD_ALIGN=$(readelf -lW "$BRIDGE_SO" | awk '$1=="LOAD" { al=$NF; sub(/^0x/, "", al); if (strtonum("0x" al) < 16384) print $0 }')
+          BAD_ALIGN=""
+          while read -r line; do
+            fields=($line)
+            if [ "${fields[0]}" = "LOAD" ]; then
+              al="${fields[-1]#0x}"
+              al="${al#0X}"
+              if (( 16#$al < 16384 )); then
+                BAD_ALIGN="${BAD_ALIGN}${line}"$'\n'
+              fi
+            fi
+          done < <(readelf -lW "$BRIDGE_SO")
           if [ -n "$BAD_ALIGN" ]; then
             echo "::error::libwa_node_bridge.so contains LOAD segment(s) with alignment < 16 KB (0x4000):"
             echo "$BAD_ALIGN"
