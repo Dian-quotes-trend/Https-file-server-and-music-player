@@ -261,6 +261,26 @@ jobs:
             exit 1
           fi
 
+          # Verify libuv PR #4743: libuv target uses --std=gnu11 (required for LLONG_MAX in NDK r29 Bionic <limits.h>).
+          UV_MK="out/deps/uv/libuv.target.mk"
+          if [ ! -f "$UV_MK" ]; then
+            echo "::error::Preflight failed: expected libuv target makefile missing at $UV_MK"
+            find out -maxdepth 4 -name '*uv*' || true
+            exit 1
+          fi
+          grep -nE 'deps/uv/src/unix/linux\.o([[:space:]\\]|$)' "$UV_MK" || {
+            echo "::error::Preflight failed: deps/uv/src/unix/linux.o not found in $UV_MK."
+            exit 1
+          }
+          grep -nE -- '--std=gnu11' "$UV_MK" || {
+            echo "::error::Preflight failed: --std=gnu11 not found in $UV_MK (libuv PR #4743)."
+            exit 1
+          }
+          if grep -nE -- '--std=gnu89' "$UV_MK" >/dev/null 2>&1; then
+            echo "::error::Preflight failed: --std=gnu89 is still present in $UV_MK (libuv PR #4743)."
+            exit 1
+          fi
+
           # Confirm host and target compilers are properly separated (PR #65772)
           if [ ! -f out/Makefile ]; then
             echo "::error::Preflight failed: out/Makefile was not generated."

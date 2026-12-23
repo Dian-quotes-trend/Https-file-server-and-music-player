@@ -211,6 +211,32 @@ def apply_pr_65774(root: str) -> None:
         replace_exact(v8_gyp, old, new, label)
 
 
+def apply_libuv_4743(root: str) -> None:
+    """libuv PR #4743 (closes #4742): switch deps/uv/uv.gyp from --std=gnu89 to --std=gnu11.
+
+    deps/uv/src/unix/internal.h already includes <limits.h>, but Android NDK r28/r29 Bionic
+    guards LLONG_MAX behind (__STDC_VERSION__ >= 199901L). Under --std=gnu89, linux.c fails
+    with: error: use of undeclared identifier 'LLONG_MAX'.
+    """
+    uv_gyp = os.path.join(root, "deps/uv/uv.gyp")
+    replace_exact(
+        uv_gyp,
+        (
+            "            '-fvisibility=hidden',\n"
+            "            '-g',\n"
+            "            '--std=gnu89',\n"
+            "            '-Wall',\n"
+        ),
+        (
+            "            '-fvisibility=hidden',\n"
+            "            '-g',\n"
+            "            '--std=gnu11',\n"
+            "            '-Wall',\n"
+        ),
+        "libuv PR #4743 uv.gyp --std=gnu11",
+    )
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(f"Usage: {sys.argv[0]} <node-v22.14.0-source-dir>", file=sys.stderr)
@@ -222,7 +248,8 @@ def main() -> int:
     apply_pr_65772(root)
     apply_pr_65773(root)
     apply_pr_65774(root)
-    print("All upstream Android arm64 patches (#65772, #65773, #65774) applied cleanly.")
+    apply_libuv_4743(root)
+    print("All upstream Android arm64 patches (#65772, #65773, #65774, libuv #4743) applied cleanly.")
     return 0
 
 
