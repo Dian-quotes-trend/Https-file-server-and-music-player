@@ -140,7 +140,7 @@ jobs:
           curl -fSL "$LIBNODE_URL" -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libnode.so"
           echo "${LIBNODE_SHA256}  $GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libnode.so" | sha256sum -c -
 
-      - name: Download, verify, patch (PR #65772/#65773/#65774), configure & preflight check Node.js 22
+      - name: "Download, verify, patch (PR #65772/#65773/#65774), configure & preflight check Node.js 22"
         if: inputs.libnode_url == ''
         env:
           NVER: ${{ inputs.node_version }}
@@ -221,54 +221,73 @@ jobs:
           grep -q "'node_shared': 'true'" config.gypi || { echo "::error::config.gypi missing node_shared=true"; exit 1; }
           grep -q "'OS': 'android'" config.gypi || { echo "::error::config.gypi missing OS=android"; exit 1; }
 
-          # Verify PR #65773: Android cpu-features.c is in generated target zlib build file(s)
-          ZLIB_MATCH=$(find out -type f -name '*.target.mk' -path '*zlib*' -exec grep -Hn "android-cpu-features.c" {} + 2>/dev/null | head -n 5 || true)
-          if [ -z "$ZLIB_MATCH" ]; then
-            echo "::error::Preflight failed: android-cpu-features.c not found in generated target zlib *.target.mk files (PR #65773)."
+          # GYP's make generator converts compilable sources (.c/.cc) to .o object targets in OBJS :=.
+          # Verify PR #65773: Android cpu-features wrapper object is in the actual Android zlib target makefile.
+          ZLIB_MK="out/deps/zlib/zlib.target.mk"
+          if [ ! -f "$ZLIB_MK" ]; then
+            echo "::error::Preflight failed: expected zlib target makefile missing at $ZLIB_MK"
+            find out -maxdepth 4 -name '*zlib*' || true
             exit 1
           fi
-          echo "Found android-cpu-features.c in target zlib build file(s):"
-          echo "$ZLIB_MATCH"
+          grep -nE 'deps/zlib/android-cpu-features\.o([[:space:]\\]|$)' "$ZLIB_MK" || {
+            echo "::error::Preflight failed: deps/zlib/android-cpu-features.o not found in $ZLIB_MK (PR #65773)."
+            grep -n "OBJS :=" -A 25 "$ZLIB_MK" || true
+            exit 1
+          }
+          grep -nE 'deps/zlib/cpu_features\.o([[:space:]\\]|$)' "$ZLIB_MK" || {
+            echo "::error::Preflight failed: deps/zlib/cpu_features.o not found in $ZLIB_MK."
+            exit 1
+          }
 
-          # Verify PR #65774: V8 host mksnapshot/base build files include POSIX trap-handler sources
-          for SRC_NAME in handler-inside-posix.cc handler-outside-posix.cc; do
-            MATCHES=$(find out -type f -name '*.host.mk' -exec grep -Hn "$SRC_NAME" {} + 2>/dev/null | head -n 5 || true)
-            if [ -z "$MATCHES" ]; then
-              echo "::error::Preflight failed: $SRC_NAME missing from generated V8 *.host.mk files (PR #65774)."
+          # Verify PR #65774: V8 host build includes POSIX + x64 simulator trap-handler objects.
+          V8_HOST_MK="out/tools/v8_gypfiles/v8_base_without_compiler.host.mk"
+          if [ ! -f "$V8_HOST_MK" ]; then
+            echo "::error::Preflight failed: expected V8 host makefile missing at $V8_HOST_MK"
+            find out -maxdepth 4 -name '*v8_base*.mk' || true
+            exit 1
+          fi
+          for OBJ_NAME in handler-inside-posix.o handler-outside-posix.o handler-outside-simulator.o; do
+            grep -nE "trap-handler/${OBJ_NAME}([[:space:]\\\\]|$)" "$V8_HOST_MK" || {
+              echo "::error::Preflight failed: trap-handler/${OBJ_NAME} missing from $V8_HOST_MK (PR #65774)."
               exit 1
-            fi
-            echo "Found $SRC_NAME in host build file(s):"
-            echo "$MATCHES"
+            }
           done
 
-          # Verify PR #65774: x64 host simulator trap-handler source is in host build file(s) and NOT in arm64 target files
-          SIM_HOST=$(find out -type f -name '*.host.mk' -exec grep -Hn "handler-outside-simulator.cc" {} + 2>/dev/null | head -n 5 || true)
-          if [ -z "$SIM_HOST" ]; then
-            echo "::error::Preflight failed: handler-outside-simulator.cc missing from generated *.host.mk files (PR #65774)."
-            exit 1
-          fi
-          echo "Found handler-outside-simulator.cc in host build file(s):"
-          echo "$SIM_HOST"
-          SIM_TARGET=$(find out -type f -name '*.target.mk' -exec grep -Hn "handler-outside-simulator.cc" {} + 2>/dev/null | head -n 5 || true)
+          # Verify x64-only simulator trap-handler object is NOT included in any ARM64 *.target.mk file.
+          SIM_TARGET=$(find out -type f -name '*.target.mk' -exec grep -HnE 'handler-outside-simulator\.o([[:space:]\\]|$)' {} + 2>/dev/null | head -n 5 || true)
           if [ -n "$SIM_TARGET" ]; then
-            echo "::error::Preflight failed: x64-only handler-outside-simulator.cc unexpectedly included in arm64 *.target.mk:"
+            echo "::error::Preflight failed: x64-only handler-outside-simulator.o unexpectedly included in arm64 *.target.mk:"
             echo "$SIM_TARGET"
             exit 1
           fi
 
           # Confirm host and target compilers are properly separated (PR #65772)
-          if [ -f out/Makefile ]; then
-            echo "Compiler bindings in out/Makefile:"
-            grep -E "^(CC|CXX|AR|LINK)(\.host|\.target)?[[:space:]]*[:?]?=" out/Makefile | head -n 20 || true
-            if grep -E "^(CC|CXX)\.host[[:space:]]*[:?]?=.*aarch64-linux-android" out/Makefile >/dev/null 2>&1; then
-              echo "::error::Preflight failed: host compiler resolved to Android cross-compiler in out/Makefile (PR #65772)."
-              exit 1
-            fi
-          fi
-          if grep -rn "CC\.host.*aarch64-linux-android" out/ >/dev/null 2>&1; then
-            echo "::error::Preflight failed: host compiler resolved to Android cross-compiler (PR #65772)."
+          if [ ! -f out/Makefile ]; then
+            echo "::error::Preflight failed: out/Makefile was not generated."
             exit 1
           fi
+          echo "Compiler bindings in out/Makefile:"
+          grep -E "^(CC|CXX|AR|LINK)\.(host|target)[[:space:]]*[:?]?=" out/Makefile | head -n 20 || true
+          if grep -E "^(CC|CXX)\.host[[:space:]]*[:?]?=.*aarch64-linux-android" out/Makefile >/dev/null 2>&1; then
+            echo "::error::Preflight failed: host compiler resolved to Android cross-compiler in out/Makefile (PR #65772)."
+            exit 1
+          fi
+          grep -E "^CC\.host[[:space:]]*[:?]?=.*gcc" out/Makefile >/dev/null 2>&1 || {
+            echo "::error::Preflight failed: CC.host in out/Makefile did not resolve to host gcc (PR #65772)."
+            exit 1
+          }
+          grep -E "^CXX\.host[[:space:]]*[:?]?=.*g\+\+" out/Makefile >/dev/null 2>&1 || {
+            echo "::error::Preflight failed: CXX.host in out/Makefile did not resolve to host g++ (PR #65772)."
+            exit 1
+          }
+          grep -E "^CC\.target[[:space:]]*[:?]?=.*aarch64-linux-android${ANDROID_API_LEVEL}-clang" out/Makefile >/dev/null 2>&1 || {
+            echo "::error::Preflight failed: CC.target in out/Makefile did not resolve to aarch64-linux-android${ANDROID_API_LEVEL}-clang (PR #65772)."
+            exit 1
+          }
+          grep -E "^CXX\.target[[:space:]]*[:?]?=.*aarch64-linux-android${ANDROID_API_LEVEL}-clang\+\+" out/Makefile >/dev/null 2>&1 || {
+            echo "::error::Preflight failed: CXX.target in out/Makefile did not resolve to aarch64-linux-android${ANDROID_API_LEVEL}-clang++ (PR #65772)."
+            exit 1
+          }
           echo "=== Preflight Passed — Ready to Compile ==="
 
       - name: Compile libnode.so from patched Node.js 22 source
