@@ -62,6 +62,9 @@ jobs:
           RUNTIME_TAG: ${{ inputs.runtime_tag }}
           REQUIRE_RUNTIME: ${{ inputs.require_runtime }}
         run: |
+          RUNTIME_LOG="$RUNNER_TEMP/runtime-fetch-verification.log"
+          exec > >(tee -a "$RUNTIME_LOG") 2>&1
+          echo "Component: runtime manifest, checksum, ELF architecture, and 16 KB alignment verification"
           if [ -n "$RUNTIME_TAG" ]; then
             MANIFEST_URL="https://github.com/${REPO}/releases/download/${RUNTIME_TAG}/runtime-manifest.json"
           else
@@ -197,13 +200,20 @@ jobs:
           ./gradlew --version --no-daemon
 
       - name: Assemble debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          GRADLE_LOG="$RUNNER_TEMP/gradle-assemble.log"
+          exec > >(tee -a "$GRADLE_LOG") 2>&1
+          echo "Component: Gradle :app:assembleDebug"
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace --console=plain
 
       - name: Verify final APK native library packaging
         env:
           BUNDLED: ${{ steps.runtime.outputs.bundled }}
           NEEDS_LIBCPP: ${{ steps.runtime.outputs.needs_libcpp }}
         run: |
+          APK_LOG="$RUNNER_TEMP/apk-native-verification.log"
+          exec > >(tee -a "$APK_LOG") 2>&1
+          echo "Component: final APK native-library packaging verification"
           APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
           echo "Inspecting APK: $APK"
           if [ "$BUNDLED" = "true" ]; then
@@ -245,5 +255,8 @@ jobs:
           path: |
             app/build/reports/
             app/build/outputs/logs/
+            ${{ runner.temp }}/runtime-fetch-verification.log
+            ${{ runner.temp }}/gradle-assemble.log
+            ${{ runner.temp }}/apk-native-verification.log
           if-no-files-found: ignore
           retention-days: 14

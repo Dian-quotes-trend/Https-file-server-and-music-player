@@ -3,6 +3,7 @@
 LAN FileBox includes a **self-installing WhatsApp Engine Manager** (`WhatsAppEngineManager.kt`) that manages the embedded Node.js 20+ runtime and unmodified **`wa-toolkit`** (`@whiskeysockets/baileys@7.0.0-rc14`, `pino`, `qrcode-terminal`) directly inside Android private storage.
 
 For end-user setup instructions, see [`WHATSAPP_USER_GUIDE.md`](WHATSAPP_USER_GUIDE.md).
+For the independent build audit, compatibility evidence, residual risks, and optimization estimates, see [`ANDROID_RUNTIME_BUILD_AUDIT.md`](ANDROID_RUNTIME_BUILD_AUDIT.md).
 
 ## Verified Baseline Results (From `wa-toolkit.zip`)
 - `npm run check`: **PASS**

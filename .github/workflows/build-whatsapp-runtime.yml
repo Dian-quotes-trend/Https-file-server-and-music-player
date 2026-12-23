@@ -141,12 +141,16 @@ jobs:
           echo "${LIBNODE_SHA256}  $GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libnode.so" | sha256sum -c -
 
       - name: "Download, verify, patch (PR #65772/#65773/#65774), configure & preflight check Node.js 22"
+        id: configure-node
         if: inputs.libnode_url == ''
         env:
           NVER: ${{ inputs.node_version }}
           ANDROID_API_LEVEL: ${{ inputs.android_api_level }}
           PYTHON_BIN: ${{ steps.setup-python.outputs.python-path }}
         run: |
+          CONFIG_LOG="$RUNNER_TEMP/node-configure-preflight.log"
+          exec > >(tee -a "$CONFIG_LOG") 2>&1
+          echo "Component: Node.js source verification, Android configuration, and generated-file preflight"
           CLEAN_VER="${NVER#v}"
           ANDROID_NDK_HOME="$ANDROID_HOME/ndk/${NDK_VERSION}"
           TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
@@ -311,12 +315,18 @@ jobs:
           echo "=== Preflight Passed — Ready to Compile ==="
 
       - name: Compile libnode.so from patched Node.js 22 source
+        id: compile-node
         if: inputs.libnode_url == ''
         env:
           NVER: ${{ inputs.node_version }}
           ANDROID_API_LEVEL: ${{ inputs.android_api_level }}
           PYTHON_BIN: ${{ steps.setup-python.outputs.python-path }}
         run: |
+          set -Eeuo pipefail
+          NODE_BUILD_LOG="$RUNNER_TEMP/node-compile.log"
+          exec > >(tee -a "$NODE_BUILD_LOG") 2>&1
+          trap 'status=$?; trap - ERR; echo "::error::Node.js 22 arm64 compile failed (exit ${status}); final compiler/linker diagnostics from ${NODE_BUILD_LOG}:"; tail -n 120 "$NODE_BUILD_LOG"; exit "$status"' ERR
+          echo "Component: Node.js 22 arm64-v8a cross-compilation"
           CLEAN_VER="${NVER#v}"
           ANDROID_NDK_HOME="$ANDROID_HOME/ndk/${NDK_VERSION}"
           TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
@@ -339,7 +349,7 @@ jobs:
           export LINK_host="$CXX_host"
           export LDFLAGS="-Wl,-z,max-page-size=16384"
 
-          make -j"$(nproc)"
+          make --output-sync=target -j"$(nproc)"
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
           FOUND_LIB=$(find out/Release -maxdepth 3 -name 'libnode.so*' -type f | head -n 1)
           if [ -z "$FOUND_LIB" ]; then
@@ -539,6 +549,17 @@ jobs:
             dist-runtime/wa-deps-${{ inputs.runtime_version }}.zip
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload Node.js configuration and compiler diagnostics
+        if: always() && inputs.libnode_url == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: node-android-build-logs-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/node-configure-preflight.log
+            ${{ runner.temp }}/node-compile.log
+          if-no-files-found: ignore
+          retention-days: 14
 
   publish-release:
     name: Publish GitHub Release
