@@ -42,10 +42,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Settings
@@ -95,7 +97,9 @@ import com.example.lanfilebox.SafDriveManager
 import com.example.lanfilebox.StorageVolumeInfo
 import com.example.lanfilebox.StorageVolumeType
 import com.example.lanfilebox.TelemetryAndReportManager
+import com.example.lanfilebox.whatsapp.WhatsAppViewModel
 import com.example.ui.AboutReleaseCard
+import com.example.ui.WhatsAppTabScreen
 import com.example.ui.BootDiagnosticsCard
 import com.example.ui.BrandFooter
 import com.example.ui.BugReportDialog
@@ -161,6 +165,13 @@ private enum class AppTab(
     unselectedIcon = Icons.Outlined.Call,
     testTag = "nav_tab_phone_bt",
   ),
+  WHATSAPP(
+    titleRes = R.string.nav_whatsapp,
+    labelRes = R.string.nav_whatsapp,
+    selectedIcon = Icons.Filled.Chat,
+    unselectedIcon = Icons.Outlined.Chat,
+    testTag = "nav_tab_whatsapp",
+  ),
   SETTINGS(
     titleRes = R.string.nav_settings,
     labelRes = R.string.nav_settings,
@@ -195,6 +206,9 @@ class MainActivity : ComponentActivity() {
   private val viewModel: ServerViewModel by viewModels {
     ViewModelProvider.AndroidViewModelFactory(application)
   }
+  private val waViewModel: WhatsAppViewModel by viewModels {
+    ViewModelProvider.AndroidViewModelFactory(application)
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -204,7 +218,7 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     setContent {
       LanFileBoxTheme {
-        LanFileBoxScreen(viewModel = viewModel)
+        LanFileBoxScreen(viewModel = viewModel, waViewModel = waViewModel)
       }
     }
   }
@@ -212,8 +226,16 @@ class MainActivity : ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LanFileBoxScreen(viewModel: ServerViewModel) {
+fun LanFileBoxScreen(
+  viewModel: ServerViewModel,
+  waViewModel: WhatsAppViewModel? = null,
+) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val resolvedWaVm = waViewModel ?: run {
+    val ctx = LocalContext.current
+    remember(ctx) { WhatsAppViewModel(ctx.applicationContext as android.app.Application) }
+  }
+  val waUiState by resolvedWaVm.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val snackbarHostState = remember { SnackbarHostState() }
@@ -1015,6 +1037,13 @@ fun LanFileBoxScreen(viewModel: ServerViewModel) {
                   }
                 }
               }
+            }
+
+            AppTab.WHATSAPP -> {
+              WhatsAppTabScreen(
+                uiState = waUiState,
+                viewModel = resolvedWaVm,
+              )
             }
 
             AppTab.SETTINGS -> {

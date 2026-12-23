@@ -208,6 +208,17 @@ class FileServerEngine(
       bodyParams: Map<String, String>,
     ) -> Pair<Int, String>)? =
     null,
+  private val onWhatsAppApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      rawBodyJson: String,
+    ) -> Pair<Int, String>)? =
+    null,
+  private val onWhatsAppMediaStream:
+    ((relPath: String, out: OutputStream) -> Pair<Int, String>)? =
+    null,
   private val pinAuthenticator: LanPinAuthenticator? = null,
 ) {
   private val isRunning = AtomicBoolean(false)
@@ -554,6 +565,42 @@ class FileServerEngine(
               finishMetric(code, sent)
             } else {
               val sent = sendUtf8Response(out, 404, "Not Found", "application/json; charset=utf-8", """{"ok":false,"error":"Info endpoint not configured"}""")
+              finishMetric(404, sent)
+            }
+          }
+          method == "GET" && path.startsWith("/api/wa/media/") -> {
+            val rel = path.removePrefix("/api/wa/media/")
+            if (onWhatsAppMediaStream == null || rel.contains("..")) {
+              val sent = sendUtf8Response(out, 404, "Not Found", "application/json; charset=utf-8", """{"error":{"code":"NOT_FOUND","message":"WhatsApp media unavailable."}}""")
+              finishMetric(404, sent)
+            } else {
+              val baos = java.io.ByteArrayOutputStream()
+              val (code, ctype) = onWhatsAppMediaStream.invoke(rel, baos)
+              val bytes = baos.toByteArray()
+              if (code in 200..299) {
+                sendRawBytesResponse(out, 200, "OK", ctype.substringBefore(";"), bytes, "private, max-age=3600")
+                finishMetric(200, bytes.size.toLong())
+              } else {
+                val sent = sendUtf8Response(out, code, "Error", "application/json; charset=utf-8", """{"error":{"code":"MEDIA_ERROR","message":"Could not fetch WhatsApp media."}}""")
+                finishMetric(code, sent)
+              }
+            }
+          }
+          (method == "GET" || method == "POST" || method == "DELETE") && path.startsWith("/api/wa/") -> {
+            val rawBody =
+              if (method == "POST" && contentLength > 0L) {
+                String(readExactBytes(input, contentLength.coerceAtMost(24 * 1024 * 1024)), Charsets.UTF_8)
+              } else {
+                ""
+              }
+            val result = onWhatsAppApi?.invoke(method, path, queryParams, rawBody)
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            } else {
+              val sent = sendUtf8Response(out, 404, "Not Found", "application/json; charset=utf-8", """{"error":{"code":"NOT_FOUND","message":"WhatsApp proxy not configured."}}""")
               finishMetric(404, sent)
             }
           }
@@ -1489,6 +1536,27 @@ class FileServerEngine(
     out.write(bytes)
     out.flush()
     return bytes.size.toLong()
+  }
+
+  private fun sendRawBytesResponse(
+    out: OutputStream,
+    code: Int,
+    statusText: String,
+    contentType: String,
+    bytes: ByteArray,
+    cacheControl: String = "private, max-age=3600",
+  ) {
+    val headers =
+      listOf(
+        "Content-Type: $contentType",
+        "Content-Length: ${bytes.size}",
+        "Cache-Control: $cacheControl",
+        "X-Content-Type-Options: nosniff",
+        "Connection: close",
+      )
+    sendHeaderOnly(out, code, statusText, headers)
+    out.write(bytes)
+    out.flush()
   }
 
   private class CountingOutputStream(private val target: OutputStream) : OutputStream() {

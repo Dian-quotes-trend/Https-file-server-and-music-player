@@ -41,6 +41,7 @@
     <string name="nav_overview">Overview</string>
     <string name="nav_controls">Controls</string>
     <string name="nav_phone_bt">Phone &amp; BT</string>
+    <string name="nav_whatsapp">WhatsApp</string>
     <string name="nav_settings">Settings</string>
     <string name="title_phone_bt">Phone &amp; Bluetooth</string>
     <string name="section_host_phone">Host Phone &amp; SIM Calling</string>

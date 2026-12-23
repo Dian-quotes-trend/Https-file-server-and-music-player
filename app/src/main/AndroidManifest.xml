@@ -118,6 +118,17 @@
                 android:value="Persistent local Wi-Fi HTTP file server for LAN devices and legacy Safari browsers" />
         </service>
 
+        <!-- Dedicated Local Embedded WhatsApp Engine Service -->
+        <service
+            android:name=".lanfilebox.whatsapp.WhatsAppForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local embedded WhatsApp personal-chat engine bound exclusively to 127.0.0.1" />
+        </service>
+
         <!-- Live Notification Listener Service for Web UI Alerts tab -->
         <service
             android:name=".lanfilebox.HostNotificationListenerService"

@@ -48,6 +48,7 @@ import com.example.lanfilebox.StorageVolumeRegistry
 import com.example.lanfilebox.TelemetryAndReportManager
 import com.example.lanfilebox.ThumbnailManager
 import com.example.lanfilebox.WebUiTemplate
+import com.example.lanfilebox.whatsapp.WhatsAppProxyHandler
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -634,6 +635,12 @@ class HttpFileServerService : Service() {
         },
         onInfoApi = { method, path, _, bodyParams ->
           handleInfoApi(method, path, bodyParams)
+        },
+        onWhatsAppApi = { method, path, queryParams, rawBodyJson ->
+          WhatsAppProxyHandler.handleApi(applicationContext, method, path, queryParams, rawBodyJson)
+        },
+        onWhatsAppMediaStream = { relPath, out ->
+          WhatsAppProxyHandler.streamMedia(applicationContext, relPath, out)
         },
         pinAuthenticator = pinAuthenticator,
       )

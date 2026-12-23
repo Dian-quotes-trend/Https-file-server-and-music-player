@@ -1,0 +1,104 @@
+'use strict';
+// Turns Baileys' raw WAMessage into one flat, app-friendly object.
+
+const J = require('./jid');
+const { num, tsOf } = require('./store');
+
+const VIEW_ONCE_WRAPPERS = ['viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension'];
+const PLAIN_WRAPPERS = ['ephemeralMessage', 'documentWithCaptionMessage', 'editedMessage', 'botInvokeMessage', 'lottieStickerMessage'];
+
+/** Peel wrapper layers. Returns the real content plus whether it was sent view-once. */
+function unwrap(message) {
+  let m = message || {};
+  let viewOnce = false;
+  for (let i = 0; i < 6; i++) {
+    const vo = VIEW_ONCE_WRAPPERS.find((k) => m[k]?.message);
+    if (vo) { viewOnce = true; m = m[vo].message; continue; }
+    const pw = PLAIN_WRAPPERS.find((k) => m[k]?.message);
+    if (pw) { m = m[pw].message; continue; }
+    break;
+  }
+  const media = m.imageMessage || m.videoMessage || m.audioMessage;
+  if (media?.viewOnce) viewOnce = true;
+  return { content: m, viewOnce };
+}
+
+const MEDIA_KEYS = { imageMessage: 'image', videoMessage: 'video', audioMessage: 'audio', documentMessage: 'document', stickerMessage: 'sticker', ptvMessage: 'video' };
+
+function classify(content, viewOnce) {
+  if (content.conversation != null) return { type: 'text', text: content.conversation };
+  if (content.extendedTextMessage) return { type: 'text', text: content.extendedTextMessage.text || '' };
+  for (const k of Object.keys(MEDIA_KEYS)) {
+    const x = content[k];
+    if (!x) continue;
+    let type = MEDIA_KEYS[k];
+    if (k === 'videoMessage' && x.gifPlayback) type = 'gif';
+    if (k === 'audioMessage' && x.ptt) type = 'voice';
+    if (k === 'ptvMessage') type = 'video_note';
+    return {
+      type, key: k, text: x.caption || '',
+      media: {
+        mimetype: x.mimetype || null, size: num(x.fileLength) || null, seconds: x.seconds || null,
+        width: x.width || null, height: x.height || null, fileName: x.fileName || null,
+        animated: !!x.isAnimated || undefined, viewOnce: viewOnce || undefined, path: null,
+      },
+    };
+  }
+  if (content.locationMessage || content.liveLocationMessage) {
+    const l = content.locationMessage || content.liveLocationMessage;
+    return { type: 'location', location: { latitude: l.degreesLatitude, longitude: l.degreesLongitude, name: l.name || null, address: l.address || null, live: !!content.liveLocationMessage } };
+  }
+  if (content.contactMessage) return { type: 'contact', contacts: [{ name: content.contactMessage.displayName, vcard: content.contactMessage.vcard }] };
+  if (content.contactsArrayMessage) return { type: 'contact', contacts: (content.contactsArrayMessage.contacts || []).map((c) => ({ name: c.displayName, vcard: c.vcard })) };
+  if (content.reactionMessage) return { type: 'reaction', emoji: content.reactionMessage.text || '', target: content.reactionMessage.key };
+  if (content.protocolMessage) return { type: 'protocol', protocol: content.protocolMessage };
+  if (content.pollCreationMessage || content.pollCreationMessageV3) { const p = content.pollCreationMessage || content.pollCreationMessageV3; return { type: 'poll', text: p.name, options: (p.options || []).map((o) => o.optionName) }; }
+  const first = Object.keys(content).find((k) => k !== 'messageContextInfo');
+  return { type: 'unknown', kind: first || null };
+}
+
+function contextOf(content) {
+  for (const v of Object.values(content)) if (v && typeof v === 'object' && v.contextInfo) return v.contextInfo;
+  return null;
+}
+
+/** Who sent it. In a personal chat that is the other person, or us. */
+function senderOf(raw, own) {
+  if (raw.key.fromMe) return own || null;
+  return raw.key.participant || raw.key.remoteJid;
+}
+
+function normalize(raw, store, own) {
+  const { content, viewOnce } = unwrap(raw.message);
+  const c = classify(content, viewOnce);
+  const chat = store.canonical(raw.key.remoteJid);
+  const fromJid = raw.key.fromMe ? (own || null) : chat;
+  const ctx = contextOf(content);
+  const out = {
+    id: raw.key.id,
+    chat,
+    chatName: store.displayName(chat),
+    from: fromJid ? store.canonical(fromJid) : null,
+    fromName: raw.key.fromMe ? 'me' : (store.displayName(chat) || raw.pushName || null),
+    fromMe: !!raw.key.fromMe,
+    timestamp: tsOf(raw),
+    type: c.type,
+    text: c.text ?? '',
+    viewOnce,
+    deleted: !!raw._deleted,
+    edited: !!raw._edited,
+  };
+  if (c.media) out.media = c.media;
+  if (c.location) out.location = c.location;
+  if (c.contacts) out.contacts = c.contacts;
+  if (c.options) out.options = c.options;
+  if (c.type === 'reaction') { out.emoji = c.emoji; out.target = c.target; }
+  if (c.type === 'unknown') out.kind = c.kind;
+  if (raw._mediaPath) out.media = { ...(out.media || {}), path: raw._mediaPath };
+  if (ctx?.stanzaId) out.quoted = { id: ctx.stanzaId, from: ctx.participant ? store.canonical(ctx.participant) : null };
+  return out;
+}
+
+const hasMedia = (content) => Object.keys(MEDIA_KEYS).some((k) => content[k]);
+
+module.exports = { unwrap, classify, normalize, senderOf, hasMedia, contextOf, MEDIA_KEYS };

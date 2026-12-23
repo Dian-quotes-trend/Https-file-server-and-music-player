@@ -2,6 +2,7 @@ package com.example.lanfilebox
 
 import android.os.Build
 import com.example.BuildConfig
+import com.example.lanfilebox.whatsapp.WhatsAppWebUiModule
 
 object WebUiTemplate {
   fun buildPinGateHtml(errorMessage: String = ""): String {
@@ -3183,6 +3184,7 @@ object WebUiTemplate {
     color: #fef3c7;
     word-wrap: break-word;
   }
+${WhatsAppWebUiModule.CSS}
 </style>
 </head>
 <body>
@@ -3248,6 +3250,11 @@ object WebUiTemplate {
       <div class="nav-item">
         <button type="button" class="nav-btn" id="tabDiagnosticsBtn">
           <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M3 12h4l3-7 4 14 3-7h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nav-lbl">Diag</span>
+        </button>
+      </div>
+      <div class="nav-item">
+        <button type="button" class="nav-btn" id="tabWhatsAppBtn">
+          <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z" stroke="#22c55e" stroke-width="1.9" stroke-linejoin="round"/></svg></span><span class="nav-lbl">WhatsApp</span>
         </button>
       </div>$assistantNavHtml
     </div>
@@ -4536,6 +4543,7 @@ object WebUiTemplate {
       </tr>
     </table>
   </div>
+${WhatsAppWebUiModule.HTML}
 <script>
 (function() {
   /* Strict ES5 only: var, function(){}, XMLHttpRequest */
@@ -9526,6 +9534,7 @@ object WebUiTemplate {
       pollDiagnostics();
     }
   }, 3000);
+${WhatsAppWebUiModule.JS}
 })();
 </script>
 </body>

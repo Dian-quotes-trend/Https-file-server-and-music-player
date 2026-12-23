@@ -1,0 +1,21 @@
+{
+  "name": "wa-toolkit",
+  "version": "1.0.0",
+  "description": "WhatsApp personal-chat toolkit on Baileys: messages, all media, view once, statuses, status reactions, contact sync, HTTP API",
+  "main": "src/client.js",
+  "scripts": {
+    "start": "node index.js",
+    "check": "node --check index.js && for f in src/*.js; do node --check \"$f\" || exit 1; done",
+    "test": "node test/run.test.js"
+  },
+  "engines": { "node": ">=20.0.0" },
+  "dependencies": {
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "pino": "^9.6.0",
+    "qrcode-terminal": "^0.12.0"
+  },
+  "optionalDependencies": {
+    "sharp": "^0.33.5"
+  },
+  "license": "MIT"
+}
