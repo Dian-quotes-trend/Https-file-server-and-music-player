@@ -226,4 +226,236 @@ class WhatsAppIntegrationTest {
     assertTrue(extractXml.contains("whatsapp/"))
     assertTrue(extractXml.contains("lan_filebox_wa_prefs.xml"))
   }
+
+  private fun writeApkZip(file: File, entries: Map<String, ByteArray>, stored: Boolean = true) {
+    java.util.zip.ZipOutputStream(file.outputStream()).use { zos ->
+      for ((name, bytes) in entries) {
+        val entry = java.util.zip.ZipEntry(name)
+        if (stored) {
+          val crc = java.util.zip.CRC32().apply { update(bytes) }
+          entry.method = java.util.zip.ZipEntry.STORED
+          entry.size = bytes.size.toLong()
+          entry.compressedSize = bytes.size.toLong()
+          entry.crc = crc.value
+        }
+        zos.putNextEntry(entry)
+        zos.write(bytes)
+        zos.closeEntry()
+      }
+    }
+  }
+
+  private fun withMockAppPaths(
+    nativeLibraryDir: String?,
+    sourceDir: String?,
+    splitSourceDirs: Array<String>?,
+    supportedAbis: Array<String> = arrayOf("arm64-v8a", "armeabi-v7a"),
+    block: () -> Unit,
+  ) {
+    val appInfo = context.applicationInfo
+    val origNative = appInfo.nativeLibraryDir
+    val origSource = appInfo.sourceDir
+    val origSplits = appInfo.splitSourceDirs
+    val origAbis = WhatsAppNodeBridge.testSupportedAbisOverride
+    try {
+      appInfo.nativeLibraryDir = nativeLibraryDir
+      appInfo.sourceDir = sourceDir
+      appInfo.splitSourceDirs = splitSourceDirs
+      WhatsAppNodeBridge.testSupportedAbisOverride = supportedAbis
+      block()
+    } finally {
+      appInfo.nativeLibraryDir = origNative
+      appInfo.sourceDir = origSource
+      appInfo.splitSourceDirs = origSplits
+      WhatsAppNodeBridge.testSupportedAbisOverride = origAbis
+    }
+  }
+
+  @Test
+  fun nodeBridge_detectsExtractedNativeLibrariesInNativeLibraryDir() {
+    val tmpDir = java.nio.file.Files.createTempDirectory("wa_ext_").toFile()
+    try {
+      File(tmpDir, "libnode.so").writeBytes(byteArrayOf(1, 2, 3))
+      File(tmpDir, "libwa_node_bridge.so").writeBytes(byteArrayOf(4, 5, 6))
+      File(tmpDir, "libc++_shared.so").writeBytes(byteArrayOf(7, 8, 9))
+
+      withMockAppPaths(
+        nativeLibraryDir = tmpDir.absolutePath,
+        sourceDir = File(tmpDir, "missing-base.apk").absolutePath,
+        splitSourceDirs = null,
+      ) {
+        val check = WhatsAppNodeBridge.inspectRuntime(context)
+        assertTrue(check.hasLibNode)
+        assertTrue(check.hasJniBridge)
+        assertTrue(check.hasBundledNativeLibs)
+        assertTrue(check.hasLibCppShared)
+        assertEquals("libnode.so=nativeLibraryDir", check.libNodeLocation)
+        assertEquals("libwa_node_bridge.so=nativeLibraryDir", check.jniBridgeLocation)
+        assertEquals("libc++_shared.so=nativeLibraryDir", check.libCppLocation)
+      }
+    } finally {
+      tmpDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun nodeBridge_detectsUnextractedApkLibraries_whenExtractNativeLibsFalse() {
+    val tmpDir = java.nio.file.Files.createTempDirectory("wa_apk_").toFile()
+    try {
+      val emptyNativeDir = File(tmpDir, "empty-native").apply { mkdirs() }
+      val baseApk = File(tmpDir, "base.apk")
+      writeApkZip(
+        baseApk,
+        mapOf(
+          "lib/arm64-v8a/libnode.so" to "fake-node".toByteArray(),
+          "lib/arm64-v8a/libwa_node_bridge.so" to "fake-bridge".toByteArray(),
+          "lib/arm64-v8a/libc++_shared.so" to "fake-libcpp".toByteArray(),
+        ),
+        stored = true,
+      )
+
+      withMockAppPaths(
+        nativeLibraryDir = emptyNativeDir.absolutePath,
+        sourceDir = baseApk.absolutePath,
+        splitSourceDirs = null,
+        supportedAbis = arrayOf("arm64-v8a", "armeabi-v7a"),
+      ) {
+        val check = WhatsAppNodeBridge.inspectRuntime(context)
+        assertTrue("Expected bundled libs to be detected inside APK zip", check.hasBundledNativeLibs)
+        assertTrue(check.hasLibNode)
+        assertTrue(check.hasJniBridge)
+        assertTrue(check.hasLibCppShared)
+        assertEquals("libnode.so=apk:base.apk!lib/arm64-v8a/libnode.so (STORED)", check.libNodeLocation)
+        assertEquals("libwa_node_bridge.so=apk:base.apk!lib/arm64-v8a/libwa_node_bridge.so (STORED)", check.jniBridgeLocation)
+        assertEquals("libc++_shared.so=apk:base.apk!lib/arm64-v8a/libc++_shared.so (STORED)", check.libCppLocation)
+
+        val (infoCode, infoBody) =
+          WhatsAppProxyHandler.handleApi(context, "GET", "/api/wa/engine/info", emptyMap(), "")
+        assertEquals(200, infoCode)
+        val json = JSONObject(infoBody)
+        assertTrue(json.getBoolean("hasBundledNativeLibs"))
+        assertTrue(json.getBoolean("hasLibCppShared"))
+        assertTrue(json.getString("nativeLibDiagnostics").contains("base.apk!lib/arm64-v8a/libnode.so (STORED)"))
+      }
+    } finally {
+      tmpDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun nodeBridge_detectsSplitApkLibraries_andRespectsSupportedAbiOrder() {
+    val tmpDir = java.nio.file.Files.createTempDirectory("wa_split_").toFile()
+    try {
+      val emptyNativeDir = File(tmpDir, "empty-native").apply { mkdirs() }
+      val baseApk = File(tmpDir, "base.apk")
+      val arm64SplitApk = File(tmpDir, "split_config.arm64_v8a.apk")
+      // Base APK has lower-priority armeabi-v7a; split APK has preferred arm64-v8a.
+      writeApkZip(
+        baseApk,
+        mapOf(
+          "lib/armeabi-v7a/libnode.so" to "v7-node".toByteArray(),
+          "lib/armeabi-v7a/libwa_node_bridge.so" to "v7-bridge".toByteArray(),
+        ),
+        stored = true,
+      )
+      writeApkZip(
+        arm64SplitApk,
+        mapOf(
+          "lib/arm64-v8a/libnode.so" to "arm64-node".toByteArray(),
+          "lib/arm64-v8a/libwa_node_bridge.so" to "arm64-bridge".toByteArray(),
+          "lib/arm64-v8a/libc++_shared.so" to "arm64-libcpp".toByteArray(),
+        ),
+        stored = true,
+      )
+
+      withMockAppPaths(
+        nativeLibraryDir = emptyNativeDir.absolutePath,
+        sourceDir = baseApk.absolutePath,
+        splitSourceDirs = arrayOf(arm64SplitApk.absolutePath),
+        supportedAbis = arrayOf("arm64-v8a", "armeabi-v7a"),
+      ) {
+        val check = WhatsAppNodeBridge.inspectRuntime(context)
+        assertTrue(check.hasBundledNativeLibs)
+        assertTrue(check.hasLibCppShared)
+        assertEquals(
+          "libnode.so=apk:split_config.arm64_v8a.apk!lib/arm64-v8a/libnode.so (STORED)",
+          check.libNodeLocation,
+        )
+        assertEquals(
+          "libwa_node_bridge.so=apk:split_config.arm64_v8a.apk!lib/arm64-v8a/libwa_node_bridge.so (STORED)",
+          check.jniBridgeLocation,
+        )
+        assertEquals(
+          "libc++_shared.so=apk:split_config.arm64_v8a.apk!lib/arm64-v8a/libc++_shared.so (STORED)",
+          check.libCppLocation,
+        )
+      }
+
+      // If device only supports arm64-v8a and split is absent, base's armeabi-v7a must NOT match.
+      withMockAppPaths(
+        nativeLibraryDir = emptyNativeDir.absolutePath,
+        sourceDir = baseApk.absolutePath,
+        splitSourceDirs = null,
+        supportedAbis = arrayOf("arm64-v8a"),
+      ) {
+        val check = WhatsAppNodeBridge.inspectRuntime(context)
+        assertFalse(check.hasBundledNativeLibs)
+        assertFalse(check.hasLibNode)
+        assertFalse(check.hasJniBridge)
+        assertFalse(check.hasLibCppShared)
+        assertEquals("libnode.so=missing", check.libNodeLocation)
+      }
+    } finally {
+      tmpDir.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun nodeBridge_rejectsMissingAndAbiMismatchedApkLibraries() {
+    val tmpDir = java.nio.file.Files.createTempDirectory("wa_mismatch_").toFile()
+    try {
+      val emptyNativeDir = File(tmpDir, "empty-native").apply { mkdirs() }
+      val mismatchApk = File(tmpDir, "mismatch.apk")
+      writeApkZip(
+        mismatchApk,
+        mapOf(
+          "lib/arm64-v8a/libnode.so" to "arm64-node".toByteArray(),
+          "lib/armeabi-v7a/libwa_node_bridge.so" to "v7-bridge".toByteArray(),
+        ),
+        stored = false,
+      )
+
+      withMockAppPaths(
+        nativeLibraryDir = emptyNativeDir.absolutePath,
+        sourceDir = mismatchApk.absolutePath,
+        splitSourceDirs = null,
+        supportedAbis = arrayOf("arm64-v8a", "armeabi-v7a"),
+      ) {
+        val check = WhatsAppNodeBridge.inspectRuntime(context)
+        assertTrue(check.hasLibNode)
+        assertTrue(check.hasJniBridge)
+        assertFalse(check.hasLibCppShared)
+        assertFalse("Mismatched ABIs must not be treated as bundled", check.hasBundledNativeLibs)
+        assertTrue(check.nativeLibDiagnostics.contains("ABI_MISMATCH"))
+        assertTrue(check.libNodeLocation.contains("(DEFLATED)"))
+        assertEquals("libc++_shared.so=missing", check.libCppLocation)
+      }
+
+      // Missing libraries when neither nativeLibraryDir nor APK contains them.
+      withMockAppPaths(
+        nativeLibraryDir = emptyNativeDir.absolutePath,
+        sourceDir = File(tmpDir, "absent.apk").absolutePath,
+        splitSourceDirs = null,
+      ) {
+        val check = WhatsAppNodeBridge.inspectRuntime(context)
+        assertFalse(check.hasBundledNativeLibs)
+        assertFalse(check.hasLibNode)
+        assertFalse(check.hasJniBridge)
+        assertFalse(check.hasLibCppShared)
+        assertTrue(check.detailMessage.contains("libnode.so=missing"))
+      }
+    } finally {
+      tmpDir.deleteRecursively()
+    }
+  }
 }

@@ -204,26 +204,68 @@ jobs:
           BUNDLED: ${{ steps.runtime.outputs.bundled }}
           NEEDS_LIBCPP: ${{ steps.runtime.outputs.needs_libcpp }}
         run: |
-          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
-          echo "Inspecting APK: $APK"
+          set -euo pipefail
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::Expected APK not found at $APK"
+            ls -la app/build/outputs/apk/debug/ || true
+            exit 1
+          fi
+          echo "Inspecting APK: $APK ($(stat -c%s "$APK") bytes)"
           if [ "$BUNDLED" = "true" ]; then
-            unzip -l "$APK" | grep -q "lib/arm64-v8a/libnode.so" || {
-              echo "::error::Final APK is missing lib/arm64-v8a/libnode.so!"
-              exit 1
-            }
-            unzip -l "$APK" | grep -q "lib/arm64-v8a/libwa_node_bridge.so" || {
-              echo "::error::Final APK is missing lib/arm64-v8a/libwa_node_bridge.so!"
-              exit 1
-            }
-            if [ "$NEEDS_LIBCPP" = "true" ]; then
-              unzip -l "$APK" | grep -q "lib/arm64-v8a/libc++_shared.so" || {
-                echo "::error::Final APK is missing required lib/arm64-v8a/libc++_shared.so!"
-                exit 1
-              }
-              echo "Confirmed APK packages libnode.so, libwa_node_bridge.so, and libc++_shared.so."
-            else
-              echo "Confirmed APK packages both lib/arm64-v8a/libnode.so and lib/arm64-v8a/libwa_node_bridge.so."
+            python3 - "$APK" <<'PY'
+          import struct, sys, zipfile
+
+          apk_path = sys.argv[1]
+          required = [
+              "lib/arm64-v8a/libnode.so",
+              "lib/arm64-v8a/libwa_node_bridge.so",
+              "lib/arm64-v8a/libc++_shared.so",
+          ]
+          errors = []
+          with open(apk_path, "rb") as f, zipfile.ZipFile(apk_path, "r") as zf:
+              by_name = {info.filename: info for info in zf.infolist()}
+              for entry in required:
+                  info = by_name.get(entry)
+                  if info is None:
+                      errors.append(f"Missing required APK entry: {entry}")
+                      continue
+                  if info.compress_type != zipfile.ZIP_STORED:
+                      errors.append(
+                          f"APK entry {entry} is compressed (method={info.compress_type}); expected ZIP STORED (0)."
+                      )
+                  if info.file_size <= 0:
+                      errors.append(f"APK entry {entry} is empty (size={info.file_size}).")
+                  f.seek(info.header_offset + 26)
+                  nlen, elen = struct.unpack("<HH", f.read(4))
+                  data_offset = info.header_offset + 30 + nlen + elen
+                  mod_16k = data_offset % 16384
+                  print(
+                      f"OK check: {entry} size={info.file_size} compress_type={info.compress_type} "
+                      f"data_offset={data_offset} mod_16k={mod_16k}"
+                  )
+                  if mod_16k != 0:
+                      errors.append(
+                          f"APK entry {entry} data offset {data_offset} is not 16 KB aligned (mod 16384 = {mod_16k})."
+                      )
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}")
+              sys.exit(1)
+          print("All three arm64-v8a WhatsApp native libraries are present, STORED, and 16 KB aligned.")
+          PY
+
+            ZIPALIGN="$ANDROID_HOME/build-tools/36.0.0/zipalign"
+            if [ ! -x "$ZIPALIGN" ]; then
+              ZIPALIGN=$(command -v zipalign || true)
             fi
+            if [ -z "$ZIPALIGN" ] || [ ! -x "$ZIPALIGN" ]; then
+              echo "::error::zipalign binary not found at $ANDROID_HOME/build-tools/36.0.0/zipalign or on PATH."
+              exit 1
+            fi
+            echo "Running: $ZIPALIGN -c -v -P 16 $APK"
+            "$ZIPALIGN" -c -v -P 16 "$APK"
+            echo "zipalign -c -v -P 16 PASSED for $APK"
           else
             echo "::warning::Runtime-disabled APK built (no packaged arm64-v8a libnode.so / libwa_node_bridge.so)."
           fi

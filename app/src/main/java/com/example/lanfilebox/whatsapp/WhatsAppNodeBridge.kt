@@ -1,9 +1,30 @@
 package com.example.lanfilebox.whatsapp
 
 import android.content.Context
+import android.os.Build
+import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+
+data class NativeLibLocation(
+  val libraryName: String,
+  val found: Boolean,
+  val source: String,
+  val abi: String = "",
+  val storedUncompressed: Boolean? = null,
+) {
+  fun describe(): String =
+    when {
+      !found -> "$libraryName=missing"
+      source == "nativeLibraryDir" -> "$libraryName=nativeLibraryDir"
+      storedUncompressed == true -> "$libraryName=$source (STORED)"
+      storedUncompressed == false -> "$libraryName=$source (DEFLATED)"
+      else -> "$libraryName=$source"
+    }
+}
 
 data class RuntimeCheckResult(
   val available: Boolean,
@@ -14,29 +35,179 @@ data class RuntimeCheckResult(
   val hasBundledNativeLibs: Boolean,
   val hasPrivateNativeLibs: Boolean,
   val detailMessage: String,
+  val hasLibCppShared: Boolean = false,
+  val libNodeLocation: String = "",
+  val jniBridgeLocation: String = "",
+  val libCppLocation: String = "",
+  val nativeLibDiagnostics: String = "",
+)
+
+private data class BundledLibrariesReport(
+  val libNode: NativeLibLocation,
+  val jniBridge: NativeLibLocation,
+  val libCppShared: NativeLibLocation,
+  val hasBundledPair: Boolean,
+  val resolvedAbi: String,
+  val diagnosticsSummary: String,
 )
 
 /**
  * Checks honestly whether the embedded arm64-v8a Node.js 20+ runtime and JNI bridge
- * are installed (either bundled in APK nativeLibraryDir or verified inside private
+ * are installed (extracted in APK nativeLibraryDir, packaged inside base/split APK
+ * zip entries when extractNativeLibs="false", or verified inside private
  * files/whatsapp/runtime/), extracts the bundled wa-toolkit JS source into private
  * app storage, and invokes nativeStartNode() only when the real runtime exists.
  */
 object WhatsAppNodeBridge {
+  private const val TAG = "WaNodeBridge"
   private const val ASSET_ROOT = "wa-toolkit"
   private const val NODE_LIB_NAME = "libnode.so"
   private const val BRIDGE_LIB_NAME = "libwa_node_bridge.so"
+  private const val LIBCPP_LIB_NAME = "libc++_shared.so"
   private const val BRIDGE_LOAD_NAME = "wa_node_bridge"
 
   private val started = AtomicBoolean(false)
   private val nodeProcessLaunched = AtomicBoolean(false)
   @Volatile private var bridgeLoaded = false
 
+  // Injectable override strictly for deterministic JVM/Robolectric unit tests.
+  @Volatile internal var testSupportedAbisOverride: Array<String>? = null
+
+  private data class ApkLibHit(
+    val abi: String,
+    val apkName: String,
+    val entryName: String,
+    val storedUncompressed: Boolean,
+  )
+
+  private fun locateBundledLibraries(context: Context): BundledLibrariesReport {
+    val appInfo = context.applicationInfo
+    val nativeDir = appInfo.nativeLibraryDir?.takeIf { it.isNotBlank() }?.let { File(it) }
+    val supportedAbis =
+      (testSupportedAbisOverride ?: Build.SUPPORTED_ABIS ?: emptyArray())
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+    val apkPaths =
+      buildList {
+        appInfo.sourceDir?.takeIf { it.isNotBlank() }?.let(::add)
+        appInfo.splitSourceDirs?.forEach { splitPath ->
+          if (!splitPath.isNullOrBlank()) add(splitPath)
+        }
+      }.distinct()
+
+    val targetNames = listOf(NODE_LIB_NAME, BRIDGE_LIB_NAME, LIBCPP_LIB_NAME)
+    val resolved = LinkedHashMap<String, NativeLibLocation>(targetNames.size)
+
+    // 1. Check extracted files inside applicationInfo.nativeLibraryDir first.
+    if (nativeDir != null) {
+      for (name in targetNames) {
+        val candidate = File(nativeDir, name)
+        if (candidate.isFile) {
+          resolved[name] =
+            NativeLibLocation(
+              libraryName = name,
+              found = true,
+              source = "nativeLibraryDir",
+            )
+        }
+      }
+    }
+
+    // 2. For any library not extracted on disk (e.g. extractNativeLibs="false"),
+    //    scan base APK sourceDir and splitSourceDirs in supported ABI priority order.
+    val remaining = targetNames.filter { it !in resolved }
+    if (remaining.isNotEmpty() && supportedAbis.isNotEmpty() && apkPaths.isNotEmpty()) {
+      val supportedAbiSet = supportedAbis.toHashSet()
+      val remainingSet = remaining.toHashSet()
+      val hitsByLib = HashMap<String, MutableList<ApkLibHit>>()
+
+      for (apkPath in apkPaths) {
+        val apkFile = File(apkPath)
+        if (!apkFile.isFile) continue
+        runCatching {
+          ZipFile(apkFile).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+              val entry = entries.nextElement()
+              if (entry.isDirectory) continue
+              val name = entry.name
+              if (!name.startsWith("lib/")) continue
+              val parts = name.split('/')
+              if (parts.size != 3) continue
+              val abi = parts[1]
+              val libName = parts[2]
+              if (abi !in supportedAbiSet || libName !in remainingSet) continue
+              hitsByLib.getOrPut(libName) { mutableListOf() }.add(
+                ApkLibHit(
+                  abi = abi,
+                  apkName = apkFile.name,
+                  entryName = name,
+                  storedUncompressed = entry.method == ZipEntry.STORED,
+                )
+              )
+            }
+          }
+        }.onFailure { err ->
+          Log.w(TAG, "Unable to inspect APK archive '$apkPath': ${err.message}")
+        }
+      }
+
+      for (libName in remaining) {
+        val hits = hitsByLib[libName].orEmpty()
+        var chosen: ApkLibHit? = null
+        for (abi in supportedAbis) {
+          chosen = hits.firstOrNull { it.abi == abi }
+          if (chosen != null) break
+        }
+        if (chosen != null) {
+          resolved[libName] =
+            NativeLibLocation(
+              libraryName = libName,
+              found = true,
+              source = "apk:${chosen.apkName}!${chosen.entryName}",
+              abi = chosen.abi,
+              storedUncompressed = chosen.storedUncompressed,
+            )
+        }
+      }
+    }
+
+    for (name in targetNames) {
+      if (name !in resolved) {
+        resolved[name] = NativeLibLocation(libraryName = name, found = false, source = "missing")
+      }
+    }
+
+    val nodeLoc = resolved.getValue(NODE_LIB_NAME)
+    val bridgeLoc = resolved.getValue(BRIDGE_LIB_NAME)
+    val cppLoc = resolved.getValue(LIBCPP_LIB_NAME)
+    val abiCompatible =
+      nodeLoc.abi.isEmpty() || bridgeLoc.abi.isEmpty() || nodeLoc.abi == bridgeLoc.abi
+    val hasBundledPair = nodeLoc.found && bridgeLoc.found && abiCompatible
+    val resolvedAbi = nodeLoc.abi.ifEmpty { bridgeLoc.abi }
+    val diagnostics =
+      buildString {
+        append(listOf(nodeLoc, bridgeLoc, cppLoc).joinToString(", ") { it.describe() })
+        if (nodeLoc.found && bridgeLoc.found && !abiCompatible) {
+          append(" [ABI_MISMATCH: node=${nodeLoc.abi}, bridge=${bridgeLoc.abi}]")
+        }
+      }
+
+    return BundledLibrariesReport(
+      libNode = nodeLoc,
+      jniBridge = bridgeLoc,
+      libCppShared = cppLoc,
+      hasBundledPair = hasBundledPair,
+      resolvedAbi = resolvedAbi,
+      diagnosticsSummary = diagnostics,
+    )
+  }
+
   fun inspectRuntime(context: Context): RuntimeCheckResult {
-    val nativeDir = File(context.applicationInfo.nativeLibraryDir ?: "")
-    val bundledLibNode = File(nativeDir, NODE_LIB_NAME).exists()
-    val bundledBridge = File(nativeDir, BRIDGE_LIB_NAME).exists()
-    val hasBundled = bundledLibNode && bundledBridge
+    val bundled = locateBundledLibraries(context)
+    val bundledLibNode = bundled.libNode.found
+    val bundledBridge = bundled.jniBridge.found
+    val hasBundled = bundled.hasBundledPair
 
     val layout = WhatsAppKeystoreManager.ensureStorageLayout(context)
     val privateLibNode = findLibraryInDir(layout.runtimeDir, NODE_LIB_NAME) != null
@@ -60,23 +231,27 @@ object WhatsAppNodeBridge {
       File(layout.engineDir, "node_modules/@whiskeysockets/baileys").exists()
     val hasNodeModules = hasAssetModules || hasPrivateModules
 
-    val isApi29Plus = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+    val isApi29Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
     val nativeReady = if (isApi29Plus) hasBundled else (hasLibNode && hasBridge)
     val available = nativeReady && hasAssets && hasNodeModules
+    val diag = bundled.diagnosticsSummary
     val message =
       when {
-        hasBundled && hasAssets && hasNodeModules -> "Embedded Node.js runtime and wa-toolkit ready."
+        hasBundled && hasAssets && hasNodeModules ->
+          "Embedded Node.js runtime and wa-toolkit ready. ($diag)"
         hasPrivate && !hasBundled && isApi29Plus ->
-          "Android 10+ requires libnode.so and libwa_node_bridge.so packaged inside the APK (W^X blocks loading downloaded .so files). Install a runtime-enabled APK release."
+          "Android 10+ requires libnode.so and libwa_node_bridge.so packaged inside the APK (W^X blocks loading downloaded .so files). Install a runtime-enabled APK release. ($diag)"
         hasPrivate && hasAssets && hasNodeModules ->
           "Runtime package installed in private storage."
         hasBundled && !hasNodeModules ->
-          "Native Node.js runtime is packaged in this APK. Tap Install to download wa-toolkit JavaScript dependencies."
+          "Native Node.js runtime is packaged in this APK. Tap Install to download wa-toolkit JavaScript dependencies. ($diag)"
+        bundledLibNode && bundledBridge && !hasBundled ->
+          "Packaged libnode.so and libwa_node_bridge.so use mismatched ABIs. ($diag)"
         !hasLibNode || !hasBridge ->
           if (isApi29Plus) {
-            "This APK does not package the arm64-v8a Node.js runtime (libnode.so + libwa_node_bridge.so). Install a runtime-enabled APK built after publishing wa-runtime-*."
+            "This APK does not package the arm64-v8a Node.js runtime (libnode.so + libwa_node_bridge.so). Install a runtime-enabled APK built after publishing wa-runtime-*. ($diag)"
           } else {
-            "Install the local WhatsApp runtime (libnode.so + JNI bridge) to enable WhatsApp connectivity on this device."
+            "Install the local WhatsApp runtime (libnode.so + JNI bridge) to enable WhatsApp connectivity on this device. ($diag)"
           }
         else -> "wa-toolkit engine assets are missing."
       }
@@ -90,6 +265,11 @@ object WhatsAppNodeBridge {
       hasBundledNativeLibs = hasBundled,
       hasPrivateNativeLibs = hasPrivate,
       detailMessage = message,
+      hasLibCppShared = bundled.libCppShared.found,
+      libNodeLocation = bundled.libNode.describe(),
+      jniBridgeLocation = bundled.jniBridge.describe(),
+      libCppLocation = bundled.libCppShared.describe(),
+      nativeLibDiagnostics = diag,
     )
   }
 
@@ -149,12 +329,17 @@ object WhatsAppNodeBridge {
     }
     if (!check.hasBundledNativeLibs) {
       started.set(false)
-      return false to "Native libraries must be packaged inside the APK native library directory (lib/arm64-v8a/) to load safely via System.loadLibrary()."
+      return false to "Native libraries must be packaged inside the APK native library directory (lib/arm64-v8a/) to load safely via System.loadLibrary(). (${check.nativeLibDiagnostics})"
     }
     return try {
       if (!bridgeLoaded) {
-        val nativeDir = File(context.applicationInfo.nativeLibraryDir ?: "")
-        if (File(nativeDir, "libc++_shared.so").exists()) {
+        val bundled = locateBundledLibraries(context)
+        Log.i(TAG, "Loading bundled WhatsApp native libs: ${bundled.diagnosticsSummary}")
+        val libCppAbiOk =
+          bundled.libCppShared.abi.isEmpty() ||
+            bundled.resolvedAbi.isEmpty() ||
+            bundled.libCppShared.abi == bundled.resolvedAbi
+        if (bundled.libCppShared.found && libCppAbiOk) {
           System.loadLibrary("c++_shared")
         }
         System.loadLibrary("node")
