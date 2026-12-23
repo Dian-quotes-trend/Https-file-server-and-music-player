@@ -134,9 +134,9 @@ jobs:
           PYTHON_BIN: ${{ steps.setup-python.outputs.python-path }}
         run: |
           CLEAN_VER="${NVER#v}"
-          NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
-          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
-          API_LEVEL=24
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          ANDROID_API_LEVEL=24
           SRC_WORK="$RUNNER_TEMP/node-build"
           mkdir -p "$SRC_WORK"
           cd "$SRC_WORK"
@@ -149,22 +149,78 @@ jobs:
           tar -xf "$TARBALL"
           cd "node-v${CLEAN_VER}"
 
+          # Reproduce android_configure.py's required Android environment explicitly because
+          # Node.js v22.14.0's ./android-configure helper omits --shared (required for libnode.so),
+          # does not accept extra flags (--without-intl/--without-npm/--without-corepack), and
+          # discards the exit code of os.system("./configure ...").
           export PATH="$TOOLCHAIN/bin:$PATH"
           export PYTHON="$PYTHON_BIN"
-          export CC="$TOOLCHAIN/bin/aarch64-linux-android${API_LEVEL}-clang"
-          export CXX="$TOOLCHAIN/bin/aarch64-linux-android${API_LEVEL}-clang++"
+          export CC="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
+          export CXX="$TOOLCHAIN/bin/aarch64-linux-android${ANDROID_API_LEVEL}-clang++"
           export AR="$TOOLCHAIN/bin/llvm-ar"
           export RANLIB="$TOOLCHAIN/bin/llvm-ranlib"
+          export LINK="$CXX"
           export CC_host="gcc"
           export CXX_host="g++"
+          export AR_host="ar"
+          export LINK_host="g++"
           export LDFLAGS="-Wl,-z,max-page-size=16384"
+          export GYP_DEFINES="target_arch=arm64 v8_target_arch=arm64 android_target_arch=arm64 host_os=linux OS=android android_ndk_path=${ANDROID_NDK_HOME}"
+
+          # Early configuration diagnostics & strict fail-fast checks
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          echo "ANDROID_API_LEVEL=$ANDROID_API_LEVEL"
+          "$PYTHON_BIN" --version
+          echo "CC=$CC"
+          echo "CXX=$CXX"
+          echo "GYP_DEFINES=$GYP_DEFINES"
+
+          if [ ! -d "$ANDROID_NDK_HOME" ] || [ -z "$(ls -A "$ANDROID_NDK_HOME" 2>/dev/null)" ]; then
+            echo "::error::Android NDK directory is missing or empty: $ANDROID_NDK_HOME"
+            exit 1
+          fi
+          if [ ! -d "$TOOLCHAIN/bin" ]; then
+            echo "::error::Android LLVM toolchain directory not found: $TOOLCHAIN/bin"
+            exit 1
+          fi
+          if [ ! -x "$CC" ]; then
+            echo "::error::ARM64 Android C compiler missing or not executable: $CC"
+            exit 1
+          fi
+          if [ ! -x "$CXX" ]; then
+            echo "::error::ARM64 Android C++ compiler missing or not executable: $CXX"
+            exit 1
+          fi
+          case " $GYP_DEFINES " in
+            *" android_ndk_path=${ANDROID_NDK_HOME} "* ) ;;
+            * ) echo "::error::GYP_DEFINES missing android_ndk_path=${ANDROID_NDK_HOME}"; exit 1 ;;
+          esac
+
+          # Prevent V8's Linux-x64 -> ARM64 simulator trap handler from triggering
+          # `#error "The V8 trap handler should not be enabled on Android"` in trap-handler.h.
+          "$PYTHON_BIN" - <<'PY'
+          path = "deps/v8/src/trap-handler/trap-handler.h"
+          with open(path, "r", encoding="utf-8") as f:
+              src = f.read()
+          old = "(V8_OS_LINUX || V8_OS_DARWIN || V8_OS_WIN) &&"
+          new = "((V8_OS_LINUX && !V8_OS_ANDROID) || V8_OS_DARWIN || V8_OS_WIN) &&"
+          if new in src:
+              print("trap-handler.h already excludes V8_OS_ANDROID")
+          elif old in src:
+              src = src.replace(old, new, 1)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(src)
+              print("Patched trap-handler.h to exclude V8_OS_ANDROID for x64->arm64 cross-compile")
+          else:
+              print("Note: trap-handler.h pattern not matched; continuing without modifying it")
+          PY
 
           echo "Invoking Node.js configure with: $PYTHON_BIN"
-          "$PYTHON_BIN" --version
           "$PYTHON_BIN" ./configure \
             --shared \
             --dest-os=android \
             --dest-cpu=arm64 \
+            --openssl-no-asm \
             --cross-compiling \
             --without-intl \
             --without-npm \
@@ -184,6 +240,8 @@ jobs:
           LIBNODE="$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libnode.so"
           file "$LIBNODE"
           file "$LIBNODE" | grep -q "ELF 64-bit LSB shared object, ARM aarch64"
+          echo "Shared library dependencies (DT_NEEDED):"
+          readelf -d "$LIBNODE" | grep NEEDED || true
           nm -D --defined-only "$LIBNODE" | grep -q "_ZN4node5StartEiPPc" || {
             echo "::error::libnode.so does not export node::Start(int, char**) (_ZN4node5StartEiPPc)."
             exit 1
