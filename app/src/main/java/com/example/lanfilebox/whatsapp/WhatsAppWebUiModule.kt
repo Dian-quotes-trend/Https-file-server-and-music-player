@@ -225,6 +225,42 @@ object WhatsAppWebUiModule {
     margin-bottom: 16px;
     font-size: 13px;
   }
+  .wmd-update-banner {
+    background-color: #f0fdf4;
+    border: 1px solid #86efac;
+    color: #14532d;
+    border-radius: 12px;
+    padding: 14px;
+    margin-bottom: 16px;
+    font-size: 13px;
+  }
+  .wmd-prog-track {
+    width: 100%;
+    height: 12px;
+    background-color: #e2e8f0;
+    border-radius: 6px;
+    overflow: hidden;
+    margin: 10px 0 8px 0;
+  }
+  .wmd-prog-fill {
+    height: 12px;
+    width: 0%;
+    background-color: #22c55e;
+  }
+  .wmd-step-tbl {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 8px;
+  }
+  .wmd-step-tbl td {
+    padding: 5px 0;
+    font-size: 12px;
+    border-top: 1px solid #f1f5f9;
+  }
+  .wmd-step-ok { color: #16a34a; font-weight: bold; text-align: right; }
+  .wmd-step-act { color: #d97706; font-weight: bold; text-align: right; }
+  .wmd-step-err { color: #dc2626; font-weight: bold; text-align: right; }
+  .wmd-step-wait { color: #64748b; text-align: right; }
   .wmd-kpi-grid {
     display: table;
     width: 100%;
@@ -602,6 +638,35 @@ object WhatsAppWebUiModule {
         <div id="wmdPageDashboard" class="wmd-page">
           <h1 class="wmd-h1">Dashboard</h1>
           <p class="wmd-sub">Welcome back! Here's an overview of your local WhatsApp activity.</p>
+          <div id="wmdUpdateCard" class="wmd-update-banner" style="display:none;">
+            <div style="font-weight:bold;font-size:14px;margin-bottom:4px;">UPDATE AVAILABLE</div>
+            <div id="wmdUpdateText" style="margin-bottom:10px;"></div>
+            <button type="button" class="wmd-btn wmd-btn-green" id="wmdUpdateNowBtn">UPDATE NOW</button>
+            <button type="button" class="wmd-btn" id="wmdUpdateLaterBtn">LATER</button>
+          </div>
+
+          <div id="wmdNotInstalledCard" class="wmd-card" style="display:none;">
+            <div id="wmdNotInstalledTitle" style="font-size:16px;font-weight:bold;color:#0f172a;margin-bottom:6px;">WHATSAPP ENGINE NOT INSTALLED</div>
+            <div style="font-size:13px;color:#64748b;margin-bottom:10px;">Install the local WhatsApp runtime to enable WhatsApp connectivity on this device.</div>
+            <div id="wmdDeviceMetaLine" style="font-size:12px;color:#475569;font-family:monospace;margin-bottom:10px;"></div>
+            <div id="wmdInstallErrorBox" class="wmd-runtime-banner" style="display:none;background-color:#fef2f2;border-color:#fca5a5;color:#991b1b;"></div>
+            <button type="button" class="wmd-btn wmd-btn-green" id="wmdInstallStartBtn">INSTALL &amp; START</button>
+          </div>
+
+          <div id="wmdProgressCard" class="wmd-card" style="display:none;">
+            <table style="width:100%;"><tr>
+              <td style="font-size:15px;font-weight:bold;">WHATSAPP ENGINE SETUP</td>
+              <td id="wmdProgPctLabel" style="text-align:right;font-family:monospace;font-weight:bold;color:#16a34a;">[ 0% ]</td>
+            </tr></table>
+            <div id="wmdProgOpLabel" style="font-size:13px;color:#64748b;margin-top:4px;">Preparing…</div>
+            <div class="wmd-prog-track"><div class="wmd-prog-fill" id="wmdProgFill"></div></div>
+            <div id="wmdProgBytesLabel" style="font-size:11px;color:#64748b;font-family:monospace;"></div>
+            <table class="wmd-step-tbl" id="wmdProgStepsTbl"></table>
+            <div style="margin-top:10px;">
+              <button type="button" class="wmd-btn wmd-btn-danger" id="wmdCancelSetupBtn">Cancel Setup</button>
+            </div>
+          </div>
+
           <div id="wmdRuntimeBannerDash" class="wmd-runtime-banner" style="display:none;"></div>
 
           <div class="wmd-kpi-grid">
@@ -651,10 +716,15 @@ object WhatsAppWebUiModule {
             </div>
           </div>
 
-          <div class="wmd-card">
-            <div style="font-size:15px;font-weight:bold;margin-bottom:10px;">Quick Actions</div>
-            <button type="button" class="wmd-btn wmd-btn-green" id="wmdDashStartBtn">Start Engine</button>
-            <button type="button" class="wmd-btn" id="wmdDashStopBtn">Stop Engine</button>
+          <div class="wmd-card" id="wmdQuickActionsCard">
+            <div style="font-size:15px;font-weight:bold;margin-bottom:8px;">Engine Console &amp; Quick Actions</div>
+            <div id="wmdEngineVersionMeta" style="font-size:12px;color:#64748b;font-family:monospace;margin-bottom:10px;"></div>
+            <button type="button" class="wmd-btn wmd-btn-green" id="wmdDashStartBtn">START WHATSAPP ENGINE</button>
+            <button type="button" class="wmd-btn" id="wmdDashStopBtn">STOP ENGINE</button>
+            <button type="button" class="wmd-btn" id="wmdDashRestartBtn">RESTART ENGINE</button>
+            <button type="button" class="wmd-btn" id="wmdDashHealthBtn">CHECK HEALTH</button>
+            <button type="button" class="wmd-btn" id="wmdDashRepairBtn">REPAIR</button>
+            <button type="button" class="wmd-btn" id="wmdDashUpdatesBtn">CHECK UPDATES</button>
             <button type="button" class="wmd-btn" id="wmdDashPairBtn">Link Device</button>
             <button type="button" class="wmd-btn" id="wmdDashSyncBtn">Sync Contacts</button>
             <button type="button" class="wmd-btn" id="wmdDashRefreshBtn">Refresh</button>
@@ -777,7 +847,8 @@ object WhatsAppWebUiModule {
                 </div>
                 <div id="wmdQrDisplayBox" class="wmd-status-box" style="display:none;"></div>
                 <div style="border-top:1px solid #e2e8f0;padding-top:12px;margin-top:8px;">
-                  <div style="font-size:13px;font-weight:bold;margin-bottom:6px;">Phone-Number Pairing Code</div>
+                  <div style="font-size:13px;font-weight:bold;margin-bottom:4px;">Phone-Number Pairing Code</div>
+                  <div style="font-size:12px;color:#64748b;margin-bottom:6px;">Wait a few seconds after starting the engine until status says Waiting for QR/link before tapping Get Code.</div>
                   <table style="width:100%;">
                     <tr>
                       <td><input type="text" id="wmdPairNumberInput" class="wmd-input" placeholder="e.g. 256754851585"></td>
@@ -995,6 +1066,84 @@ object WhatsAppWebUiModule {
           "<strong>Disk usage:</strong> " + formatBytes(d.privateStorageBytes || 0) + "<br>" +
           "<strong>Message limit per chat:</strong> 300";
       }
+
+      /* Render Self-Installing Engine Manager State */
+      var em = d.engineManager || null;
+      var notInstCard = el("wmdNotInstalledCard");
+      var progCard = el("wmdProgressCard");
+      var updCard = el("wmdUpdateCard");
+      if (em) {
+        var st = em.state || "NOT_INSTALLED";
+        var isProv = (st === "CHECKING_DEVICE" || st === "DOWNLOADING_RUNTIME" || st === "DOWNLOADING_DEPENDENCIES" || st === "VERIFYING_DOWNLOADS" || st === "INSTALLING" || st === "VERIFYING_INSTALLATION");
+        var isMissing = (st === "NOT_INSTALLED" || st === "RUNTIME_MISSING" || (st === "INSTALLATION_FAILED" && !d.runtimeAvailable));
+        if (updCard) {
+          if (em.updateAvailable && !isProv) {
+            updCard.style.display = "block";
+            if (el("wmdUpdateText")) {
+              el("wmdUpdateText").innerHTML = "Current: " + escapeHtml(em.installedVersion || "none") + " &rarr; New: <strong>" + escapeHtml(em.updateVersion || "") + "</strong> (Node " + escapeHtml(em.updateNodeVersion || "20+") + ")";
+            }
+          } else {
+            updCard.style.display = "none";
+          }
+        }
+        if (progCard) {
+          progCard.style.display = isProv ? "block" : "none";
+          if (isProv) {
+            var pct = em.progressPercent || 0;
+            if (el("wmdProgPctLabel")) { el("wmdProgPctLabel").innerHTML = "[ " + String(pct) + "% ]"; }
+            if (el("wmdProgOpLabel")) { el("wmdProgOpLabel").innerHTML = escapeHtml(em.currentOperation || "Installing…"); }
+            if (el("wmdProgFill")) { el("wmdProgFill").style.width = String(pct) + "%"; }
+            if (el("wmdProgBytesLabel")) {
+              el("wmdProgBytesLabel").innerHTML = (em.totalBytes > 0) ? (formatBytes(em.downloadedBytes || 0) + " / " + formatBytes(em.totalBytes)) : "";
+            }
+            var stepsArr = em.steps || [];
+            var sHtml = "";
+            var si;
+            for (si = 0; si < stepsArr.length; si++) {
+              var sObj = stepsArr[si];
+              var sCls = "wmd-step-wait";
+              var sTxt = "Waiting…";
+              if (sObj.status === "DONE") { sCls = "wmd-step-ok"; sTxt = sObj.detail || "Done"; }
+              else if (sObj.status === "ACTIVE") { sCls = "wmd-step-act"; sTxt = sObj.detail || "Working…"; }
+              else if (sObj.status === "FAILED") { sCls = "wmd-step-err"; sTxt = sObj.detail || "Failed"; }
+              sHtml += '<tr><td>' + escapeHtml(sObj.label || "") + '</td><td class="' + sCls + '">' + escapeHtml(sTxt) + '</td></tr>';
+            }
+            if (el("wmdProgStepsTbl")) { el("wmdProgStepsTbl").innerHTML = sHtml; }
+          }
+        }
+        if (notInstCard) {
+          notInstCard.style.display = (isMissing && !isProv) ? "block" : "none";
+          if (el("wmdNotInstalledTitle")) {
+            el("wmdNotInstalledTitle").innerHTML = (st === "INSTALLATION_FAILED") ? "INSTALLATION FAILED" : "WHATSAPP ENGINE NOT INSTALLED";
+          }
+          if (el("wmdInstallStartBtn")) {
+            el("wmdInstallStartBtn").innerHTML = (st === "INSTALLATION_FAILED") ? "RETRY INSTALLATION" : "INSTALL &amp; START";
+          }
+          if (el("wmdDeviceMetaLine")) {
+            el("wmdDeviceMetaLine").innerHTML = "ABI: " + escapeHtml(em.deviceAbi || "unknown") + (em.abiSupported ? " (supported)" : " (unsupported)") + " | Free: " + formatBytes(em.freeStorageBytes || 0);
+          }
+          var errBox = el("wmdInstallErrorBox");
+          if (errBox) {
+            if (em.errorMessage) {
+              errBox.style.display = "block";
+              errBox.innerHTML = "<strong>" + escapeHtml(em.errorCode || "ERROR") + ":</strong> " + escapeHtml(em.errorMessage);
+            } else {
+              errBox.style.display = "none";
+            }
+          }
+        }
+        if (el("wmdEngineVersionMeta")) {
+          el("wmdEngineVersionMeta").innerHTML =
+            "Node: " + escapeHtml(em.nodeVersion || "—") +
+            " | Toolkit: " + escapeHtml(em.toolkitVersion || "1.0.0") +
+            " | Health: " + (em.lastHealthOk ? "Healthy" : "Unchecked") +
+            (em.uptimeMs > 0 ? (" | Uptime: " + String(Math.floor(em.uptimeMs / 1000)) + "s") : "");
+        }
+        if (em.runtimeWxNotice && banner) {
+          banner.style.display = "block";
+          banner.innerHTML = escapeHtml(em.runtimeWxNotice);
+        }
+      }
     }, function() {});
   }
 
@@ -1154,7 +1303,7 @@ object WhatsAppWebUiModule {
       var i;
       for (i = 0; i < list.length; i++) {
         var s = list[i];
-        html += '<div class="wmd-card"><strong>' + escapeHtml(s.fromMe ? "My Status" : (s.posterName || s.poster || "Contact")) + '</strong><div style="margin-top:6px;font-size:14px;color:#334155;">' + escapeHtml(s.text || ("[" + (s.type || "media") + "]")) + '</div></div>';
+        html += '<div class="wmd-card"><strong>' + escapeHtml(s.fromMe ? "My Status" : (s.fromName || s.posterName || s.poster || "Contact")) + '</strong><div style="margin-top:6px;font-size:14px;color:#334155;">' + escapeHtml(s.text || ("[" + (s.type || "media") + "]")) + '</div></div>';
       }
       wrap.innerHTML = html;
     }, function() {
@@ -1185,6 +1334,14 @@ object WhatsAppWebUiModule {
   if (el("wmdDashRefreshBtn")) { el("wmdDashRefreshBtn").onclick = function() { wmdLoadInfo(); }; }
   if (el("wmdDashStartBtn")) { el("wmdDashStartBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/start", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
   if (el("wmdDashStopBtn")) { el("wmdDashStopBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/stop", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
+  if (el("wmdDashRestartBtn")) { el("wmdDashRestartBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/restart", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
+  if (el("wmdDashHealthBtn")) { el("wmdDashHealthBtn").onclick = function() { xhrRequest("GET", "/api/wa/engine/health", null, null, function(t) { if (window.alert) { window.alert("Health OK: " + t); } wmdLoadInfo(); }, function(c, t) { if (window.alert) { window.alert(extractErrorText(t, "Health check failed (HTTP " + c + ").")); } wmdLoadInfo(); }); }; }
+  if (el("wmdDashRepairBtn")) { el("wmdDashRepairBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/repair", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
+  if (el("wmdDashUpdatesBtn")) { el("wmdDashUpdatesBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/check-updates", "{}", "application/json", function() { wmdLoadInfo(); }, function(c, t) { if (window.alert) { window.alert(extractErrorText(t, "Update check failed (HTTP " + c + ").")); } }); }; }
+  if (el("wmdInstallStartBtn")) { el("wmdInstallStartBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/install", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
+  if (el("wmdCancelSetupBtn")) { el("wmdCancelSetupBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/cancel", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
+  if (el("wmdUpdateNowBtn")) { el("wmdUpdateNowBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/update", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
+  if (el("wmdUpdateLaterBtn")) { el("wmdUpdateLaterBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/update/dismiss", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
   if (el("wmdSetStartBtn")) { el("wmdSetStartBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/start", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
   if (el("wmdSetStopBtn")) { el("wmdSetStopBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/stop", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
   if (el("wmdSetQrBtn")) {

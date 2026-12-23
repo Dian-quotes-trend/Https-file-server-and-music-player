@@ -185,6 +185,12 @@ object WhatsAppApiClient {
   fun requestPairingCode(context: Context, number: String): Pair<Int, String> =
     requestJson(context, "POST", "/v1/pair", JSONObject().put("number", number).toString())
 
+  fun pauseEngine(context: Context): Pair<Int, String> =
+    requestJson(context, "POST", "/__android/pause", "{}")
+
+  fun resumeEngine(context: Context): Pair<Int, String> =
+    requestJson(context, "POST", "/__android/resume", "{}")
+
   fun logout(context: Context): Pair<Int, String> {
     val res = requestJson(context, "POST", "/v1/logout", JSONObject().put("confirm", true).toString())
     if (res.first in 200..299) {

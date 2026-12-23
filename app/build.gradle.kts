@@ -69,6 +69,23 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  // Package arm64-v8a native runtime whenever libnode.so is present.
+  // Compile libwa_node_bridge.so via CMake only if a prebuilt bridge isn't already supplied.
+  if (file("src/main/jniLibs/arm64-v8a/libnode.so").exists()) {
+    defaultConfig {
+      ndk {
+        abiFilters += "arm64-v8a"
+      }
+    }
+    if (!file("src/main/jniLibs/arm64-v8a/libwa_node_bridge.so").exists()) {
+      externalNativeBuild {
+        cmake {
+          path = file("src/main/cpp/CMakeLists.txt")
+          version = "3.22.1"
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

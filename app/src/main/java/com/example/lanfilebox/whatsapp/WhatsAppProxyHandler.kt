@@ -21,9 +21,10 @@ object WhatsAppProxyHandler {
   ): Pair<Int, String> {
     val sub = path.removePrefix("/api/wa")
     return when {
-      // Engine lifecycle & honest runtime diagnostics
+      // Engine lifecycle, self-installer & honest runtime diagnostics
       method == "GET" && sub == "/engine/info" -> {
         val check = WhatsAppNodeBridge.inspectRuntime(context)
+        val mgr = WhatsAppEngineManager.initialize(context)
         val snap = WhatsAppApiClient.state.value
         val storageBytes = WhatsAppKeystoreManager.computePrivateStorageBytes(context)
         200 to JSONObject()
@@ -33,6 +34,7 @@ object WhatsAppProxyHandler {
           .put("hasJniBridge", check.hasJniBridge)
           .put("hasToolkitAssets", check.hasToolkitAssets)
           .put("hasNodeModules", check.hasNodeModules)
+          .put("hasBundledNativeLibs", check.hasBundledNativeLibs)
           .put("runtimeMessage", check.detailMessage)
           .put("engineState", if (!check.available) "runtime_missing" else snap.engineState)
           .put("connectionState", snap.connectionState)
@@ -45,6 +47,7 @@ object WhatsAppProxyHandler {
           .put("startedAtMs", snap.startedAtMs)
           .put("privateStorageBytes", storageBytes)
           .put("loopbackPort", WhatsAppKeystoreManager.getLoopbackPort(context))
+          .put("engineManager", mgr.toJson())
           .put(
             "privacyDefaults",
             JSONObject()
@@ -58,21 +61,94 @@ object WhatsAppProxyHandler {
           )
           .toString()
       }
+      method == "POST" && sub == "/engine/install" -> {
+        val ok = WhatsAppEngineManager.startInstallOrRepair(context, autoStart = true)
+        (if (ok) 202 else 409) to JSONObject()
+          .put("ok", ok)
+          .put("message", if (ok) "WhatsApp engine setup started." else "Installation already in progress.")
+          .put("engineManager", WhatsAppEngineManager.snapshot.value.toJson())
+          .toString()
+      }
+      method == "POST" && sub == "/engine/cancel" -> {
+        WhatsAppEngineManager.cancelActiveOperation(context)
+        200 to JSONObject()
+          .put("ok", true)
+          .put("engineManager", WhatsAppEngineManager.snapshot.value.toJson())
+          .toString()
+      }
+      method == "POST" && sub == "/engine/repair" -> {
+        val ok = WhatsAppEngineManager.startInstallOrRepair(context, isRepair = true, autoStart = false)
+        (if (ok) 202 else 409) to JSONObject()
+          .put("ok", ok)
+          .put("message", if (ok) "Repair started." else "Operation already in progress.")
+          .put("engineManager", WhatsAppEngineManager.snapshot.value.toJson())
+          .toString()
+      }
+      method == "POST" && sub == "/engine/check-updates" -> {
+        val res = WhatsAppEngineManager.checkForUpdates(context)
+        res.fold(
+          onSuccess = { upd ->
+            200 to JSONObject()
+              .put("ok", true)
+              .put("updateAvailable", upd != null)
+              .put("engineManager", WhatsAppEngineManager.snapshot.value.toJson())
+              .toString()
+          },
+          onFailure = { err ->
+            503 to JSONObject()
+              .put("ok", false)
+              .put("error", JSONObject().put("code", "UPDATE_CHECK_FAILED").put("message", err.message ?: "Failed to check updates."))
+              .toString()
+          },
+        )
+      }
+      method == "POST" && sub == "/engine/update" -> {
+        val ok = WhatsAppEngineManager.startInstallOrRepair(context, isUpdate = true, autoStart = true)
+        (if (ok) 202 else 409) to JSONObject()
+          .put("ok", ok)
+          .put("engineManager", WhatsAppEngineManager.snapshot.value.toJson())
+          .toString()
+      }
+      method == "POST" && sub == "/engine/update/dismiss" -> {
+        WhatsAppEngineManager.dismissUpdate()
+        200 to JSONObject()
+          .put("ok", true)
+          .put("engineManager", WhatsAppEngineManager.snapshot.value.toJson())
+          .toString()
+      }
+      method == "GET" && sub == "/engine/health" -> {
+        val report = WhatsAppEngineManager.checkHealth(context)
+        (if (report.ok) 200 else 503) to JSONObject()
+          .put("ok", report.ok)
+          .put("loopbackPort", report.loopbackPort)
+          .put("runtimePresent", report.runtimePresent)
+          .put("depsPresent", report.depsPresent)
+          .put("bridgePresent", report.bridgePresent)
+          .put("apiResponsive", report.apiResponsive)
+          .put("nodeVersion", report.nodeVersion)
+          .put("toolkitVersion", report.toolkitVersion)
+          .put("uptimeMs", report.uptimeMs)
+          .put("detail", report.detail)
+          .toString()
+      }
       method == "POST" && sub == "/engine/start" -> {
-        val check = WhatsAppNodeBridge.inspectRuntime(context)
-        if (!check.available) {
+        val (ok, msg) = WhatsAppEngineManager.startEngine(context)
+        if (!ok) {
           503 to JSONObject()
             .put("ok", false)
-            .put("error", JSONObject().put("code", "RUNTIME_MISSING").put("message", check.detailMessage))
+            .put("error", JSONObject().put("code", WhatsAppEngineManager.snapshot.value.errorCode.ifBlank { "RUNTIME_MISSING" }).put("message", msg))
             .toString()
         } else {
-          WhatsAppForegroundService.startService(context)
-          200 to JSONObject().put("ok", true).put("engineState", "starting").toString()
+          200 to JSONObject().put("ok", true).put("engineState", "starting").put("message", msg).toString()
         }
       }
       method == "POST" && sub == "/engine/stop" -> {
-        WhatsAppForegroundService.stopService(context)
+        WhatsAppEngineManager.stopEngine(context)
         200 to JSONObject().put("ok", true).put("engineState", "stopped").toString()
+      }
+      method == "POST" && sub == "/engine/restart" -> {
+        val (ok, msg) = WhatsAppEngineManager.restartEngine(context)
+        (if (ok) 200 else 503) to JSONObject().put("ok", ok).put("message", msg).toString()
       }
 
       // Incremental event poll feed for legacy browsers (iPad 2 Safari compatible)

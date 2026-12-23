@@ -82,45 +82,7 @@ fun WhatsAppTabScreen(
       onSelect = { subTab = it },
     )
 
-    if (!uiState.bridge.runtimeAvailable) {
-      OutlinedCard(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.outlinedCardColors(
-          containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.25f)
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
-        modifier = Modifier.fillMaxWidth().testTag("wa_runtime_missing_banner"),
-      ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(14.dp),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-          verticalAlignment = Alignment.Top,
-        ) {
-          Icon(
-            imageVector = Icons.Outlined.WarningAmber,
-            contentDescription = "Runtime not bundled",
-            tint = MaterialTheme.colorScheme.tertiary,
-            modifier = Modifier.size(22.dp),
-          )
-          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-              text = "Embedded Node.js Runtime Not Bundled",
-              style = MaterialTheme.typography.titleSmall,
-              fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-              text = uiState.bridge.runtimeMessage.ifBlank {
-                "Place a 16 KB aligned arm64-v8a Node.js 20+/24+ libnode.so and compile the JNI bridge via NDK r27+. See docs/WHATSAPP_RUNTIME_SETUP.md."
-              },
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-          }
-        }
-      }
-    }
-
-    if (uiState.statusMessage.isNotBlank() && uiState.bridge.runtimeAvailable) {
+    if (uiState.statusMessage.isNotBlank()) {
       Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -142,66 +104,26 @@ fun WhatsAppTabScreen(
       when (subTab) {
         WaSubTab.DASHBOARD -> {
           item {
-            OutlinedCard(
-              shape = RoundedCornerShape(18.dp),
-              colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-              modifier = Modifier.fillMaxWidth().testTag("wa_dashboard_card"),
-            ) {
-              Column(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-              ) {
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.SpaceBetween,
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Text("Local WhatsApp Engine", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                  Text(
-                    text = uiState.bridge.engineState.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.primary,
-                  )
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                WaMetaRow("Loopback API", "127.0.0.1:${uiState.loopbackPort}")
-                WaMetaRow("Connection", uiState.bridge.connectionState)
-                WaMetaRow("Phone", uiState.bridge.phoneNumber.ifBlank { "Not linked" })
-                WaMetaRow("Contacts", "${uiState.bridge.contactsSaved} saved / ${uiState.bridge.contactsTotal} total")
-                WaMetaRow("Active Chats", "${uiState.bridge.chatsTotal}")
-                WaMetaRow("Statuses (24h)", "${uiState.bridge.statusesTotal}")
-                WaMetaRow("Scope", "Personal chats only (no groups/channels)")
-                Row(
-                  modifier = Modifier.fillMaxWidth(),
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  Button(
-                    onClick = { viewModel.startEngine() },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("wa_start_engine_btn"),
-                  ) {
-                    Icon(Icons.Outlined.PlayArrow, contentDescription = "Start engine", modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Start")
-                  }
-                  OutlinedButton(
-                    onClick = { viewModel.stopEngine() },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("wa_stop_engine_btn"),
-                  ) {
-                    Icon(Icons.Outlined.Stop, contentDescription = "Stop engine", modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Stop")
-                  }
-                  IconButton(
-                    onClick = { viewModel.refreshAllData() },
-                    modifier = Modifier.testTag("wa_refresh_btn"),
-                  ) {
-                    Icon(Icons.Outlined.Refresh, contentDescription = "Refresh WhatsApp status")
-                  }
-                }
-              }
-            }
+            WhatsAppEngineProvisionCard(
+              engine = uiState.engine,
+              bridge = uiState.bridge,
+              loopbackPort = uiState.loopbackPort,
+              onInstallAndStart = { viewModel.installAndStart() },
+              onCancel = { viewModel.cancelInstall() },
+              onRetry = { viewModel.retryInstall() },
+              onStart = { viewModel.startEngine() },
+              onStop = { viewModel.stopEngine() },
+              onRestart = { viewModel.restartEngine() },
+              onCheckHealth = { viewModel.checkHealth() },
+              onRepair = { viewModel.repairInstallation() },
+              onCheckUpdates = { viewModel.checkForUpdates() },
+              onUpdateNow = { viewModel.updateNow() },
+              onDismissUpdate = { viewModel.dismissUpdate() },
+              onRefresh = {
+                viewModel.refreshRuntimeInfo()
+                viewModel.refreshAllData()
+              },
+            )
           }
           item {
             OutlinedCard(
@@ -273,6 +195,11 @@ fun WhatsAppTabScreen(
                     modifier = Modifier.weight(1f).testTag("wa_pair_phone_input"),
                   )
                 }
+                Text(
+                  text = "Wait a few seconds after starting the engine until status reaches QR / Waiting for link before requesting a code.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Button(
                   onClick = { viewModel.requestPairingCode(cc, phone) },
                   modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("wa_request_pair_btn"),

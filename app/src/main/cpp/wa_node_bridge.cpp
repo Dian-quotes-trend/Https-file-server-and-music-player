@@ -45,7 +45,7 @@ Java_com_example_lanfilebox_whatsapp_WhatsAppNodeBridge_nativeStartNode(
   std::vector<char> buf1(arg1.begin(), arg1.end());
   buf1.push_back('\0');
 
-  char* argv[] = { buf0.data(), buf1.data() };
+  char* argv[] = { buf0.data(), buf1.data(), nullptr };
   LOGI("Starting embedded Node.js runtime on 127.0.0.1:%d", port);
 
   env->ReleaseStringUTFChars(entryScript, scriptC);

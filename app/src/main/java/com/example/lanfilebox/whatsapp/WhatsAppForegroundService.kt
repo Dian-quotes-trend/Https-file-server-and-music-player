@@ -97,7 +97,8 @@ class WhatsAppForegroundService : Service() {
           lastError = check.detailMessage,
         )
       }
-      updateNotification("WhatsApp runtime not bundled (setup required)")
+      WhatsAppEngineManager.syncRuntimeStatusFromService("runtime_missing", check.detailMessage)
+      updateNotification("WhatsApp runtime not installed (setup required)")
       return
     }
 
@@ -112,11 +113,13 @@ class WhatsAppForegroundService : Service() {
         lastError = "",
       )
     }
+    WhatsAppEngineManager.syncRuntimeStatusFromService("starting", "")
     val (ok, msg) = WhatsAppNodeBridge.launchIfAvailable(applicationContext, port, apiKey)
     if (!ok) {
       WhatsAppApiClient.updateEngineState {
         it.copy(engineState = "error", lastError = msg)
       }
+      WhatsAppEngineManager.syncRuntimeStatusFromService("error", msg)
       updateNotification("WhatsApp engine error")
       return
     }
@@ -139,7 +142,15 @@ class WhatsAppForegroundService : Service() {
         if (ready && instanceRunning) {
           WhatsAppApiClient.fetchStatus(applicationContext)
           WhatsAppApiClient.startSse(applicationContext)
+          WhatsAppEngineManager.syncRuntimeStatusFromService("running", "")
           updateNotification("Local WhatsApp engine active on 127.0.0.1:$port")
+        } else if (instanceRunning) {
+          val err = "Local API health check timed out on 127.0.0.1:$port."
+          WhatsAppApiClient.updateEngineState {
+            it.copy(engineState = "error", lastError = err)
+          }
+          WhatsAppEngineManager.syncRuntimeStatusFromService("error", err)
+          updateNotification("WhatsApp engine health check failed")
         }
       },
       "wa-health-wait",
@@ -171,12 +182,16 @@ class WhatsAppForegroundService : Service() {
     instanceRunning = false
     unregisterNetworkWatcher()
     WhatsAppApiClient.stopSse()
+    if (WhatsAppNodeBridge.isNodeProcessLaunched()) {
+      Thread({ runCatching { WhatsAppApiClient.pauseEngine(applicationContext) } }, "wa-pause").start()
+    }
     WhatsAppApiClient.updateEngineState {
       it.copy(
         engineState = "stopped",
         sseConnected = false,
       )
     }
+    WhatsAppEngineManager.syncRuntimeStatusFromService("stopped", "")
   }
 
   override fun onDestroy() {

@@ -1,0 +1,899 @@
+package com.example.lanfilebox.whatsapp
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.StatFs
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import org.json.JSONObject
+
+/**
+ * Self-installing lifecycle & provisioning manager for the local WhatsApp Node.js 20+ engine.
+ *
+ * Uses a versioned runtime manifest published through GitHub Releases, validates SHA-256
+ * checksums before extraction, extracts safely into app-private storage, swaps atomically
+ * with automatic rollback on failure, and NEVER deletes auth/, store/, or media/.
+ *
+ * Note on Android 10+ (API 29+): SELinux W^X forbids dlopen() of .so libraries from writable
+ * app data directories. Bundled APK nativeLibraryDir libs load cleanly via System.loadLibrary();
+ * downloaded .so packages are verified honestly and report an actionable notice when W^X applies.
+ */
+object WhatsAppEngineManager {
+  const val DEFAULT_MANIFEST_URL =
+    "https://github.com/${WhatsAppArchiveVerifier.REPO_SLUG}/releases/latest/download/runtime-manifest.json"
+  private const val STATE_FILE_NAME = "state.json"
+  private const val EXTRA_STORAGE_BUFFER_BYTES = 32L * 1024L * 1024L
+  private const val MAX_REDIRECTS = 5
+  private const val CONNECT_TIMEOUT_MS = 10_000
+  private const val READ_TIMEOUT_MS = 30_000
+
+  private val _snapshot = MutableStateFlow(EngineManagerSnapshot())
+  val snapshot: StateFlow<EngineManagerSnapshot> = _snapshot.asStateFlow()
+
+  private val installingLock = AtomicBoolean(false)
+  private val cancelRequested = AtomicBoolean(false)
+  @Volatile private var activeWorker: Thread? = null
+
+  // Injectable overrides strictly for unit testing without live GitHub/WhatsApp servers.
+  @Volatile internal var testManifestUrlOverride: String? = null
+  @Volatile internal var testAllowInsecureLoopback: Boolean = false
+  @Volatile internal var testSupportedAbisOverride: Array<String>? = null
+  @Volatile internal var testFreeBytesOverride: Long? = null
+  @Volatile internal var testHasInternetOverride: Boolean? = null
+  @Volatile internal var testHealthCheckOverride: ((Context) -> Boolean)? = null
+  @Volatile internal var testStartEngineOverride: ((Context) -> Unit)? = null
+  @Volatile internal var testStopEngineOverride: ((Context) -> Unit)? = null
+
+  fun resetForTest() {
+    cancelRequested.set(true)
+    activeWorker?.interrupt()
+    activeWorker = null
+    installingLock.set(false)
+    cancelRequested.set(false)
+    testManifestUrlOverride = null
+    testAllowInsecureLoopback = false
+    testSupportedAbisOverride = null
+    testFreeBytesOverride = null
+    testHasInternetOverride = null
+    testHealthCheckOverride = null
+    testStartEngineOverride = null
+    testStopEngineOverride = null
+    _snapshot.value = EngineManagerSnapshot()
+  }
+
+  fun initialize(context: Context): EngineManagerSnapshot {
+    val appCtx = context.applicationContext
+    val layout = WhatsAppKeystoreManager.ensureStorageLayout(appCtx)
+    val abi = detectPrimaryAbi()
+    val abiOk = isSupportedAbi(abi)
+    val freeBytes = queryFreeStorageBytes(layout.rootDir)
+    val persisted = loadPersistedRecord(layout.installationDir)
+    val check = WhatsAppNodeBridge.inspectRuntime(appCtx)
+    val wxNotice = computeWxNotice(check)
+
+    val effectiveInstalled =
+      when {
+        check.hasBundledNativeLibs && check.hasToolkitAssets && check.hasNodeModules -> {
+          persisted ?: InstalledRuntimeRecord(
+            runtimeVersion = "bundled",
+            nodeVersion = "20+",
+            toolkitVersion = "1.0.0",
+            abi = abi,
+            sha256 = "",
+            installedAtMs = System.currentTimeMillis(),
+            sourceMode = "bundled_apk",
+          )
+        }
+        check.available && persisted != null -> persisted
+        else -> null
+      }
+
+    val liveEngineState = WhatsAppApiClient.state.value.engineState
+    val nextState =
+      when {
+        installingLock.get() -> _snapshot.value.state
+        effectiveInstalled != null && liveEngineState == "running" -> EngineInstallState.RUNNING
+        effectiveInstalled != null && liveEngineState == "starting" -> EngineInstallState.STARTING
+        persisted != null && !check.available -> EngineInstallState.RUNTIME_MISSING
+        effectiveInstalled != null -> {
+          val dismissed = _snapshot.value.updateDismissedVersion
+          val upd = _snapshot.value.availableUpdate
+          if (upd != null && upd.runtimeVersion != dismissed &&
+            WhatsAppArchiveVerifier.compareVersions(effectiveInstalled.runtimeVersion, upd.runtimeVersion) < 0
+          ) {
+            EngineInstallState.UPDATE_AVAILABLE
+          } else {
+            EngineInstallState.READY
+          }
+        }
+        _snapshot.value.state == EngineInstallState.INSTALLATION_FAILED -> EngineInstallState.INSTALLATION_FAILED
+        else -> EngineInstallState.NOT_INSTALLED
+      }
+
+    _snapshot.update { cur ->
+      cur.copy(
+        state = nextState,
+        deviceAbi = abi,
+        abiSupported = abiOk,
+        freeStorageBytes = freeBytes,
+        installedRuntime = effectiveInstalled ?: persisted,
+        runtimeWxNotice = wxNotice,
+      )
+    }
+    return _snapshot.value
+  }
+
+  fun detectPrimaryAbi(): String {
+    val abis = testSupportedAbisOverride ?: Build.SUPPORTED_ABIS ?: emptyArray()
+    return abis.firstOrNull { it == RuntimeManifest.SUPPORTED_ABI } ?: abis.firstOrNull().orEmpty().ifBlank { "unknown" }
+  }
+
+  fun isSupportedAbi(abi: String): Boolean = abi == RuntimeManifest.SUPPORTED_ABI
+
+  fun queryFreeStorageBytes(dir: File): Long {
+    testFreeBytesOverride?.let { return it }
+    return runCatching {
+      val target = if (dir.exists()) dir else dir.parentFile ?: dir
+      val stat = StatFs(target.absolutePath)
+      stat.availableBlocksLong * stat.blockSizeLong
+    }.getOrDefault(0L)
+  }
+
+  fun hasInternetConnection(context: Context): Boolean {
+    testHasInternetOverride?.let { return it }
+    return runCatching {
+      val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
+      val net = cm.activeNetwork ?: return false
+      val caps = cm.getNetworkCapabilities(net) ?: return false
+      caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(false)
+  }
+
+  fun manifestUrl(): String = testManifestUrlOverride?.takeIf { it.isNotBlank() } ?: DEFAULT_MANIFEST_URL
+
+  fun startInstallOrRepair(
+    context: Context,
+    isRepair: Boolean = false,
+    isUpdate: Boolean = false,
+    autoStart: Boolean = true,
+  ): Boolean {
+    if (!installingLock.compareAndSet(false, true)) {
+      return false // Duplicate installation prevented
+    }
+    cancelRequested.set(false)
+    val appCtx = context.applicationContext
+    val worker =
+      Thread(
+        {
+          try {
+            executeProvisioningFlow(appCtx, isRepair = isRepair, isUpdate = isUpdate, autoStart = autoStart)
+          } finally {
+            installingLock.set(false)
+            activeWorker = null
+          }
+        },
+        "wa-engine-installer",
+      )
+    worker.isDaemon = true
+    activeWorker = worker
+    worker.start()
+    return true
+  }
+
+  fun cancelActiveOperation(context: Context) {
+    cancelRequested.set(true)
+    activeWorker?.interrupt()
+    val layout = WhatsAppKeystoreManager.ensureStorageLayout(context.applicationContext)
+    cleanupStagingAndPartials(layout)
+    val hasInstalled = loadPersistedRecord(layout.installationDir) != null && WhatsAppNodeBridge.inspectRuntime(context).available
+    _snapshot.update {
+      it.copy(
+        state = if (hasInstalled) EngineInstallState.READY else EngineInstallState.NOT_INSTALLED,
+        currentOperation = "Setup cancelled.",
+        progressPercent = 0,
+        canCancel = false,
+        canRetry = !hasInstalled,
+        errorCode = "CANCELLED",
+        errorMessage = "Installation cancelled. Partial staging files were cleaned up.",
+      )
+    }
+  }
+
+  fun checkForUpdates(context: Context): Result<RuntimeManifest?> {
+    val appCtx = context.applicationContext
+    if (!hasInternetConnection(appCtx)) {
+      return Result.failure(IllegalStateException("No internet connection available to check for updates."))
+    }
+    val manifestRes = fetchAndValidateManifest()
+    return manifestRes.map { manifest ->
+      val installed = loadPersistedRecord(WhatsAppKeystoreManager.ensureStorageLayout(appCtx).installationDir)
+      val newer =
+        installed == null ||
+          WhatsAppArchiveVerifier.compareVersions(installed.runtimeVersion, manifest.runtimeVersion) < 0
+      if (newer) {
+        _snapshot.update {
+          it.copy(
+            availableUpdate = manifest,
+            state = if (installed != null && it.state != EngineInstallState.RUNNING) {
+              EngineInstallState.UPDATE_AVAILABLE
+            } else {
+              it.state
+            },
+            currentOperation = "Update ${manifest.runtimeVersion} available (Node ${manifest.nodeVersion}).",
+          )
+        }
+        manifest
+      } else {
+        _snapshot.update {
+          it.copy(
+            availableUpdate = null,
+            currentOperation = "WhatsApp engine is up to date (${installed.runtimeVersion}).",
+          )
+        }
+        null
+      }
+    }
+  }
+
+  fun dismissUpdate() {
+    _snapshot.update { cur ->
+      val dismissed = cur.availableUpdate?.runtimeVersion.orEmpty()
+      val next =
+        if (cur.state == EngineInstallState.UPDATE_AVAILABLE && cur.installedRuntime != null) {
+          EngineInstallState.READY
+        } else {
+          cur.state
+        }
+      cur.copy(updateDismissedVersion = dismissed, state = next)
+    }
+  }
+
+  fun startEngine(context: Context): Pair<Boolean, String> {
+    val appCtx = context.applicationContext
+    val check = WhatsAppNodeBridge.inspectRuntime(appCtx)
+    if (!check.available) {
+      _snapshot.update {
+        it.copy(
+          state = EngineInstallState.RUNTIME_MISSING,
+          errorCode = "RUNTIME_MISSING",
+          errorMessage = check.detailMessage,
+          canRetry = true,
+        )
+      }
+      return false to check.detailMessage
+    }
+    val wxNotice = computeWxNotice(check)
+    if (wxNotice.isNotBlank() && !check.hasBundledNativeLibs && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      // Honest Android 10+ W^X check — don't claim RUNNING when SELinux blocks writable dlopen()
+      _snapshot.update {
+        it.copy(
+          state = EngineInstallState.INSTALLATION_FAILED,
+          runtimeWxNotice = wxNotice,
+          errorCode = "WX_RESTRICTED",
+          errorMessage = wxNotice,
+          canRetry = true,
+        )
+      }
+      return false to wxNotice
+    }
+    _snapshot.update {
+      it.copy(
+        state = EngineInstallState.STARTING,
+        currentOperation = "Starting local WhatsApp engine…",
+        errorCode = "",
+        errorMessage = "",
+        canCancel = false,
+      )
+    }
+    testStartEngineOverride?.let {
+      it(appCtx)
+      val ok = testHealthCheckOverride?.invoke(appCtx) ?: true
+      _snapshot.update { s ->
+        s.copy(
+          state = if (ok) EngineInstallState.RUNNING else EngineInstallState.INSTALLATION_FAILED,
+          currentOperation = if (ok) "Engine running on 127.0.0.1" else "Health check failed",
+          errorCode = if (ok) "" else "HEALTH_CHECK_FAILED",
+          errorMessage = if (ok) "" else "Local engine did not pass /health after startup.",
+        )
+      }
+      return ok to if (ok) "Engine running" else "Health check failed"
+    }
+    WhatsAppForegroundService.startService(appCtx)
+    return true to "Starting local WhatsApp engine on 127.0.0.1…"
+  }
+
+  fun stopEngine(context: Context) {
+    val appCtx = context.applicationContext
+    _snapshot.update {
+      it.copy(state = EngineInstallState.STOPPING, currentOperation = "Stopping local WhatsApp engine…")
+    }
+    testStopEngineOverride?.invoke(appCtx) ?: WhatsAppForegroundService.stopService(appCtx)
+    val installed = loadPersistedRecord(WhatsAppKeystoreManager.ensureStorageLayout(appCtx).installationDir)
+    _snapshot.update {
+      it.copy(
+        state = if (installed != null || WhatsAppNodeBridge.inspectRuntime(appCtx).available) EngineInstallState.STOPPED else EngineInstallState.NOT_INSTALLED,
+        currentOperation = "Engine stopped.",
+      )
+    }
+  }
+
+  fun restartEngine(context: Context): Pair<Boolean, String> {
+    stopEngine(context)
+    runCatching { Thread.sleep(300L) }
+    return startEngine(context)
+  }
+
+  fun checkHealth(context: Context): EngineHealthReport {
+    val appCtx = context.applicationContext
+    val layout = WhatsAppKeystoreManager.ensureStorageLayout(appCtx)
+    val check = WhatsAppNodeBridge.inspectRuntime(appCtx)
+    val persisted = loadPersistedRecord(layout.installationDir)
+    val port = WhatsAppKeystoreManager.getLoopbackPort(appCtx)
+    val apiOk = testHealthCheckOverride?.invoke(appCtx) ?: WhatsAppApiClient.checkHealth(appCtx)
+    val startedAt = WhatsAppApiClient.state.value.startedAtMs
+    val uptime = if (apiOk && startedAt > 0L) (System.currentTimeMillis() - startedAt).coerceAtLeast(0L) else 0L
+    val ok = check.available && apiOk
+    val detail =
+      when {
+        ok -> "Healthy on 127.0.0.1:$port"
+        !check.available -> check.detailMessage
+        else -> "Runtime installed, but local API on 127.0.0.1:$port is not responding."
+      }
+    val report =
+      EngineHealthReport(
+        ok = ok,
+        checkedAtMs = System.currentTimeMillis(),
+        loopbackPort = port,
+        runtimePresent = check.hasLibNode,
+        depsPresent = check.hasNodeModules,
+        bridgePresent = check.hasJniBridge,
+        apiResponsive = apiOk,
+        nodeVersion = persisted?.nodeVersion.orEmpty().ifBlank { if (check.hasBundledNativeLibs) "20+" else "" },
+        toolkitVersion = persisted?.toolkitVersion ?: "1.0.0",
+        uptimeMs = uptime,
+        detail = detail,
+      )
+    _snapshot.update { it.copy(lastHealth = report) }
+    return report
+  }
+
+  fun syncRuntimeStatusFromService(engineState: String, lastError: String) {
+    if (installingLock.get()) return
+    _snapshot.update { cur ->
+      val mapped =
+        when (engineState) {
+          "running" -> EngineInstallState.RUNNING
+          "starting" -> EngineInstallState.STARTING
+          "stopped" -> if (cur.installedRuntime != null) EngineInstallState.STOPPED else cur.state
+          "runtime_missing" -> EngineInstallState.RUNTIME_MISSING
+          "error" -> EngineInstallState.INSTALLATION_FAILED
+          else -> cur.state
+        }
+      cur.copy(
+        state = mapped,
+        errorMessage = if (engineState == "error") lastError else cur.errorMessage,
+      )
+    }
+  }
+
+  private fun executeProvisioningFlow(
+    context: Context,
+    isRepair: Boolean,
+    isUpdate: Boolean,
+    autoStart: Boolean,
+  ) {
+    val layout = WhatsAppKeystoreManager.ensureStorageLayout(context)
+    val steps = EngineManagerSnapshot.defaultSteps().toMutableList()
+
+    fun updateStep(index: Int, status: ProvisionStepStatus, detail: String = "") {
+      steps[index] = steps[index].copy(status = status, detail = detail)
+    }
+
+    fun fail(code: String, message: String, activeStepIdx: Int = -1) {
+      if (activeStepIdx in steps.indices) updateStep(activeStepIdx, ProvisionStepStatus.FAILED, message)
+      cleanupStagingAndPartials(layout)
+      _snapshot.update {
+        it.copy(
+          state = EngineInstallState.INSTALLATION_FAILED,
+          currentOperation = "Setup failed",
+          steps = steps.toList(),
+          errorCode = code,
+          errorMessage = message,
+          canCancel = false,
+          canRetry = true,
+        )
+      }
+    }
+
+    // Step 1: Device & connectivity check
+    _snapshot.update {
+      it.copy(
+        state = EngineInstallState.CHECKING_DEVICE,
+        progressPercent = 5,
+        currentOperation = if (isRepair) "Checking damaged or missing files…" else "Checking device compatibility…",
+        steps = steps.toList(),
+        errorCode = "",
+        errorMessage = "",
+        canCancel = true,
+        canRetry = false,
+        downloadedBytes = 0L,
+        totalBytes = 0L,
+      )
+    }
+    if (!hasInternetConnection(context)) {
+      fail("NO_INTERNET", "No internet connection. Connect to Wi-Fi or mobile data and tap Retry.")
+      return
+    }
+    val abi = detectPrimaryAbi()
+    if (!isSupportedAbi(abi)) {
+      fail(
+        "UNSUPPORTED_ABI",
+        "Unsupported CPU architecture ($abi). Only arm64-v8a Android devices are currently supported.",
+      )
+      return
+    }
+    if (cancelRequested.get()) return
+
+    // Step 2: Retrieve & validate manifest
+    _snapshot.update { it.copy(progressPercent = 12, currentOperation = "Retrieving runtime manifest…") }
+    val manifestRes = fetchAndValidateManifest()
+    val manifest = manifestRes.getOrElse { err ->
+      fail("MANIFEST_ERROR", err.message ?: "Could not load runtime manifest from GitHub Releases.")
+      return
+    }
+    if (Build.VERSION.SDK_INT < manifest.minAndroidSdk) {
+      fail(
+        "ANDROID_VERSION_UNSUPPORTED",
+        "This runtime requires Android API ${manifest.minAndroidSdk}+ (device is API ${Build.VERSION.SDK_INT}).",
+      )
+      return
+    }
+
+    // Check whether this APK already packages the native arm64-v8a runtime in nativeLibraryDir.
+    val initialCheck = WhatsAppNodeBridge.inspectRuntime(context)
+    val nativeAlreadyBundled = initialCheck.hasBundledNativeLibs
+    if (!nativeAlreadyBundled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      fail(
+        "APK_RUNTIME_MISSING",
+        "This APK does not include the packaged arm64-v8a native runtime (libnode.so / libwa_node_bridge.so). Android 10+ (API ${Build.VERSION.SDK_INT}) blocks loading downloaded .so libraries from writable storage (SELinux W^X). Run Build WhatsApp Runtime Release, then rebuild and install the runtime-enabled APK.",
+      )
+      return
+    }
+
+    // Step 3: Storage check (count only packages we actually download)
+    val dlArchiveSize = if (nativeAlreadyBundled) 0L else manifest.archiveSizeBytes
+    val expectedTotalBytes = dlArchiveSize + manifest.dependenciesSizeBytes
+    val requiredBytes = expectedTotalBytes * 3L + EXTRA_STORAGE_BUFFER_BYTES
+    val freeBytes = queryFreeStorageBytes(layout.rootDir)
+    if (freeBytes > 0L && freeBytes < requiredBytes) {
+      fail(
+        "INSUFFICIENT_STORAGE",
+        "Not enough free storage. Need ${WhatsAppArchiveVerifier.formatBytes(requiredBytes)}, available ${WhatsAppArchiveVerifier.formatBytes(freeBytes)}.",
+      )
+      return
+    }
+    if (cancelRequested.get()) return
+
+    // Step 4: Download native runtime package ONLY on pre-Android 10 when not already packaged in the APK.
+    val runtimeZip = File(layout.verifiedCacheDir, "runtime-${manifest.runtimeVersion}-${manifest.abi}.zip")
+    if (nativeAlreadyBundled) {
+      updateStep(0, ProvisionStepStatus.DONE, "Packaged inside APK")
+      _snapshot.update {
+        it.copy(
+          state = EngineInstallState.DOWNLOADING_DEPENDENCIES,
+          progressPercent = 45,
+          currentOperation = "Native runtime found in APK. Preparing JS dependencies…",
+          steps = steps.toList(),
+          totalBytes = expectedTotalBytes,
+        )
+      }
+    } else {
+      updateStep(0, ProvisionStepStatus.ACTIVE, "Downloading Node ${manifest.nodeVersion}…")
+      _snapshot.update {
+        it.copy(
+          state = EngineInstallState.DOWNLOADING_RUNTIME,
+          progressPercent = 20,
+          currentOperation = "Downloading runtime package…",
+          steps = steps.toList(),
+          totalBytes = expectedTotalBytes,
+        )
+      }
+      if (runtimeZip.exists() && WhatsAppArchiveVerifier.verifyChecksum(runtimeZip, manifest.sha256)) {
+        updateStep(0, ProvisionStepStatus.DONE, "Verified cache reused")
+        _snapshot.update { it.copy(downloadedBytes = dlArchiveSize, progressPercent = 50, steps = steps.toList()) }
+      } else {
+        val dlRes =
+          downloadFileWithProgress(
+            url = manifest.downloadUrl,
+            targetFile = runtimeZip,
+            partDir = layout.stagingDir,
+            expectedSize = manifest.archiveSizeBytes,
+            baseDownloaded = 0L,
+            totalExpected = expectedTotalBytes,
+          )
+        if (dlRes.isFailure) {
+          if (cancelRequested.get()) return
+          fail("DOWNLOAD_FAILED", dlRes.exceptionOrNull()?.message ?: "Runtime download interrupted.", 0)
+          return
+        }
+        updateStep(0, ProvisionStepStatus.DONE, "Downloaded")
+      }
+    }
+    if (cancelRequested.get()) return
+
+    // Step 5: Download toolkit dependencies package (pure JavaScript, no native .so) if declared separately
+    var depsZip: File? = null
+    if (manifest.dependenciesUrl.isNotBlank()) {
+      updateStep(1, ProvisionStepStatus.ACTIVE, "Downloading toolkit dependencies…")
+      _snapshot.update {
+        it.copy(
+          state = EngineInstallState.DOWNLOADING_DEPENDENCIES,
+          progressPercent = 55,
+          currentOperation = "Downloading toolkit dependencies…",
+          steps = steps.toList(),
+        )
+      }
+      val targetDeps = File(layout.verifiedCacheDir, "deps-${manifest.runtimeVersion}.zip")
+      if (targetDeps.exists() && WhatsAppArchiveVerifier.verifyChecksum(targetDeps, manifest.dependenciesSha256)) {
+        updateStep(1, ProvisionStepStatus.DONE, "Verified cache reused")
+      } else {
+        val dlDeps =
+          downloadFileWithProgress(
+            url = manifest.dependenciesUrl,
+            targetFile = targetDeps,
+            partDir = layout.stagingDir,
+            expectedSize = manifest.dependenciesSizeBytes,
+            baseDownloaded = dlArchiveSize,
+            totalExpected = expectedTotalBytes,
+          )
+        if (dlDeps.isFailure) {
+          if (cancelRequested.get()) return
+          fail("DEPS_DOWNLOAD_FAILED", dlDeps.exceptionOrNull()?.message ?: "Dependencies download interrupted.", 1)
+          return
+        }
+        updateStep(1, ProvisionStepStatus.DONE, "Downloaded")
+      }
+      depsZip = targetDeps
+    } else {
+      updateStep(1, ProvisionStepStatus.DONE, "Included in runtime package")
+    }
+    if (cancelRequested.get()) return
+
+    // Step 6: Verify SHA-256 checksums
+    _snapshot.update {
+      it.copy(
+        state = EngineInstallState.VERIFYING_DOWNLOADS,
+        progressPercent = 72,
+        currentOperation = "Verifying SHA-256 checksums…",
+        steps = steps.toList(),
+      )
+    }
+    if (!nativeAlreadyBundled && !WhatsAppArchiveVerifier.verifyChecksum(runtimeZip, manifest.sha256)) {
+      runtimeZip.delete()
+      fail("CHECKSUM_MISMATCH", "Runtime archive SHA-256 verification failed. File rejected for safety.", 0)
+      return
+    }
+    if (depsZip != null && !WhatsAppArchiveVerifier.verifyChecksum(depsZip, manifest.dependenciesSha256)) {
+      depsZip.delete()
+      fail("CHECKSUM_MISMATCH", "Dependencies archive SHA-256 verification failed. File rejected for safety.", 1)
+      return
+    }
+
+    // Step 7: Extract into staging (atomic — never touch live runtime/ or auth/ yet!)
+    updateStep(2, ProvisionStepStatus.ACTIVE, "Extracting & checking files…")
+    _snapshot.update {
+      it.copy(
+        state = EngineInstallState.INSTALLING,
+        progressPercent = 80,
+        currentOperation = "Extracting into private staging storage…",
+        steps = steps.toList(),
+      )
+    }
+    val stagedRuntime = File(layout.stagingDir, "runtime_next").apply { deleteRecursively(); mkdirs() }
+    if (!nativeAlreadyBundled) {
+      val extractRuntimeRes = WhatsAppArchiveVerifier.extractZipSafely(runtimeZip, stagedRuntime) { cancelRequested.get() }
+      if (extractRuntimeRes.isFailure) {
+        if (cancelRequested.get()) return
+        fail("CORRUPT_ARCHIVE", extractRuntimeRes.exceptionOrNull()?.message ?: "Failed to extract runtime archive.", 2)
+        return
+      }
+    }
+    var stagedDeps: File? = null
+    if (depsZip != null) {
+      stagedDeps = File(layout.stagingDir, "deps_next").apply { deleteRecursively(); mkdirs() }
+      val extractDepsRes = WhatsAppArchiveVerifier.extractZipSafely(depsZip, stagedDeps) { cancelRequested.get() }
+      if (extractDepsRes.isFailure) {
+        if (cancelRequested.get()) return
+        fail("CORRUPT_ARCHIVE", extractDepsRes.exceptionOrNull()?.message ?: "Failed to extract dependencies archive.", 1)
+        return
+      }
+    }
+
+    // Validate native libs & JS deps inside staging before swapping
+    val stagedLibNode = findFileRecursive(stagedRuntime, "libnode.so")
+    val stagedBridge = findFileRecursive(stagedRuntime, "libwa_node_bridge.so")
+    val bundledCheck = WhatsAppNodeBridge.inspectRuntime(context)
+    val hasLibNodeAnywhere = stagedLibNode != null || bundledCheck.hasBundledNativeLibs
+    val hasBridgeAnywhere = stagedBridge != null || bundledCheck.hasBundledNativeLibs
+    if (!hasLibNodeAnywhere || !hasBridgeAnywhere) {
+      fail("MISSING_NATIVE_LIB", "Runtime package is missing required native libraries (libnode.so / libwa_node_bridge.so).", 2)
+      return
+    }
+    val stagedNodeModules = stagedDeps?.let { File(it, "node_modules") }?.takeIf { it.exists() }
+      ?: File(stagedRuntime, "node_modules").takeIf { it.exists() }
+      ?: File(layout.engineDir, "node_modules").takeIf { it.exists() }
+    if (stagedNodeModules == null || !File(stagedNodeModules, "@whiskeysockets/baileys").exists()) {
+      fail("MISSING_DEPENDENCIES", "Toolkit dependency @whiskeysockets/baileys was not found in the package.", 1)
+      return
+    }
+    updateStep(2, ProvisionStepStatus.DONE, "Verified")
+
+    // Step 8: Atomic swap with backup & rollback (preserving auth/, store/, media/!)
+    updateStep(3, ProvisionStepStatus.ACTIVE, "Swapping atomically & verifying…")
+    _snapshot.update {
+      it.copy(
+        state = EngineInstallState.VERIFYING_INSTALLATION,
+        progressPercent = 92,
+        currentOperation = "Finalizing installation & running checks…",
+        steps = steps.toList(),
+      )
+    }
+    val prevRuntimeBackup = File(layout.backupDir, "runtime_prev").apply { deleteRecursively() }
+    val swapped = runCatching {
+      if (isUpdate && WhatsAppForegroundService.isRunning()) {
+        stopEngine(context)
+      }
+      if (!nativeAlreadyBundled) {
+        if (layout.runtimeDir.exists() && layout.runtimeDir.listFiles()?.isNotEmpty() == true) {
+          layout.runtimeDir.copyRecursively(prevRuntimeBackup, overwrite = true)
+        }
+        layout.runtimeDir.deleteRecursively()
+        stagedRuntime.copyRecursively(layout.runtimeDir, overwrite = true)
+        layout.runtimeDir.walkTopDown().filter { it.name.endsWith(".so") }.forEach { it.setReadOnly() }
+      }
+
+      if (stagedDeps != null) {
+        val targetModules = File(layout.engineDir, "node_modules")
+        val nextModulesSrc = File(stagedDeps, "node_modules")
+        if (nextModulesSrc.exists()) {
+          targetModules.deleteRecursively()
+          nextModulesSrc.copyRecursively(targetModules, overwrite = true)
+        }
+      } else if (!nativeAlreadyBundled && File(layout.runtimeDir, "node_modules").exists()) {
+        val targetModules = File(layout.engineDir, "node_modules")
+        targetModules.deleteRecursively()
+        File(layout.runtimeDir, "node_modules").copyRecursively(targetModules, overwrite = true)
+      }
+
+      // Extract toolkit JS source if not already present (never overwrites auth/store/media)
+      WhatsAppNodeBridge.extractToolkitAssetsIfNeeded(context)
+    }
+
+    if (swapped.isFailure) {
+      // Roll back previous runtime cleanly
+      if (prevRuntimeBackup.exists()) {
+        runCatching {
+          layout.runtimeDir.deleteRecursively()
+          prevRuntimeBackup.copyRecursively(layout.runtimeDir, overwrite = true)
+        }
+      }
+      fail("INSTALL_SWAP_FAILED", swapped.exceptionOrNull()?.message ?: "Atomic installation failed; previous runtime restored.", 3)
+      return
+    }
+
+    val record =
+      InstalledRuntimeRecord(
+        runtimeVersion = manifest.runtimeVersion,
+        nodeVersion = manifest.nodeVersion,
+        toolkitVersion = manifest.toolkitVersion,
+        abi = manifest.abi,
+        sha256 = manifest.sha256,
+        installedAtMs = System.currentTimeMillis(),
+        sourceMode = if (bundledCheck.hasBundledNativeLibs) "bundled_apk" else "downloaded_private",
+      )
+    savePersistedRecord(layout.installationDir, record)
+    prevRuntimeBackup.deleteRecursively()
+    cleanupStagingAndPartials(layout)
+
+    val postCheck = WhatsAppNodeBridge.inspectRuntime(context)
+    val wxNotice = computeWxNotice(postCheck)
+    updateStep(3, ProvisionStepStatus.DONE, "Verified")
+    _snapshot.update {
+      it.copy(
+        state = EngineInstallState.READY,
+        progressPercent = 100,
+        currentOperation = if (isUpdate) "Updated to ${manifest.runtimeVersion}." else "WhatsApp engine ready.",
+        steps = steps.toList(),
+        installedRuntime = record,
+        availableUpdate = null,
+        runtimeWxNotice = wxNotice,
+        canCancel = false,
+        canRetry = false,
+        errorCode = "",
+        errorMessage = "",
+      )
+    }
+
+    // Step 9: Start engine and check health if requested
+    if (autoStart) {
+      startEngine(context)
+    }
+  }
+
+  private fun fetchAndValidateManifest(): Result<RuntimeManifest> {
+    val urlStr = manifestUrl()
+    if (!WhatsAppArchiveVerifier.isTrustedReleaseUrl(urlStr, testAllowInsecureLoopback)) {
+      return Result.failure(SecurityException("Manifest URL is not a trusted GitHub Releases HTTPS URL."))
+    }
+    val textRes = httpGetTextWithRedirects(urlStr)
+    val body = textRes.getOrElse { return Result.failure(it) }
+    val manifestRes = RuntimeManifest.parseAndValidate(body)
+    val manifest = manifestRes.getOrElse { return Result.failure(it) }
+    if (!WhatsAppArchiveVerifier.isTrustedReleaseUrl(manifest.downloadUrl, testAllowInsecureLoopback)) {
+      return Result.failure(SecurityException("Runtime download URL is not a trusted GitHub Releases HTTPS URL."))
+    }
+    if (manifest.dependenciesUrl.isNotBlank() &&
+      !WhatsAppArchiveVerifier.isTrustedReleaseUrl(manifest.dependenciesUrl, testAllowInsecureLoopback)
+    ) {
+      return Result.failure(SecurityException("Dependencies download URL is not a trusted GitHub Releases HTTPS URL."))
+    }
+    return Result.success(manifest)
+  }
+
+  private fun httpGetTextWithRedirects(urlStr: String): Result<String> {
+    var currentUrl = urlStr
+    repeat(MAX_REDIRECTS) {
+      if (!WhatsAppArchiveVerifier.isTrustedReleaseUrl(currentUrl, testAllowInsecureLoopback)) {
+        return Result.failure(SecurityException("Blocked redirect to untrusted host: $currentUrl"))
+      }
+      var conn: HttpURLConnection? = null
+      try {
+        conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+          instanceFollowRedirects = false
+          requestMethod = "GET"
+          connectTimeout = CONNECT_TIMEOUT_MS
+          readTimeout = READ_TIMEOUT_MS
+          setRequestProperty("Accept", "application/json")
+        }
+        val code = conn.responseCode
+        if (code in 300..399) {
+          val loc = conn.getHeaderField("Location").orEmpty()
+          if (loc.isBlank()) return Result.failure(IllegalStateException("Redirect missing Location header."))
+          currentUrl = URL(URL(currentUrl), loc).toString()
+        } else if (code in 200..299) {
+          val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+          return Result.success(body)
+        } else {
+          return Result.failure(IllegalStateException("Runtime manifest unavailable (HTTP $code). Publish a runtime release first."))
+        }
+      } catch (e: Exception) {
+        return Result.failure(IllegalStateException("Failed to fetch manifest: ${e.message ?: "network error"}"))
+      } finally {
+        runCatching { conn?.disconnect() }
+      }
+    }
+    return Result.failure(IllegalStateException("Too many redirects fetching runtime manifest."))
+  }
+
+  private fun downloadFileWithProgress(
+    url: String,
+    targetFile: File,
+    partDir: File,
+    expectedSize: Long,
+    baseDownloaded: Long,
+    totalExpected: Long,
+  ): Result<File> {
+    var currentUrl = url
+    val partFile = File(partDir, "${targetFile.name}.part")
+    partFile.parentFile?.mkdirs()
+
+    repeat(MAX_REDIRECTS) {
+      if (!WhatsAppArchiveVerifier.isTrustedReleaseUrl(currentUrl, testAllowInsecureLoopback)) {
+        return Result.failure(SecurityException("Blocked download from untrusted host: $currentUrl"))
+      }
+      var conn: HttpURLConnection? = null
+      try {
+        conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+          instanceFollowRedirects = false
+          requestMethod = "GET"
+          connectTimeout = CONNECT_TIMEOUT_MS
+          readTimeout = READ_TIMEOUT_MS
+        }
+        val code = conn.responseCode
+        if (code in 300..399) {
+          val loc = conn.getHeaderField("Location").orEmpty()
+          if (loc.isBlank()) return Result.failure(IllegalStateException("Download redirect missing Location."))
+          currentUrl = URL(URL(currentUrl), loc).toString()
+        } else if (code in 200..299) {
+          val buf = ByteArray(16 * 1024)
+          var written = 0L
+          conn.inputStream.use { input ->
+            FileOutputStream(partFile).use { output ->
+              while (true) {
+                if (cancelRequested.get()) {
+                  partFile.delete()
+                  return Result.failure(InterruptedException("Download cancelled."))
+                }
+                val n = input.read(buf)
+                if (n <= 0) break
+                output.write(buf, 0, n)
+                written += n
+                val overallDl = baseDownloaded + written
+                val pct =
+                  if (totalExpected > 0L) {
+                    (20 + ((overallDl.toDouble() / totalExpected.toDouble()) * 50.0)).toInt().coerceIn(20, 70)
+                  } else {
+                    45
+                  }
+                _snapshot.update { it.copy(downloadedBytes = overallDl, progressPercent = pct) }
+              }
+            }
+          }
+          if (expectedSize > 0L && written != expectedSize) {
+            partFile.delete()
+            return Result.failure(IllegalStateException("Download incomplete: received $written of $expectedSize bytes."))
+          }
+          targetFile.parentFile?.mkdirs()
+          if (targetFile.exists()) targetFile.delete()
+          if (!partFile.renameTo(targetFile)) {
+            partFile.copyTo(targetFile, overwrite = true)
+            partFile.delete()
+          }
+          return Result.success(targetFile)
+        } else {
+          return Result.failure(IllegalStateException("Download failed (HTTP $code)."))
+        }
+      } catch (e: Exception) {
+        partFile.delete()
+        return Result.failure(IllegalStateException("Download interrupted: ${e.message ?: "network error"}"))
+      } finally {
+        runCatching { conn?.disconnect() }
+      }
+    }
+    return Result.failure(IllegalStateException("Too many redirects while downloading runtime."))
+  }
+
+  private fun computeWxNotice(check: RuntimeCheckResult): String {
+    return if (!check.hasBundledNativeLibs && check.hasPrivateNativeLibs && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      "Runtime downloaded & verified in private storage, but Android 10+ (API ${Build.VERSION.SDK_INT}) blocks loading downloaded .so binaries from writable data folders (W^X). Install the runtime-enabled APK release built with NDK r27+ to execute libnode.so directly."
+    } else {
+      ""
+    }
+  }
+
+  private fun cleanupStagingAndPartials(layout: WhatsAppStorageLayout) {
+    runCatching {
+      layout.stagingDir.listFiles()?.forEach { it.deleteRecursively() }
+    }
+  }
+
+  private fun findFileRecursive(dir: File, name: String): File? {
+    if (!dir.exists()) return null
+    return dir.walkTopDown().firstOrNull { it.isFile && it.name == name }
+  }
+
+  private fun savePersistedRecord(installDir: File, record: InstalledRuntimeRecord) {
+    runCatching {
+      installDir.mkdirs()
+      File(installDir, STATE_FILE_NAME).writeText(record.toJson().toString(), StandardCharsets.UTF_8)
+    }
+  }
+
+  internal fun loadPersistedRecord(installDir: File): InstalledRuntimeRecord? {
+    val file = File(installDir, STATE_FILE_NAME)
+    if (!file.exists()) return null
+    return runCatching {
+      InstalledRuntimeRecord.fromJson(JSONObject(file.readText(StandardCharsets.UTF_8)))
+    }.getOrNull()
+  }
+}

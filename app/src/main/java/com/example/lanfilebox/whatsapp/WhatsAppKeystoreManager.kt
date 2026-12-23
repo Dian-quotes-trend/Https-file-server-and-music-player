@@ -15,12 +15,17 @@ import javax.crypto.spec.GCMParameterSpec
 data class WhatsAppStorageLayout(
   val rootDir: File,
   val engineDir: File,
+  val runtimeDir: File,
   val authDir: File,
   val storeDir: File,
   val mediaDir: File,
   val uploadsDir: File,
   val logsDir: File,
   val configDir: File,
+  val installationDir: File,
+  val stagingDir: File,
+  val backupDir: File,
+  val verifiedCacheDir: File,
 )
 
 /**
@@ -49,26 +54,37 @@ object WhatsAppKeystoreManager {
 
   fun ensureStorageLayout(context: Context): WhatsAppStorageLayout {
     val base = File(context.applicationContext.filesDir, "whatsapp")
+    val installDir = File(base, "installation")
     val layout =
       WhatsAppStorageLayout(
         rootDir = base,
         engineDir = File(base, "engine"),
+        runtimeDir = File(base, "runtime"),
         authDir = File(base, "auth"),
         storeDir = File(base, "store"),
         mediaDir = File(base, "media"),
         uploadsDir = File(base, "uploads"),
         logsDir = File(base, "logs"),
         configDir = File(base, "config"),
+        installationDir = installDir,
+        stagingDir = File(installDir, "staging"),
+        backupDir = File(installDir, "backup"),
+        verifiedCacheDir = File(installDir, "verified"),
       )
     listOf(
       layout.rootDir,
       layout.engineDir,
+      layout.runtimeDir,
       layout.authDir,
       layout.storeDir,
       layout.mediaDir,
       layout.uploadsDir,
       layout.logsDir,
       layout.configDir,
+      layout.installationDir,
+      layout.stagingDir,
+      layout.backupDir,
+      layout.verifiedCacheDir,
     ).forEach { dir ->
       if (!dir.exists()) {
         dir.mkdirs()

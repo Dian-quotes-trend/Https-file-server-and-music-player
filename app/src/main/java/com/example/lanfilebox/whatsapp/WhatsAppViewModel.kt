@@ -50,6 +50,7 @@ data class WaStatusItem(
 
 data class WhatsAppUiState(
   val bridge: WhatsAppBridgeState = WhatsAppBridgeState(),
+  val engine: EngineManagerSnapshot = EngineManagerSnapshot(),
   val qrText: String = "",
   val pairingCode: String = "",
   val statusMessage: String = "",
@@ -75,10 +76,16 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(bridge = b) }
       }
     }
+    viewModelScope.launch {
+      WhatsAppEngineManager.snapshot.collect { snap ->
+        _uiState.update { it.copy(engine = snap) }
+      }
+    }
     refreshRuntimeInfo()
   }
 
   fun refreshRuntimeInfo() {
+    val engineSnap = WhatsAppEngineManager.initialize(appContext)
     val check = WhatsAppNodeBridge.inspectRuntime(appContext)
     val storage = WhatsAppKeystoreManager.computePrivateStorageBytes(appContext)
     val port = WhatsAppKeystoreManager.getLoopbackPort(appContext)
@@ -89,26 +96,89 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
         runtimeMessage = check.detailMessage,
       )
     }
-    _uiState.update { it.copy(storageBytes = storage, loopbackPort = port) }
+    _uiState.update { it.copy(engine = engineSnap, storageBytes = storage, loopbackPort = port) }
     if (check.available && WhatsAppApiClient.state.value.engineState == "running") {
       refreshAllData()
     }
   }
 
-  fun startEngine() {
-    val check = WhatsAppNodeBridge.inspectRuntime(appContext)
-    if (!check.available) {
-      _uiState.update { it.copy(statusMessage = check.detailMessage) }
-      refreshRuntimeInfo()
-      return
+  fun installAndStart() {
+    val started = WhatsAppEngineManager.startInstallOrRepair(appContext, autoStart = true)
+    if (!started) {
+      _uiState.update { it.copy(statusMessage = "Installation is already in progress.") }
+    } else {
+      _uiState.update { it.copy(statusMessage = "Starting WhatsApp engine setup…") }
     }
-    WhatsAppForegroundService.startService(appContext)
-    _uiState.update { it.copy(statusMessage = "Starting local WhatsApp engine on 127.0.0.1…") }
+  }
+
+  fun retryInstall() = installAndStart()
+
+  fun cancelInstall() {
+    WhatsAppEngineManager.cancelActiveOperation(appContext)
+    _uiState.update { it.copy(statusMessage = "Setup cancelled.") }
+  }
+
+  fun repairInstallation() {
+    val started = WhatsAppEngineManager.startInstallOrRepair(appContext, isRepair = true, autoStart = false)
+    _uiState.update {
+      it.copy(statusMessage = if (started) "Repairing WhatsApp engine installation…" else "Operation already running.")
+    }
+  }
+
+  fun checkForUpdates() {
+    viewModelScope.launch {
+      _uiState.update { it.copy(isBusy = true) }
+      val res = withContext(Dispatchers.IO) { WhatsAppEngineManager.checkForUpdates(appContext) }
+      _uiState.update {
+        it.copy(
+          isBusy = false,
+          statusMessage = res.fold(
+            onSuccess = { upd ->
+              if (upd != null) "Update ${upd.runtimeVersion} available (Node ${upd.nodeVersion})."
+              else "WhatsApp engine is up to date."
+            },
+            onFailure = { err -> err.message ?: "Could not check for updates." },
+          ),
+        )
+      }
+    }
+  }
+
+  fun updateNow() {
+    val started = WhatsAppEngineManager.startInstallOrRepair(appContext, isUpdate = true, autoStart = true)
+    _uiState.update {
+      it.copy(statusMessage = if (started) "Downloading runtime update…" else "Operation already running.")
+    }
+  }
+
+  fun dismissUpdate() {
+    WhatsAppEngineManager.dismissUpdate()
+  }
+
+  fun startEngine() {
+    val (ok, msg) = WhatsAppEngineManager.startEngine(appContext)
+    _uiState.update { it.copy(statusMessage = msg) }
+    if (!ok) refreshRuntimeInfo()
   }
 
   fun stopEngine() {
-    WhatsAppForegroundService.stopService(appContext)
+    WhatsAppEngineManager.stopEngine(appContext)
     _uiState.update { it.copy(statusMessage = "Local WhatsApp engine stopped.", qrText = "", pairingCode = "") }
+  }
+
+  fun restartEngine() {
+    viewModelScope.launch {
+      val (_, msg) = withContext(Dispatchers.IO) { WhatsAppEngineManager.restartEngine(appContext) }
+      _uiState.update { it.copy(statusMessage = msg) }
+    }
+  }
+
+  fun checkHealth() {
+    viewModelScope.launch {
+      _uiState.update { it.copy(isBusy = true) }
+      val report = withContext(Dispatchers.IO) { WhatsAppEngineManager.checkHealth(appContext) }
+      _uiState.update { it.copy(isBusy = false, statusMessage = report.detail) }
+    }
   }
 
   fun refreshAllData() {
@@ -312,7 +382,7 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
         WaStatusItem(
           id = o.optString("id", ""),
           poster = o.optString("poster", ""),
-          posterName = o.optString("posterName", o.optString("poster", "")),
+          posterName = o.optString("fromName", o.optString("posterName", o.optString("poster", ""))),
           fromMe = o.optBoolean("fromMe", false),
           type = o.optString("type", "text"),
           text = o.optString("text", ""),

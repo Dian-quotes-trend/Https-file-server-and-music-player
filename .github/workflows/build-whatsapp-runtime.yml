@@ -1,0 +1,328 @@
+name: Build WhatsApp Runtime Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      runtime_version:
+        description: "Version tag for this runtime package (e.g. 1.0.0)"
+        required: true
+        default: "1.0.0"
+      node_version:
+        description: "Node.js 20+ version to build or match (e.g. 22.14.0)"
+        required: true
+        default: "22.14.0"
+      libnode_url:
+        description: "Optional: HTTPS URL to a prebuilt, 16 KB-aligned arm64-v8a libnode.so (leave blank to compile from official nodejs.org source)"
+        required: false
+        default: ""
+      libnode_sha256:
+        description: "Required ONLY when libnode_url is provided: 64-character lowercase SHA-256 hex digest of libnode.so"
+        required: false
+        default: ""
+      release_notes:
+        description: "Short changelog for UPDATE AVAILABLE banner"
+        required: false
+        default: "Initial Node.js 20+ arm64-v8a runtime for wa-toolkit"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wa-runtime-release-${{ inputs.runtime_version }}
+  cancel-in-progress: false
+
+jobs:
+  build-runtime-arm64:
+    name: Build & verify arm64-v8a runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate inputs (Node.js 20+ and checksum rules)
+        env:
+          RVER: ${{ inputs.runtime_version }}
+          NVER: ${{ inputs.node_version }}
+          LIBNODE_URL: ${{ inputs.libnode_url }}
+          LIBNODE_SHA256: ${{ inputs.libnode_sha256 }}
+        run: |
+          if ! [[ "$RVER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::runtime_version must be semver-like (e.g. 1.0.0), got '$RVER'."
+            exit 1
+          fi
+          NODE_MAJOR=$(echo "$NVER" | sed 's/^v//' | cut -d. -f1)
+          if ! [[ "$NODE_MAJOR" =~ ^[0-9]+$ ]] || [ "$NODE_MAJOR" -lt 20 ]; then
+            echo "::error::wa-toolkit requires Node.js >= 20.0.0 (got '$NVER')."
+            exit 1
+          fi
+          if [ -n "$LIBNODE_URL" ]; then
+            if [[ "$LIBNODE_URL" != https://* ]]; then
+              echo "::error::libnode_url must use HTTPS."
+              exit 1
+            fi
+            if ! [[ "$LIBNODE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::libnode_sha256 must be a 64-character lowercase hex SHA-256 digest when libnode_url is set."
+              exit 1
+            fi
+          fi
+
+      - name: Set up Node.js 22 (for dependency packaging & manifest generation)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install native build dependencies
+        if: inputs.libnode_url == ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential python3 xz-utils binutils file zip
+
+      - name: Install verification tools (prebuilt mode)
+        if: inputs.libnode_url != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends binutils file zip
+
+      - name: Set up Android SDK, NDK r27+, and CMake 3.22.1+
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+
+      - name: Install NDK r27 and CMake 3.22.1
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --install "platforms;android-36.1" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Download & verify prebuilt libnode.so
+        if: inputs.libnode_url != ''
+        env:
+          LIBNODE_URL: ${{ inputs.libnode_url }}
+          LIBNODE_SHA256: ${{ inputs.libnode_sha256 }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
+          curl -fSL "$LIBNODE_URL" -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libnode.so"
+          echo "${LIBNODE_SHA256}  $GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libnode.so" | sha256sum -c -
+
+      - name: Compile libnode.so from official nodejs.org source (Android arm64-v8a, NDK r27)
+        if: inputs.libnode_url == ''
+        env:
+          NVER: ${{ inputs.node_version }}
+        run: |
+          CLEAN_VER="${NVER#v}"
+          NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          API_LEVEL=24
+          SRC_WORK="$RUNNER_TEMP/node-build"
+          mkdir -p "$SRC_WORK"
+          cd "$SRC_WORK"
+
+          TARBALL="node-v${CLEAN_VER}.tar.xz"
+          curl -fSL "https://nodejs.org/dist/v${CLEAN_VER}/SHASUMS256.txt" -o SHASUMS256.txt
+          curl -fSL "https://nodejs.org/dist/v${CLEAN_VER}/${TARBALL}" -o "$TARBALL"
+          grep " ${TARBALL}$" SHASUMS256.txt | sha256sum -c -
+
+          tar -xf "$TARBALL"
+          cd "node-v${CLEAN_VER}"
+
+          export PATH="$TOOLCHAIN/bin:$PATH"
+          export CC="$TOOLCHAIN/bin/aarch64-linux-android${API_LEVEL}-clang"
+          export CXX="$TOOLCHAIN/bin/aarch64-linux-android${API_LEVEL}-clang++"
+          export AR="$TOOLCHAIN/bin/llvm-ar"
+          export RANLIB="$TOOLCHAIN/bin/llvm-ranlib"
+          export CC_host="gcc"
+          export CXX_host="g++"
+          export LDFLAGS="-Wl,-z,max-page-size=16384"
+
+          ./configure \
+            --shared \
+            --dest-os=android \
+            --dest-cpu=arm64 \
+            --cross-compiling \
+            --without-intl \
+            --without-npm \
+            --without-corepack
+
+          make -j"$(nproc)"
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
+          FOUND_LIB=$(find out/Release -maxdepth 3 -name 'libnode.so*' -type f | head -n 1)
+          if [ -z "$FOUND_LIB" ]; then
+            echo "::error::libnode.so was not produced by the Node.js build."
+            exit 1
+          fi
+          cp "$FOUND_LIB" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libnode.so"
+
+      - name: Verify libnode.so ELF architecture, node::Start symbol, and strict 16 KB alignment
+        run: |
+          LIBNODE="$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libnode.so"
+          file "$LIBNODE"
+          file "$LIBNODE" | grep -q "ELF 64-bit LSB shared object, ARM aarch64"
+          nm -D --defined-only "$LIBNODE" | grep -q "_ZN4node5StartEiPPc" || {
+            echo "::error::libnode.so does not export node::Start(int, char**) (_ZN4node5StartEiPPc)."
+            exit 1
+          }
+          readelf -lW "$LIBNODE" | grep LOAD
+          BAD_ALIGN=$(readelf -lW "$LIBNODE" | awk '$1=="LOAD" { al=$NF; sub(/^0x/, "", al); if (strtonum("0x" al) < 16384) print $0 }')
+          if [ -n "$BAD_ALIGN" ]; then
+            echo "::error::libnode.so contains LOAD segment(s) with alignment < 16 KB (0x4000):"
+            echo "$BAD_ALIGN"
+            exit 1
+          fi
+
+      - name: Build & strictly verify 16 KB-aligned JNI bridge (libwa_node_bridge.so)
+        run: |
+          NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          CMAKE_BIN="$ANDROID_HOME/cmake/3.22.1/bin/cmake"
+          "$CMAKE_BIN" -S "$GITHUB_WORKSPACE/app/src/main/cpp" -B "$GITHUB_WORKSPACE/build-wa-bridge" \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release
+          "$CMAKE_BIN" --build "$GITHUB_WORKSPACE/build-wa-bridge" --config Release
+          BRIDGE_SO="$GITHUB_WORKSPACE/build-wa-bridge/libwa_node_bridge.so"
+          file "$BRIDGE_SO"
+          file "$BRIDGE_SO" | grep -q "ELF 64-bit LSB shared object, ARM aarch64"
+          nm -D --defined-only "$BRIDGE_SO" | grep -q "Java_com_example_lanfilebox_whatsapp_WhatsAppNodeBridge_nativeStartNode" || {
+            echo "::error::libwa_node_bridge.so missing expected JNI entry symbol."
+            exit 1
+          }
+          readelf -lW "$BRIDGE_SO" | grep LOAD
+          BAD_ALIGN=$(readelf -lW "$BRIDGE_SO" | awk '$1=="LOAD" { al=$NF; sub(/^0x/, "", al); if (strtonum("0x" al) < 16384) print $0 }')
+          if [ -n "$BAD_ALIGN" ]; then
+            echo "::error::libwa_node_bridge.so contains LOAD segment(s) with alignment < 16 KB (0x4000):"
+            echo "$BAD_ALIGN"
+            exit 1
+          fi
+
+      - name: Package runtime archive & verified wa-toolkit JS dependencies (skipping sharp)
+        env:
+          RVER: ${{ inputs.runtime_version }}
+        run: |
+          DIST="$GITHUB_WORKSPACE/dist-runtime"
+          rm -rf "$DIST"
+          mkdir -p "$DIST/runtime/lib/arm64-v8a"
+
+          cp "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libnode.so" "$DIST/runtime/lib/arm64-v8a/libnode.so"
+          cp "$GITHUB_WORKSPACE/build-wa-bridge/libwa_node_bridge.so" "$DIST/runtime/lib/arm64-v8a/libwa_node_bridge.so"
+          (cd "$DIST/runtime" && zip -r "$DIST/wa-runtime-${RVER}-arm64-v8a.zip" lib/)
+
+          TK_STAGE="$RUNNER_TEMP/wa-toolkit-stage"
+          rm -rf "$TK_STAGE"
+          cp -r "$GITHUB_WORKSPACE/app/src/main/assets/wa-toolkit" "$TK_STAGE"
+          (
+            cd "$TK_STAGE"
+            node --check android-entry.js
+            npm run check
+            npm install --omit=dev --omit=optional --no-audit --no-fund
+            test -d node_modules/@whiskeysockets/baileys
+            NATIVE_ADDONS=$(find node_modules -type f \( -name '*.node' -o -name '*.so' \) || true)
+            if [ -n "$NATIVE_ADDONS" ]; then
+              echo "::error::Unexpected native addons inside wa-deps zip:"
+              echo "$NATIVE_ADDONS"
+              exit 1
+            fi
+            node -e "import('./node_modules/@whiskeysockets/baileys/lib/index.js').then(() => console.log('Baileys ESM import OK'))"
+            zip -r "$DIST/wa-deps-${RVER}.zip" node_modules/
+          )
+          rm -rf "$TK_STAGE"
+          ls -lh "$DIST"
+
+      - name: Generate runtime-manifest.json with genuine SHA-256 digests
+        env:
+          RVER: ${{ inputs.runtime_version }}
+          NVER: ${{ inputs.node_version }}
+          NOTES: ${{ inputs.release_notes }}
+          REPO: ${{ github.repository }}
+          DIST: ${{ github.workspace }}/dist-runtime
+        run: |
+          RT_FILE="$DIST/wa-runtime-${RVER}-arm64-v8a.zip"
+          DP_FILE="$DIST/wa-deps-${RVER}.zip"
+          export RT_SHA=$(sha256sum "$RT_FILE" | awk '{print $1}')
+          export DP_SHA=$(sha256sum "$DP_FILE" | awk '{print $1}')
+          export RT_SIZE=$(stat -c%s "$RT_FILE")
+          export DP_SIZE=$(stat -c%s "$DP_FILE")
+          export TOOLKIT_VER=$(node -e "console.log(require('./app/src/main/assets/wa-toolkit/package.json').version)")
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const rver = process.env.RVER;
+            const repo = process.env.REPO;
+            const manifest = {
+              runtimeVersion: rver,
+              abi: "arm64-v8a",
+              nodeVersion: process.env.NVER.replace(/^v/, ""),
+              toolkitVersion: process.env.TOOLKIT_VER,
+              downloadUrl: `https://github.com/${repo}/releases/download/wa-runtime-${rver}/wa-runtime-${rver}-arm64-v8a.zip`,
+              archiveSizeBytes: Number(process.env.RT_SIZE),
+              sha256: process.env.RT_SHA,
+              minAndroidSdk: 24,
+              dependenciesUrl: `https://github.com/${repo}/releases/download/wa-runtime-${rver}/wa-deps-${rver}.zip`,
+              dependenciesSizeBytes: Number(process.env.DP_SIZE),
+              dependenciesSha256: process.env.DP_SHA,
+              releaseNotes: process.env.NOTES
+            };
+            fs.writeFileSync(path.join(process.env.DIST, "runtime-manifest.json"), JSON.stringify(manifest, null, 2));
+          '
+          cat "$DIST/runtime-manifest.json"
+
+      - name: Upload verified runtime release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wa-runtime-${{ inputs.runtime_version }}-arm64-v8a
+          path: |
+            dist-runtime/runtime-manifest.json
+            dist-runtime/wa-runtime-${{ inputs.runtime_version }}-arm64-v8a.zip
+            dist-runtime/wa-deps-${{ inputs.runtime_version }}.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-runtime-arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified runtime release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: wa-runtime-${{ inputs.runtime_version }}-arm64-v8a
+          path: dist-runtime
+
+      - name: Re-verify SHA-256 digests against runtime-manifest.json before publishing
+        env:
+          RVER: ${{ inputs.runtime_version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const m = JSON.parse(fs.readFileSync("dist-runtime/runtime-manifest.json", "utf8"));
+            const check = (file, expectedSha, expectedSize) => {
+              const buf = fs.readFileSync(file);
+              const actualSha = crypto.createHash("sha256").update(buf).digest("hex");
+              if (buf.length !== expectedSize) throw new Error(`${file} size mismatch: ${buf.length} != ${expectedSize}`);
+              if (actualSha !== expectedSha) throw new Error(`${file} sha256 mismatch: ${actualSha} != ${expectedSha}`);
+              console.log(`Verified ${file} (${buf.length} bytes, ${actualSha})`);
+            };
+            check(`dist-runtime/wa-runtime-${process.env.RVER}-arm64-v8a.zip`, m.sha256, m.archiveSizeBytes);
+            check(`dist-runtime/wa-deps-${process.env.RVER}.zip`, m.dependenciesSha256, m.dependenciesSizeBytes);
+          '
+
+      - name: Publish GitHub Release (updates /releases/latest/download/runtime-manifest.json)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: wa-runtime-${{ inputs.runtime_version }}
+          name: WhatsApp Engine Runtime v${{ inputs.runtime_version }} (arm64-v8a)
+          body: ${{ inputs.release_notes }}
+          draft: false
+          prerelease: false
+          make_latest: "true"
+          files: |
+            dist-runtime/runtime-manifest.json
+            dist-runtime/wa-runtime-${{ inputs.runtime_version }}-arm64-v8a.zip
+            dist-runtime/wa-deps-${{ inputs.runtime_version }}.zip
