@@ -263,9 +263,9 @@ jobs:
               echo "::error::zipalign binary not found at $ANDROID_HOME/build-tools/36.0.0/zipalign or on PATH."
               exit 1
             fi
-            echo "Running: $ZIPALIGN -c -v -P 16 $APK"
-            "$ZIPALIGN" -c -v -P 16 "$APK"
-            echo "zipalign -c -v -P 16 PASSED for $APK"
+            echo "Running: $ZIPALIGN -c -v -P 16 4 $APK"
+            "$ZIPALIGN" -c -v -P 16 4 "$APK"
+            echo "zipalign -c -v -P 16 4 PASSED for $APK"
           else
             echo "::warning::Runtime-disabled APK built (no packaged arm64-v8a libnode.so / libwa_node_bridge.so)."
           fi
