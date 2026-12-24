@@ -280,12 +280,14 @@ object WhatsAppNodeBridge {
 
   fun extractToolkitAssetsIfNeeded(context: Context): File {
     val layout = WhatsAppKeystoreManager.ensureStorageLayout(context)
-    val marker = File(layout.configDir, "engine_extracted_v2")
-    if (!marker.exists() || !File(layout.engineDir, "android-entry.js").exists()) {
+    val marker = File(layout.configDir, "engine_extracted_v3")
+    val entryFile = File(layout.engineDir, "android-entry.js")
+    val configFile = File(layout.engineDir, "src/config.js")
+    if (!marker.exists() || !entryFile.exists() || !configFile.exists()) {
       copyAssetFolder(context, ASSET_ROOT, layout.engineDir)
       marker.writeText("ok")
     }
-    return File(layout.engineDir, "android-entry.js")
+    return entryFile
   }
 
   private fun copyAssetFolder(context: Context, assetPath: String, destDir: File) {
@@ -309,19 +311,37 @@ object WhatsAppNodeBridge {
 
   fun isNodeProcessLaunched(): Boolean = nodeProcessLaunched.get()
 
+  // Injectable override strictly for deterministic JVM/Robolectric unit tests.
+  @Volatile internal var testNativeStartOverride: ((entryScript: String, dataDir: String, port: Int, apiKey: String, tmpDir: String) -> Int)? = null
+
+  fun resetForTest() {
+    started.set(false)
+    nodeProcessLaunched.set(false)
+    bridgeLoaded = false
+    testSupportedAbisOverride = null
+    testNativeStartOverride = null
+  }
+
   fun launchIfAvailable(context: Context, port: Int, apiKey: String): Pair<Boolean, String> {
-    val check = inspectRuntime(context)
+    val appCtx = context.applicationContext
+    val check = inspectRuntime(appCtx)
     if (!check.available) {
+      WhatsAppStartupDiagnostics.recordHandledFailure(appCtx, StartupStage.RUNTIME_INSPECT_OK, check.detailMessage)
       return false to check.detailMessage
     }
+    WhatsAppStartupDiagnostics.markStage(appCtx, StartupStage.RUNTIME_INSPECT_OK, check.nativeLibDiagnostics)
+
     // node::Start() in libnode.so (V8/libuv) can only execute once per OS process.
     // On restart after pause, resume the already-running loopback engine instead.
     if (nodeProcessLaunched.get()) {
-      val (code, _) = WhatsAppApiClient.resumeEngine(context)
+      val (code, _) = WhatsAppApiClient.resumeEngine(appCtx)
       return if (code in 200..299) {
+        WhatsAppStartupDiagnostics.markHealthy(appCtx)
         true to "Resumed local WhatsApp engine on 127.0.0.1:$port"
       } else {
-        false to "Embedded Node.js runtime was already started in this session and could not be resumed (HTTP $code). Force-stop and reopen the app to restart."
+        val msg = "Embedded Node.js runtime was already started in this session and could not be resumed (HTTP $code). Force-stop and reopen the app to restart."
+        WhatsAppStartupDiagnostics.recordHandledFailure(appCtx, StartupStage.JNI_START_NODE_RETURNED, msg)
+        false to msg
       }
     }
     if (!started.compareAndSet(false, true)) {
@@ -329,66 +349,110 @@ object WhatsAppNodeBridge {
     }
     if (!check.hasBundledNativeLibs) {
       started.set(false)
-      return false to "Native libraries must be packaged inside the APK native library directory (lib/arm64-v8a/) to load safely via System.loadLibrary(). (${check.nativeLibDiagnostics})"
+      val msg = "Native libraries must be packaged inside the APK native library directory (lib/arm64-v8a/) to load safely via System.loadLibrary(). (${check.nativeLibDiagnostics})"
+      WhatsAppStartupDiagnostics.recordHandledFailure(appCtx, StartupStage.RUNTIME_INSPECT_OK, msg)
+      return false to msg
     }
+
+    var currentStage = StartupStage.EXTRACT_ASSETS_OK
     return try {
+      val entryScript = extractToolkitAssetsIfNeeded(appCtx)
+      WhatsAppStartupDiagnostics.markStage(appCtx, StartupStage.EXTRACT_ASSETS_OK, entryScript.name)
+
       if (!bridgeLoaded) {
-        val bundled = locateBundledLibraries(context)
+        val bundled = locateBundledLibraries(appCtx)
         Log.i(TAG, "Loading bundled WhatsApp native libs: ${bundled.diagnosticsSummary}")
         val libCppAbiOk =
           bundled.libCppShared.abi.isEmpty() ||
             bundled.resolvedAbi.isEmpty() ||
             bundled.libCppShared.abi == bundled.resolvedAbi
         if (bundled.libCppShared.found && libCppAbiOk) {
+          currentStage = StartupStage.LOAD_LIBCPP_BEGIN
+          WhatsAppStartupDiagnostics.markStage(appCtx, StartupStage.LOAD_LIBCPP_BEGIN, bundled.libCppShared.describe())
           System.loadLibrary("c++_shared")
+          currentStage = StartupStage.LOAD_LIBCPP_OK
+          WhatsAppStartupDiagnostics.markStage(appCtx, StartupStage.LOAD_LIBCPP_OK)
         }
+        currentStage = StartupStage.LOAD_LIBNODE_BEGIN
+        WhatsAppStartupDiagnostics.markStage(appCtx, StartupStage.LOAD_LIBNODE_BEGIN, bundled.libNode.describe())
         System.loadLibrary("node")
+        currentStage = StartupStage.LOAD_LIBNODE_OK
+        WhatsAppStartupDiagnostics.markStage(appCtx, StartupStage.LOAD_LIBNODE_OK)
+
+        currentStage = StartupStage.LOAD_BRIDGE_BEGIN
+        WhatsAppStartupDiagnostics.markStage(appCtx, StartupStage.LOAD_BRIDGE_BEGIN, bundled.jniBridge.describe())
         System.loadLibrary(BRIDGE_LOAD_NAME)
+        currentStage = StartupStage.LOAD_BRIDGE_OK
+        WhatsAppStartupDiagnostics.markStage(appCtx, StartupStage.LOAD_BRIDGE_OK)
         bridgeLoaded = true
       }
-      val entryScript = extractToolkitAssetsIfNeeded(context)
-      val layout = WhatsAppKeystoreManager.ensureStorageLayout(context)
-      val tmpDir = File(context.cacheDir, "wa_tmp").apply { mkdirs() }
+
+      val layout = WhatsAppKeystoreManager.ensureStorageLayout(appCtx)
+      val tmpDir = File(appCtx.cacheDir, "wa_tmp").apply { mkdirs() }
       nodeProcessLaunched.set(true)
-      val worker =
-        Thread(
-          {
-            var exitCode = -1
-            try {
-              exitCode =
-                nativeStartNode(
-                  entryScript = entryScript.absolutePath,
-                  dataDir = layout.rootDir.absolutePath,
-                  port = port,
-                  apiKey = apiKey,
-                  tmpDir = tmpDir.absolutePath,
-                )
-              if (exitCode != 0) {
-                android.util.Log.e("WaNodeBridge", "Embedded Node.js exited with non-zero code $exitCode")
-                WhatsAppApiClient.updateEngineState {
-                  it.copy(
-                    engineState = "error",
-                    lastError = "Embedded Node.js exited with code $exitCode.",
-                  )
+      val runnable =
+        Runnable {
+          try {
+            WhatsAppStartupDiagnostics.markStage(appCtx, StartupStage.JNI_START_NODE_BEGIN, "port=$port")
+            val exitCode =
+              testNativeStartOverride?.invoke(
+                entryScript.absolutePath,
+                layout.rootDir.absolutePath,
+                port,
+                apiKey,
+                tmpDir.absolutePath,
+              ) ?: nativeStartNode(
+                entryScript = entryScript.absolutePath,
+                dataDir = layout.rootDir.absolutePath,
+                port = port,
+                apiKey = apiKey,
+                tmpDir = tmpDir.absolutePath,
+              )
+            WhatsAppStartupDiagnostics.markStage(appCtx, StartupStage.JNI_START_NODE_RETURNED, "exitCode=$exitCode")
+            if (exitCode != 0) {
+              val jsErr = WhatsAppStartupDiagnostics.readJsLastErrorSummary(appCtx)
+              val msg =
+                if (jsErr.isNotBlank()) {
+                  "Embedded Node.js exited with code $exitCode: $jsErr"
+                } else {
+                  "Embedded Node.js exited with code $exitCode."
                 }
-                WhatsAppEngineManager.syncRuntimeStatusFromService(
-                  "error",
-                  "Embedded Node.js exited with code $exitCode.",
-                )
+              Log.e(TAG, msg)
+              WhatsAppStartupDiagnostics.recordHandledFailure(appCtx, StartupStage.JNI_START_NODE_RETURNED, msg)
+              WhatsAppApiClient.updateEngineState {
+                it.copy(engineState = "error", lastError = msg)
               }
-            } finally {
-              started.set(false)
+              WhatsAppEngineManager.refreshCrashReportFromService(appCtx)
+              WhatsAppEngineManager.syncRuntimeStatusFromService("error", msg)
+            } else {
+              WhatsAppStartupDiagnostics.markStopped(appCtx)
             }
-          },
-          "wa-node-runtime",
-        )
+          } catch (t: Throwable) {
+            nodeProcessLaunched.set(false)
+            val msg = "Embedded Node.js runtime threw ${t.javaClass.simpleName}: ${t.message ?: "no detail"}"
+            Log.e(TAG, msg, t)
+            WhatsAppStartupDiagnostics.recordHandledFailure(appCtx, StartupStage.JNI_START_NODE_BEGIN, msg, t)
+            WhatsAppApiClient.updateEngineState {
+              it.copy(engineState = "error", lastError = msg)
+            }
+            WhatsAppEngineManager.refreshCrashReportFromService(appCtx)
+            WhatsAppEngineManager.syncRuntimeStatusFromService("error", msg)
+          } finally {
+            started.set(false)
+          }
+        }
+      // Allocate a 4 MB stack for V8/TurboFan + Baileys ESM compilation inside ART.
+      val worker = Thread(null, runnable, "wa-node-runtime", 4L * 1024L * 1024L)
       worker.isDaemon = true
       worker.start()
       true to "Embedded Node.js engine starting on 127.0.0.1:$port"
     } catch (t: Throwable) {
       started.set(false)
       nodeProcessLaunched.set(false)
-      false to "Failed to start embedded Node.js runtime: ${t.message ?: t.javaClass.simpleName}"
+      val msg = "Failed at ${currentStage.name}: ${t.javaClass.simpleName}: ${t.message ?: "unknown error"}"
+      Log.e(TAG, msg, t)
+      WhatsAppStartupDiagnostics.recordHandledFailure(appCtx, currentStage, msg, t)
+      false to msg
     }
   }
 

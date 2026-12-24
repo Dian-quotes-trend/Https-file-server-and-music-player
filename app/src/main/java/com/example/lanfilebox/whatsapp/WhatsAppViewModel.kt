@@ -155,6 +155,11 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
     WhatsAppEngineManager.dismissUpdate()
   }
 
+  fun dismissCrashReport() {
+    WhatsAppEngineManager.dismissCrashReport(appContext)
+    _uiState.update { it.copy(statusMessage = "Startup diagnostics cleared.") }
+  }
+
   fun startEngine() {
     val (ok, msg) = WhatsAppEngineManager.startEngine(appContext)
     _uiState.update { it.copy(statusMessage = msg) }

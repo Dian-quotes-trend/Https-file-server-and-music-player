@@ -29,23 +29,34 @@ class WhatsAppForegroundService : Service() {
     private const val ACTION_STOP = "com.example.lanfilebox.WA_STOP"
 
     @Volatile private var instanceRunning = false
+    private val bootInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    fun startService(context: Context) {
-      val intent = Intent(context, WhatsAppForegroundService::class.java).apply {
+    fun startService(context: Context): Pair<Boolean, String> {
+      val appCtx = context.applicationContext
+      WhatsAppStartupDiagnostics.markStage(appCtx, StartupStage.FGS_START_REQUESTED)
+      val intent = Intent(appCtx, WhatsAppForegroundService::class.java).apply {
         action = ACTION_START
       }
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        context.startForegroundService(intent)
-      } else {
-        context.startService(intent)
+      return try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          appCtx.startForegroundService(intent)
+        } else {
+          appCtx.startService(intent)
+        }
+        true to "Foreground service start requested."
+      } catch (t: Throwable) {
+        val msg = "Could not start WhatsApp foreground service (${t.javaClass.simpleName}): ${t.message ?: "blocked by Android"}"
+        WhatsAppStartupDiagnostics.recordHandledFailure(appCtx, StartupStage.FGS_START_REQUESTED, msg, t)
+        false to msg
       }
     }
 
     fun stopService(context: Context) {
-      val intent = Intent(context, WhatsAppForegroundService::class.java).apply {
+      val appCtx = context.applicationContext
+      val intent = Intent(appCtx, WhatsAppForegroundService::class.java).apply {
         action = ACTION_STOP
       }
-      context.startService(intent)
+      runCatching { appCtx.startService(intent) }
     }
 
     fun isRunning(): Boolean = instanceRunning
@@ -67,28 +78,77 @@ class WhatsAppForegroundService : Service() {
       return START_NOT_STICKY
     }
 
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-      startForeground(
-        NOTIFICATION_ID,
-        buildNotification("Checking embedded WhatsApp engine…"),
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-      )
-    } else {
-      startForeground(NOTIFICATION_ID, buildNotification("Checking embedded WhatsApp engine…"))
+    WhatsAppStartupDiagnostics.markStage(applicationContext, StartupStage.FGS_ON_START_COMMAND)
+    val fgOk =
+      runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+          startForeground(
+            NOTIFICATION_ID,
+            buildNotification("Checking embedded WhatsApp engine…"),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+          )
+        } else {
+          startForeground(NOTIFICATION_ID, buildNotification("Checking embedded WhatsApp engine…"))
+        }
+      }
+    if (fgOk.isFailure) {
+      val err = fgOk.exceptionOrNull()
+      val msg = "startForeground() failed (${err?.javaClass?.simpleName}): ${err?.message ?: "unknown error"}"
+      WhatsAppStartupDiagnostics.recordHandledFailure(applicationContext, StartupStage.FGS_ON_START_COMMAND, msg, err)
+      WhatsAppEngineManager.refreshCrashReportFromService(applicationContext)
+      WhatsAppApiClient.updateEngineState {
+        it.copy(engineState = "error", lastError = msg)
+      }
+      WhatsAppEngineManager.syncRuntimeStatusFromService("error", msg)
+      instanceRunning = false
+      stopSelf()
+      return START_NOT_STICKY
     }
+    WhatsAppStartupDiagnostics.markStage(applicationContext, StartupStage.FGS_START_FOREGROUND_OK)
 
     if (!instanceRunning) {
       instanceRunning = true
       registerNetworkWatcher()
-      bootEngine()
+      if (bootInProgress.compareAndSet(false, true)) {
+        val appCtx = applicationContext
+        val bootThread =
+          Thread(
+            {
+              try {
+                bootEngine()
+              } catch (t: Throwable) {
+                val msg = "WhatsApp boot failed (${t.javaClass.simpleName}): ${t.message ?: "unknown error"}"
+                WhatsAppStartupDiagnostics.recordHandledFailure(appCtx, StartupStage.BOOT_ENGINE_BEGIN, msg, t)
+                WhatsAppEngineManager.refreshCrashReportFromService(appCtx)
+                WhatsAppApiClient.updateEngineState {
+                  it.copy(engineState = "error", lastError = msg)
+                }
+                WhatsAppEngineManager.syncRuntimeStatusFromService("error", msg)
+                runCatching { updateNotification("WhatsApp engine error") }
+                instanceRunning = false
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                stopSelf()
+              } finally {
+                bootInProgress.set(false)
+              }
+            },
+            "wa-engine-boot",
+          )
+        bootThread.isDaemon = true
+        bootThread.start()
+      }
     }
-    return START_STICKY
+    // Never use START_STICKY: prevents Android from crash-looping a failing embedded runtime.
+    return START_NOT_STICKY
   }
 
   private fun bootEngine() {
+    if (!instanceRunning) return
+    WhatsAppStartupDiagnostics.markStage(applicationContext, StartupStage.BOOT_ENGINE_BEGIN)
     WhatsAppKeystoreManager.ensureStorageLayout(applicationContext)
     val check = WhatsAppNodeBridge.inspectRuntime(applicationContext)
     if (!check.available) {
+      WhatsAppStartupDiagnostics.recordHandledFailure(applicationContext, StartupStage.RUNTIME_INSPECT_OK, check.detailMessage)
       WhatsAppApiClient.updateEngineState {
         it.copy(
           engineState = "runtime_missing",
@@ -98,7 +158,10 @@ class WhatsAppForegroundService : Service() {
         )
       }
       WhatsAppEngineManager.syncRuntimeStatusFromService("runtime_missing", check.detailMessage)
-      updateNotification("WhatsApp runtime not installed (setup required)")
+      runCatching { updateNotification("WhatsApp runtime not installed (setup required)") }
+      instanceRunning = false
+      runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+      stopSelf()
       return
     }
 
@@ -120,41 +183,83 @@ class WhatsAppForegroundService : Service() {
         it.copy(engineState = "error", lastError = msg)
       }
       WhatsAppEngineManager.syncRuntimeStatusFromService("error", msg)
-      updateNotification("WhatsApp engine error")
+      runCatching { updateNotification("WhatsApp engine error") }
+      instanceRunning = false
+      runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+      stopSelf()
       return
     }
 
-    Thread(
-      {
-        var ready = false
-        for (i in 0 until 20) {
-          if (!instanceRunning) return@Thread
-          if (WhatsAppApiClient.checkHealth(applicationContext)) {
-            ready = true
-            break
-          }
+    WhatsAppStartupDiagnostics.markStage(applicationContext, StartupStage.HEALTH_CHECK_BEGIN, "127.0.0.1:$port")
+    val waitThread =
+      Thread(
+        {
           try {
-            Thread.sleep(500L)
-          } catch (_: InterruptedException) {
-            return@Thread
+            var ready = false
+            var exitedEarly = false
+            for (i in 0 until 30) {
+              if (!instanceRunning) return@Thread
+              if (WhatsAppApiClient.checkHealth(applicationContext)) {
+                ready = true
+                break
+              }
+              if (i >= 2 && !WhatsAppNodeBridge.isEngineThreadActive()) {
+                exitedEarly = true
+                break
+              }
+              try {
+                Thread.sleep(500L)
+              } catch (_: InterruptedException) {
+                return@Thread
+              }
+            }
+            if (ready && instanceRunning) {
+              WhatsAppStartupDiagnostics.markHealthy(applicationContext)
+              runCatching { WhatsAppApiClient.fetchStatus(applicationContext) }
+              runCatching { WhatsAppApiClient.startSse(applicationContext) }
+              WhatsAppEngineManager.syncRuntimeStatusFromService("running", "")
+              runCatching { updateNotification("Local WhatsApp engine active on 127.0.0.1:$port") }
+            } else if (exitedEarly && instanceRunning) {
+              val err =
+                WhatsAppApiClient.state.value.lastError.ifBlank {
+                  WhatsAppStartupDiagnostics.readJsLastErrorSummary(applicationContext).ifBlank {
+                    "Embedded Node.js exited before the local API became ready on 127.0.0.1:$port."
+                  }
+                }
+              WhatsAppApiClient.updateEngineState { it.copy(engineState = "error", lastError = err) }
+              WhatsAppEngineManager.syncRuntimeStatusFromService("error", err)
+              runCatching { updateNotification("WhatsApp engine exited during startup") }
+              instanceRunning = false
+              runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+              stopSelf()
+            } else if (instanceRunning) {
+              val jsErr = WhatsAppStartupDiagnostics.readJsLastErrorSummary(applicationContext)
+              val err =
+                if (jsErr.isNotBlank()) {
+                  "Local API health check timed out on 127.0.0.1:$port. Last JS error: $jsErr"
+                } else {
+                  "Local API health check timed out on 127.0.0.1:$port."
+                }
+              WhatsAppStartupDiagnostics.recordHandledFailure(applicationContext, StartupStage.HEALTH_CHECK_TIMEOUT, err)
+              WhatsAppEngineManager.refreshCrashReportFromService(applicationContext)
+              WhatsAppApiClient.updateEngineState {
+                it.copy(engineState = "error", lastError = err)
+              }
+              WhatsAppEngineManager.syncRuntimeStatusFromService("error", err)
+              runCatching { updateNotification("WhatsApp engine health check failed") }
+            }
+          } catch (t: Throwable) {
+            val msg = "Health check watcher error (${t.javaClass.simpleName}): ${t.message ?: "unknown"}"
+            WhatsAppStartupDiagnostics.recordHandledFailure(applicationContext, StartupStage.HEALTH_CHECK_BEGIN, msg, t)
+            WhatsAppEngineManager.refreshCrashReportFromService(applicationContext)
+            WhatsAppApiClient.updateEngineState { it.copy(engineState = "error", lastError = msg) }
+            WhatsAppEngineManager.syncRuntimeStatusFromService("error", msg)
           }
-        }
-        if (ready && instanceRunning) {
-          WhatsAppApiClient.fetchStatus(applicationContext)
-          WhatsAppApiClient.startSse(applicationContext)
-          WhatsAppEngineManager.syncRuntimeStatusFromService("running", "")
-          updateNotification("Local WhatsApp engine active on 127.0.0.1:$port")
-        } else if (instanceRunning) {
-          val err = "Local API health check timed out on 127.0.0.1:$port."
-          WhatsAppApiClient.updateEngineState {
-            it.copy(engineState = "error", lastError = err)
-          }
-          WhatsAppEngineManager.syncRuntimeStatusFromService("error", err)
-          updateNotification("WhatsApp engine health check failed")
-        }
-      },
-      "wa-health-wait",
-    ).start()
+        },
+        "wa-health-wait",
+      )
+    waitThread.isDaemon = true
+    waitThread.start()
   }
 
   private fun registerNetworkWatcher() {
@@ -180,11 +285,13 @@ class WhatsAppForegroundService : Service() {
 
   private fun shutdownEngine() {
     instanceRunning = false
+    bootInProgress.set(false)
     unregisterNetworkWatcher()
     WhatsAppApiClient.stopSse()
     if (WhatsAppNodeBridge.isNodeProcessLaunched()) {
       Thread({ runCatching { WhatsAppApiClient.pauseEngine(applicationContext) } }, "wa-pause").start()
     }
+    WhatsAppStartupDiagnostics.markStopped(applicationContext)
     WhatsAppApiClient.updateEngineState {
       it.copy(
         engineState = "stopped",

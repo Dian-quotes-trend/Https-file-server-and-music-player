@@ -1,9 +1,13 @@
 'use strict';
 /**
  * Android loopback launcher for the unmodified wa-toolkit engine.
- * Enforces 127.0.0.1 binding, disables panel hosting env vars, and preserves
- * all original wa-toolkit privacy and sync defaults.
+ * Enforces 127.0.0.1 binding, disables panel hosting env vars, records
+ * synchronous startup breadcrumbs to DATA_DIR/logs/, and avoids calling
+ * process.exit() so embedded errors never kill the host Android process.
  */
+const fs = require('fs');
+const path = require('path');
+
 delete process.env.SERVER_PORT;
 process.env.HOST = '127.0.0.1';
 if (!process.env.PORT) process.env.PORT = '38411';
@@ -16,16 +20,42 @@ if (process.env.AUTO_DOWNLOAD_STATUS === undefined) process.env.AUTO_DOWNLOAD_ST
 if (process.env.AUTO_VIEW_STATUS === undefined) process.env.AUTO_VIEW_STATUS = 'false';
 if (process.env.MAX_MESSAGES_PER_CHAT === undefined) process.env.MAX_MESSAGES_PER_CHAT = '300';
 
-const crypto = require('crypto');
-const config = require('./src/config');
-const { WhatsApp } = require('./src/client');
-const { createServer } = require('./src/server');
+const logsDir = path.join(path.resolve(__dirname, process.env.DATA_DIR || 'data'), 'logs');
+const traceFile = path.join(logsDir, 'wa-entry-trace.log');
+const lastErrorFile = path.join(logsDir, 'wa-last-error.json');
+
+function trace(stage, detail) {
+  try {
+    fs.mkdirSync(logsDir, { recursive: true });
+    const ts = new Date().toISOString();
+    const line = detail ? `[${ts}] ${stage}: ${detail}\n` : `[${ts}] ${stage}\n`;
+    fs.appendFileSync(traceFile, line, 'utf8');
+  } catch (_) {}
+}
+
+function writeLastError(stage, err) {
+  try {
+    fs.mkdirSync(logsDir, { recursive: true });
+    const payload = {
+      stage,
+      timestamp: Date.now(),
+      message: err && err.message ? String(err.message) : String(err),
+      stack: err && err.stack ? String(err.stack).slice(0, 1600) : '',
+    };
+    fs.writeFileSync(lastErrorFile, JSON.stringify(payload, null, 2), 'utf8');
+  } catch (_) {}
+}
+
+trace(
+  'JS_ENTRY_LOADED',
+  `node=${process.version} arch=${process.arch} platform=${process.platform} pid=${process.pid}`
+);
 
 function isLoopbackAddr(addr) {
   return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
 }
 
-function bearerMatches(req, expectedDigest) {
+function bearerMatches(req, expectedDigest, crypto) {
   const h = req.headers.authorization || '';
   const m = /^Bearer\s+(.+)$/i.exec(h);
   if (!m) return false;
@@ -33,10 +63,39 @@ function bearerMatches(req, expectedDigest) {
   return crypto.timingSafeEqual(got, expectedDigest);
 }
 
+process.on('unhandledRejection', (e) => {
+  const msg = e && e.message ? e.message : String(e);
+  trace('JS_UNHANDLED_REJECTION', msg);
+  writeLastError('JS_UNHANDLED_REJECTION', e);
+  console.error('[wa-android] unhandledRejection:', msg);
+});
+process.on('uncaughtException', (e) => {
+  const msg = e && e.message ? e.message : String(e);
+  trace('JS_UNCAUGHT_EXCEPTION', msg);
+  writeLastError('JS_UNCAUGHT_EXCEPTION', e);
+  console.error('[wa-android] uncaughtException:', msg);
+});
+
+let activeApi = null;
+
 async function main() {
+  trace('JS_REQUIRE_CRYPTO');
+  const crypto = require('crypto');
+
+  trace('JS_REQUIRE_CONFIG');
+  const config = require('./src/config');
+
+  trace('JS_REQUIRE_CLIENT');
+  const { WhatsApp } = require('./src/client');
+
+  trace('JS_REQUIRE_SERVER');
+  const { createServer } = require('./src/server');
+
   const cfg = config.build();
   // Hard guard: never bind anything other than loopback inside Android.
   cfg.host = '127.0.0.1';
+  trace('JS_CONFIG_BUILT', `host=${cfg.host} port=${cfg.port}`);
+
   const { key } = config.ensureApiKey(cfg);
   const keyDigest = crypto.createHash('sha256').update(String(key)).digest();
   const wa = new WhatsApp(cfg);
@@ -46,6 +105,8 @@ async function main() {
     apiKey: key,
     log: (m) => console.error('[wa-android]', m),
   });
+  activeApi = api;
+  trace('JS_CREATE_SERVER_OK');
 
   // Register clean lifecycle handlers BEFORE wa.start() so early SIGTERM never skips cleanup.
   let closing = false;
@@ -53,9 +114,12 @@ async function main() {
   const shutdown = async () => {
     if (closing) return;
     closing = true;
+    trace('JS_SHUTDOWN_BEGIN');
     await wa.stop().catch(() => {});
     await api.close().catch(() => {});
-    process.exit(0);
+    trace('JS_SHUTDOWN_DONE');
+    // Never call process.exit() inside the embedded Android host process.
+    process.exitCode = 0;
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
@@ -67,7 +131,7 @@ async function main() {
   api.server.on('request', async (req, res) => {
     const pathname = (req.url || '').split('?')[0];
     if (pathname === '/__android/pause' || pathname === '/__android/resume') {
-      if (req.method !== 'POST' || !isLoopbackAddr(req.socket.remoteAddress || '') || !bearerMatches(req, keyDigest)) {
+      if (req.method !== 'POST' || !isLoopbackAddr(req.socket.remoteAddress || '') || !bearerMatches(req, keyDigest, crypto)) {
         res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Loopback control unauthorized.' } }));
         return;
@@ -81,7 +145,11 @@ async function main() {
         } else {
           if (paused) {
             paused = false;
-            wa.start().catch((e) => console.error('[wa-android] resume error:', e && e.message ? e.message : e));
+            wa.start().catch((e) => {
+              trace('JS_RESUME_ERROR', e && e.message ? e.message : String(e));
+              writeLastError('JS_RESUME_ERROR', e);
+              console.error('[wa-android] resume error:', e && e.message ? e.message : e);
+            });
           }
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ resumed: true }));
@@ -95,20 +163,24 @@ async function main() {
     for (const fn of baseListeners) fn.call(api.server, req, res);
   });
 
+  trace('JS_LISTEN_BEGIN', `${cfg.host}:${cfg.port}`);
   await api.listen();
+  trace('JS_LISTEN_OK', `${cfg.host}:${cfg.port}`);
   console.log('[wa-android] loopback API ready on 127.0.0.1:' + cfg.port);
 
+  trace('JS_WA_START_BEGIN');
   await wa.start();
+  trace('JS_WA_START_OK');
 }
 
-process.on('unhandledRejection', (e) => {
-  console.error('[wa-android] unhandledRejection:', e && e.message ? e.message : e);
-});
-process.on('uncaughtException', (e) => {
-  console.error('[wa-android] uncaughtException:', e && e.message ? e.message : e);
-});
-
-main().catch((e) => {
-  console.error('[wa-android] fatal:', e && e.message ? e.message : e);
-  process.exit(1);
+main().catch(async (e) => {
+  const msg = e && e.message ? e.message : String(e);
+  trace('JS_FATAL_ERROR', msg);
+  writeLastError('JS_FATAL_ERROR', e);
+  console.error('[wa-android] fatal:', msg);
+  if (activeApi) {
+    await activeApi.close().catch(() => {});
+  }
+  // Do NOT call process.exit(1): in embedded libnode.so it kills the entire Android app process.
+  process.exitCode = 1;
 });

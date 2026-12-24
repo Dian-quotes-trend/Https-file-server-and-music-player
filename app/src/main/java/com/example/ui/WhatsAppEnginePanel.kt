@@ -69,6 +69,7 @@ fun WhatsAppEngineProvisionCard(
   onCheckUpdates: () -> Unit,
   onUpdateNow: () -> Unit,
   onDismissUpdate: () -> Unit,
+  onDismissCrashReport: () -> Unit = {},
   onRefresh: () -> Unit,
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -127,7 +128,7 @@ fun WhatsAppEngineProvisionCard(
         NotInstalledOrFailedCard(
           engine = engine,
           onInstallAndStart = onInstallAndStart,
-          onRetry = onRetry,
+          onRetry = if (engine.installedRuntime != null && engine.errorCode in setOf("STARTUP_CRASH", "ENGINE_START_ERROR", "FGS_START_FAILED")) onStart else onRetry,
         )
       }
       else -> {
@@ -144,6 +145,14 @@ fun WhatsAppEngineProvisionCard(
           onRefresh = onRefresh,
         )
       }
+    }
+
+    val crash = engine.lastCrashReport
+    if (crash != null) {
+      StartupCrashDiagnosticsCard(
+        report = crash,
+        onDismiss = onDismissCrashReport,
+      )
     }
 
     if (engine.runtimeWxNotice.isNotBlank()) {
@@ -165,6 +174,80 @@ fun WhatsAppEngineProvisionCard(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun StartupCrashDiagnosticsCard(
+  report: com.example.lanfilebox.whatsapp.StartupCrashReport,
+  onDismiss: () -> Unit,
+) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val formatted = androidx.compose.runtime.remember(report) { report.formatForUser() }
+  OutlinedCard(
+    shape = RoundedCornerShape(14.dp),
+    colors = CardDefaults.outlinedCardColors(
+      containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f)
+    ),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+    modifier = Modifier.fillMaxWidth().testTag("wa_startup_crash_card"),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(Icons.Outlined.ErrorOutline, contentDescription = "Startup crash", tint = MaterialTheme.colorScheme.error)
+        Text(
+          text = "LAST STARTUP DIAGNOSTICS",
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.error,
+        )
+      }
+      Text(
+        text = report.summaryLine(),
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text(
+          text = formatted.take(1600),
+          style = MaterialTheme.typography.labelSmall,
+          fontFamily = FontFamily.Monospace,
+          modifier = Modifier.padding(10.dp),
+        )
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedButton(
+          onClick = {
+            val cb = context.getSystemService(android.content.ClipboardManager::class.java)
+            cb?.setPrimaryClip(android.content.ClipData.newPlainText("WA Startup Diagnostics", formatted))
+            android.widget.Toast.makeText(context, "Diagnostics copied", android.widget.Toast.LENGTH_SHORT).show()
+          },
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("wa_copy_crash_diag_btn"),
+        ) {
+          Text("COPY REPORT")
+        }
+        TextButton(
+          onClick = onDismiss,
+          modifier = Modifier.heightIn(min = 48.dp).testTag("wa_dismiss_crash_diag_btn"),
+        ) {
+          Text("DISMISS")
         }
       }
     }
@@ -246,7 +329,13 @@ private fun NotInstalledOrFailedCard(
       ) {
         Icon(Icons.Outlined.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text(if (failed) "RETRY INSTALLATION" else "INSTALL & START", fontWeight = FontWeight.Bold)
+        val retryLabel =
+          if (engine.installedRuntime != null && engine.errorCode in setOf("STARTUP_CRASH", "ENGINE_START_ERROR", "FGS_START_FAILED")) {
+            "RETRY START"
+          } else {
+            "RETRY INSTALLATION"
+          }
+        Text(if (failed) retryLabel else "INSTALL & START", fontWeight = FontWeight.Bold)
       }
     }
   }

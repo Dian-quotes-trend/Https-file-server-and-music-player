@@ -119,6 +119,7 @@ fun WhatsAppTabScreen(
               onCheckUpdates = { viewModel.checkForUpdates() },
               onUpdateNow = { viewModel.updateNow() },
               onDismissUpdate = { viewModel.dismissUpdate() },
+              onDismissCrashReport = { viewModel.dismissCrashReport() },
               onRefresh = {
                 viewModel.refreshRuntimeInfo()
                 viewModel.refreshAllData()

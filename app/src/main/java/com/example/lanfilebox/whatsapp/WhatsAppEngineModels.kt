@@ -217,6 +217,7 @@ data class EngineManagerSnapshot(
   val canCancel: Boolean = false,
   val canRetry: Boolean = false,
   val runtimeWxNotice: String = "",
+  val lastCrashReport: StartupCrashReport? = null,
 ) {
   fun isProvisioning(): Boolean =
     state == EngineInstallState.CHECKING_DEVICE ||
@@ -274,6 +275,7 @@ data class EngineManagerSnapshot(
       .put("lastHealthOk", lastHealth?.ok ?: false)
       .put("lastHealthDetail", lastHealth?.detail.orEmpty())
       .put("uptimeMs", lastHealth?.uptimeMs ?: 0L)
+      .put("lastCrashReport", lastCrashReport?.toJson() ?: JSONObject.NULL)
   }
 
   companion object {

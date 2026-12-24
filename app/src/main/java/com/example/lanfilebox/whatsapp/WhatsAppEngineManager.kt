@@ -98,12 +98,15 @@ object WhatsAppEngineManager {
         else -> null
       }
 
+    val crashReport = WhatsAppStartupDiagnostics.inspectPreviousRun(appCtx)
+    val crashLatched = WhatsAppStartupDiagnostics.isCrashLatched(appCtx) && crashReport != null
     val liveEngineState = WhatsAppApiClient.state.value.engineState
     val nextState =
       when {
         installingLock.get() -> _snapshot.value.state
         effectiveInstalled != null && liveEngineState == "running" -> EngineInstallState.RUNNING
         effectiveInstalled != null && liveEngineState == "starting" -> EngineInstallState.STARTING
+        crashLatched -> EngineInstallState.INSTALLATION_FAILED
         persisted != null && !check.available -> EngineInstallState.RUNTIME_MISSING
         effectiveInstalled != null -> {
           val dismissed = _snapshot.value.updateDismissedVersion
@@ -128,6 +131,10 @@ object WhatsAppEngineManager {
         freeStorageBytes = freeBytes,
         installedRuntime = effectiveInstalled ?: persisted,
         runtimeWxNotice = wxNotice,
+        lastCrashReport = crashReport,
+        errorCode = if (crashLatched) "STARTUP_CRASH" else cur.errorCode,
+        errorMessage = if (crashLatched) crashReport?.summaryLine().orEmpty() else cur.errorMessage,
+        canRetry = if (crashLatched) true else cur.canRetry,
       )
     }
     return _snapshot.value
@@ -177,6 +184,21 @@ object WhatsAppEngineManager {
         {
           try {
             executeProvisioningFlow(appCtx, isRepair = isRepair, isUpdate = isUpdate, autoStart = autoStart)
+          } catch (t: Throwable) {
+            val msg = "Provisioning failed (${t.javaClass.simpleName}): ${t.message ?: "unexpected error"}"
+            val report = WhatsAppStartupDiagnostics.recordHandledFailure(appCtx, StartupStage.POST_INSTALL_HANDOFF, msg, t)
+            runCatching { cleanupStagingAndPartials(WhatsAppKeystoreManager.ensureStorageLayout(appCtx)) }
+            _snapshot.update {
+              it.copy(
+                state = EngineInstallState.INSTALLATION_FAILED,
+                currentOperation = "Setup failed",
+                errorCode = "PROVISION_CRASH",
+                errorMessage = msg,
+                lastCrashReport = report,
+                canCancel = false,
+                canRetry = true,
+              )
+            }
           } finally {
             installingLock.set(false)
             activeWorker = null
@@ -296,6 +318,7 @@ object WhatsAppEngineManager {
         errorCode = "",
         errorMessage = "",
         canCancel = false,
+        canRetry = false,
       )
     }
     testStartEngineOverride?.let {
@@ -311,8 +334,41 @@ object WhatsAppEngineManager {
       }
       return ok to if (ok) "Engine running" else "Health check failed"
     }
-    WhatsAppForegroundService.startService(appCtx)
+    WhatsAppStartupDiagnostics.beginAttempt(appCtx, "start_engine")
+    val (started, startMsg) = WhatsAppForegroundService.startService(appCtx)
+    if (!started) {
+      val report = WhatsAppStartupDiagnostics.getLastCrashReport(appCtx)
+      _snapshot.update {
+        it.copy(
+          state = EngineInstallState.INSTALLATION_FAILED,
+          currentOperation = "Failed to start engine",
+          errorCode = "FGS_START_FAILED",
+          errorMessage = startMsg,
+          lastCrashReport = report,
+          canRetry = true,
+        )
+      }
+      return false to startMsg
+    }
     return true to "Starting local WhatsApp engine on 127.0.0.1…"
+  }
+
+  fun dismissCrashReport(context: Context) {
+    WhatsAppStartupDiagnostics.clearCrashReport(context.applicationContext)
+    _snapshot.update { cur ->
+      val resetState =
+        if (cur.state == EngineInstallState.INSTALLATION_FAILED && cur.installedRuntime != null) {
+          EngineInstallState.STOPPED
+        } else {
+          cur.state
+        }
+      cur.copy(
+        state = resetState,
+        lastCrashReport = null,
+        errorCode = if (cur.errorCode == "STARTUP_CRASH") "" else cur.errorCode,
+        errorMessage = if (cur.errorCode == "STARTUP_CRASH") "" else cur.errorMessage,
+      )
+    }
   }
 
   fun stopEngine(context: Context) {
@@ -371,7 +427,7 @@ object WhatsAppEngineManager {
   }
 
   fun syncRuntimeStatusFromService(engineState: String, lastError: String) {
-    if (installingLock.get()) return
+    if (installingLock.get() && !(engineState == "error" && _snapshot.value.state == EngineInstallState.STARTING)) return
     _snapshot.update { cur ->
       val mapped =
         when (engineState) {
@@ -384,9 +440,16 @@ object WhatsAppEngineManager {
         }
       cur.copy(
         state = mapped,
+        errorCode = if (engineState == "error") "ENGINE_START_ERROR" else cur.errorCode,
         errorMessage = if (engineState == "error") lastError else cur.errorMessage,
+        canRetry = if (engineState == "error") true else cur.canRetry,
       )
     }
+  }
+
+  internal fun refreshCrashReportFromService(context: Context) {
+    val report = WhatsAppStartupDiagnostics.getLastCrashReport(context.applicationContext) ?: return
+    _snapshot.update { it.copy(lastCrashReport = report) }
   }
 
   private fun executeProvisioningFlow(

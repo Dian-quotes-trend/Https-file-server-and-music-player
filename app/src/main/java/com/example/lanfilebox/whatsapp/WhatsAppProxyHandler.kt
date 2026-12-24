@@ -52,6 +52,7 @@ object WhatsAppProxyHandler {
           .put("startedAtMs", snap.startedAtMs)
           .put("privateStorageBytes", storageBytes)
           .put("loopbackPort", WhatsAppKeystoreManager.getLoopbackPort(context))
+          .put("lastCrashReport", mgr.lastCrashReport?.toJson() ?: JSONObject.NULL)
           .put("engineManager", mgr.toJson())
           .put(
             "privacyDefaults",
