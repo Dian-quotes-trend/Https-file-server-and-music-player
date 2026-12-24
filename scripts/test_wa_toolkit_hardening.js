@@ -484,6 +484,31 @@ test('wa-toolkit JS source contains no Unicode property escapes (\\p{} or \\P{})
   }
 });
 
+test('runtime supports exact failing regex /[\\p{Cc}\\p{Zl}\\p{Zp}]/gu', async () => {
+  const re = new RegExp('[\\p{Cc}\\p{Zl}\\p{Zp}]', 'gu');
+  assert.strictEqual('a\u0000b\u001fc\u007fd\u2028e\u2029f'.replace(re, ''), 'abcdef');
+  assert.deepStrictEqual('\u0000\u2028\u2029'.match(re), ['\u0000', '\u2028', '\u2029']);
+  assert.strictEqual('Hello WhatsApp 123'.match(re), null);
+});
+
+test('runtime supports Unicode property escapes and Intl.Segmenter independently', async () => {
+  assert.strictEqual(/\p{ASCII}/u.test('A'), true);
+  assert.strictEqual(/\p{ASCII}/u.test('👍'), false);
+  assert.strictEqual(/\P{ASCII}/u.test('👍'), true);
+  assert.strictEqual(/\P{ASCII}/u.test('A'), false);
+  assert.deepStrictEqual('café 日本語 123'.match(/\p{L}+/gu), ['café', '日本語']);
+
+  assert.strictEqual(typeof Intl.Segmenter, 'function', 'Intl.Segmenter must be available');
+  const seg = new Intl.Segmenter('en', { granularity: 'grapheme' });
+  const parts = (s) => Array.from(seg.segment(s), (p) => p.segment);
+  assert.deepStrictEqual(parts('👍'), ['👍']);
+  assert.deepStrictEqual(parts('👍🏽'), ['👍🏽']);
+  assert.deepStrictEqual(parts('👩‍💻'), ['👩‍💻']);
+  assert.deepStrictEqual(parts('🇺🇬'), ['🇺🇬']);
+  assert.deepStrictEqual(parts('1️⃣'), ['1️⃣']);
+  assert.deepStrictEqual(parts('👍👍'), ['👍', '👍']);
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

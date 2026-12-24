@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       runtime_version:
-        description: "Version tag for this runtime package (e.g. 1.0.0)"
+        description: "Version tag for this runtime package (e.g. 1.1.0)"
         required: true
-        default: "1.0.0"
+        default: "1.1.0"
       node_version:
         description: "Node.js 22 LTS version to build or match (e.g. 22.14.0)"
         required: true
@@ -26,7 +26,7 @@ on:
       release_notes:
         description: "Short changelog for UPDATE AVAILABLE banner"
         required: false
-        default: "Node.js 22 LTS arm64-v8a runtime (NDK r29, API 30, upstream PR #65772/#65773/#65774 backports)"
+        default: "Node.js 22.14.0 LTS arm64-v8a runtime with full ICU (--with-intl=full-icu, NDK r29, API 30, upstream PR #65772/#65773/#65774 backports)"
 
 permissions:
   contents: read
@@ -83,10 +83,10 @@ jobs:
             fi
           fi
 
-      - name: Set up Node.js 22 (for dependency packaging & manifest generation)
+      - name: Set up Node.js matching target version (for Intl/regex checks, deps packaging & manifest generation)
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: ${{ inputs.node_version }}
 
       - name: Set up Python 3.13 (required by Node.js 22.14.0 configure)
         id: setup-python
@@ -205,21 +205,42 @@ jobs:
             exit 1
           }
 
+          # Confirm whether bundled deps/icu-small carries full ICU data; otherwise allow --download=all.
+          echo "=== Bundled ICU Data Inspection ==="
+          ls -lh deps/icu*/source/data/in/icudt*.dat 2>/dev/null || echo "No prebundled icudt*.dat found under deps/icu*/source/data/in/"
+          INTL_FLAGS=(--with-intl=full-icu)
+          if [ ! -f deps/icu-small/README-FULL-ICU.txt ] && ! compgen -G "deps/icu/source/data/in/icudt*.dat" > /dev/null; then
+            echo "Full ICU marker/source not found locally; adding --download=all for --with-intl=full-icu."
+            INTL_FLAGS+=(--download=all)
+          fi
+
           # Invoke patched official ./android-configure (PR #65772 forwards extra flags and propagates errors)
           "$PYTHON_BIN" ./android-configure \
             "$ANDROID_NDK_HOME" \
             "$ANDROID_API_LEVEL" \
             arm64 \
             --shared \
-            --without-intl \
+            "${INTL_FLAGS[@]}" \
             --without-npm \
             --without-corepack
 
           echo "=== Preflight Generated Build Files Check ==="
-          grep -E "'(target_arch|host_arch|node_shared|OS|v8_target_arch|android_ndk_path|v8_enable_webassembly)'" config.gypi | head -n 20 || true
+          grep -E "'(target_arch|host_arch|node_shared|OS|v8_target_arch|android_ndk_path|v8_enable_webassembly|v8_enable_i18n_support|icu_small|icu_ver_major|icu_gyp_path|icu_data_in|icu_default_data)'" config.gypi | head -n 30 || true
           grep -q "'target_arch': 'arm64'" config.gypi || { echo "::error::config.gypi missing target_arch=arm64"; exit 1; }
           grep -q "'node_shared': 'true'" config.gypi || { echo "::error::config.gypi missing node_shared=true"; exit 1; }
           grep -q "'OS': 'android'" config.gypi || { echo "::error::config.gypi missing OS=android"; exit 1; }
+          grep -qE "'v8_enable_i18n_support': (1|true|'true')" config.gypi || {
+            echo "::error::config.gypi does not enable v8_enable_i18n_support (full ICU required for Baileys Unicode property escapes)."
+            exit 1
+          }
+          grep -qE "'icu_small': 'false'" config.gypi || {
+            echo "::error::config.gypi must have icu_small='false' for --with-intl=full-icu."
+            exit 1
+          }
+          grep -qE "'icu_gyp_path': 'tools/icu/icu-generic\.gyp'" config.gypi || {
+            echo "::error::config.gypi must use bundled tools/icu/icu-generic.gyp (not system-icu)."
+            exit 1
+          }
 
           # GYP's make generator converts compilable sources (.c/.cc) to .o object targets in OBJS :=.
           # Verify PR #65773: Android cpu-features wrapper object is in the actual Android zlib target makefile.
@@ -348,15 +369,22 @@ jobs:
           fi
           cp "$FOUND_LIB" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libnode.so"
 
-      - name: Verify libnode.so ELF architecture, dependencies, node::Start symbol, and strict 16 KB alignment
+      - name: Verify libnode.so ELF architecture, dependencies, node::Start, full ICU data/symbols, and strict 16 KB alignment
         id: check-libnode
+        env:
+          NVER: ${{ inputs.node_version }}
         run: |
           LIBNODE="$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libnode.so"
+          ls -lh "$LIBNODE"
           file "$LIBNODE"
           file "$LIBNODE" | grep -q "ELF 64-bit LSB shared object, ARM aarch64"
           NEEDED=$(readelf -d "$LIBNODE" | grep NEEDED || true)
           echo "libnode.so DT_NEEDED:"
           echo "$NEEDED"
+          if echo "$NEEDED" | grep -qi "libicu"; then
+            echo "::error::libnode.so unexpectedly depends on shared libicu* (must statically bundle full ICU for Android)."
+            exit 1
+          fi
           if echo "$NEEDED" | grep -q "libc++_shared.so"; then
             echo "needs_libcpp=true" >> "$GITHUB_OUTPUT"
           else
@@ -366,6 +394,59 @@ jobs:
             echo "::error::libnode.so does not export node::Start(int, char**) (_ZN4node5StartEiPPc)."
             exit 1
           }
+          echo "=== Verifying embedded full ICU symbols & data size in libnode.so ==="
+          python3 - "$LIBNODE" "$RUNNER_TEMP/node-build/node-v${NVER#v}" <<'PY'
+          import os, re, subprocess, sys
+          libnode, node_src = sys.argv[1], sys.argv[2]
+          out = subprocess.check_output(["readelf", "-sW", libnode], text=True, errors="replace")
+          print(f"Checking ICU symbols in {libnode}")
+          icudt_hits = []
+          icu_fn_hits = 0
+          for line in out.splitlines():
+              parts = line.split()
+              if len(parts) < 8:
+                  continue
+              size_tok, name = parts[2], parts[-1]
+              if re.search(r"(^|_)icudt\d+_dat($|@)", name):
+                  try:
+                      size = int(size_tok, 16) if size_tok.startswith(("0x", "0X")) else int(size_tok)
+                  except ValueError:
+                      size = 0
+                  icudt_hits.append((name, size))
+              elif re.search(r"(^|_)(u_init_\d+|ubrk_open_\d+|udata_open_\d+)", name) or "icu_" in name:
+                  icu_fn_hits += 1
+          print(f"ICU function/symbol matches: {icu_fn_hits}")
+          nonzero_icudt = [(n, s) for n, s in icudt_hits if s > 0]
+          if nonzero_icudt:
+              for name, size in nonzero_icudt:
+                  print(f"Embedded ICU data symbol: {name} ({size / (1024 * 1024):.2f} MiB)")
+              max_size = max(s for _, s in nonzero_icudt)
+              if max_size < 15 * 1024 * 1024:
+                  sys.exit(f"ERROR: embedded icudt symbol is only {max_size} bytes (< 15 MiB); expected full ICU, not small-icu.")
+          else:
+              if icudt_hits:
+                  print("icudt symbol(s) present with st_size=0 (assembly label without .size); checking build artifact size.")
+              elif icu_fn_hits == 0:
+                  sys.exit("ERROR: libnode.so contains no ICU symbols (was Node.js built with --without-intl?).")
+              max_artifact = 0
+              max_path = ""
+              out_rel = os.path.join(node_src, "out", "Release")
+              if os.path.isdir(out_rel):
+                  for root, _, files in os.walk(out_rel):
+                      for fn in files:
+                          if "icudt" in fn or "icudata" in fn:
+                              p = os.path.join(root, fn)
+                              sz = os.path.getsize(p)
+                              if sz > max_artifact:
+                                  max_artifact, max_path = sz, p
+                  if max_artifact >= 15 * 1024 * 1024:
+                      print(f"Full ICU build artifact verified: {max_path} ({max_artifact / (1024 * 1024):.2f} MiB)")
+                  else:
+                      sys.exit(f"ERROR: could not verify >= 15 MiB full ICU data in libnode.so or {out_rel} (largest={max_artifact}).")
+              else:
+                  sys.exit(f"ERROR: prebuilt libnode.so did not expose a >= 15 MiB icudt symbol size and no build tree exists at {out_rel}.")
+          print("Embedded full ICU verification passed.")
+          PY
           readelf -lW "$LIBNODE" | grep LOAD
           BAD_ALIGN=""
           while read -r line; do
@@ -383,6 +464,45 @@ jobs:
             echo "$BAD_ALIGN"
             exit 1
           fi
+
+      - name: Verify Unicode property escapes, failing Baileys regex, Intl.Segmenter & wa-toolkit tests
+        run: |
+          echo "Host Node.js version for JS/Intl verification: $(node --version)"
+          echo "NOTE: GitHub Actions runner is x86_64 Linux (no Android Bionic linker), so arm64-v8a libnode.so"
+          echo "      is structurally verified above (config.gypi full-icu flags, ICU symbols, >=15 MiB icudt data,"
+          echo "      node::Start, 16 KB alignment). JS runtime assertions below run on matching host Node.js."
+          node -e '
+            const assert = require("assert");
+            const vars = process.config.variables || {};
+            assert.strictEqual(vars.v8_enable_i18n_support, 1, `Expected v8_enable_i18n_support=1, got ${vars.v8_enable_i18n_support}`);
+            assert.strictEqual(vars.icu_small, false, `Expected icu_small=false, got ${vars.icu_small}`);
+
+            // 1. Exact failing regex from Baileys/dependency on Galaxy A05 (--without-intl build)
+            const re = new RegExp("[\\p{Cc}\\p{Zl}\\p{Zp}]", "gu");
+            assert.strictEqual("a\u0000b\u001fc\u2028d\u2029e".replace(re, ""), "abcde");
+            assert.deepStrictEqual("\u0000\u2028\u2029".match(re), ["\u0000", "\u2028", "\u2029"]);
+            assert.strictEqual("Hello WhatsApp 123".match(re), null);
+
+            // 2. Independent Unicode property escape checks
+            assert.strictEqual(/\p{ASCII}/u.test("A"), true);
+            assert.strictEqual(/\p{ASCII}/u.test("👍"), false);
+            assert.strictEqual(/\P{ASCII}/u.test("👍"), true);
+            assert.strictEqual(/\P{ASCII}/u.test("A"), false);
+            assert.deepStrictEqual("café 日本語 123".match(/\p{L}+/gu), ["café", "日本語"]);
+
+            // 3. Independent Intl.Segmenter grapheme checks
+            assert.strictEqual(typeof Intl.Segmenter, "function", "Intl.Segmenter missing");
+            const seg = new Intl.Segmenter("en", { granularity: "grapheme" });
+            const parts = (s) => Array.from(seg.segment(s), (p) => p.segment);
+            assert.deepStrictEqual(parts("👍"), ["👍"]);
+            assert.deepStrictEqual(parts("👍🏽"), ["👍🏽"]);
+            assert.deepStrictEqual(parts("👩‍💻"), ["👩‍💻"]);
+            assert.deepStrictEqual(parts("🇺🇬"), ["🇺🇬"]);
+            assert.deepStrictEqual(parts("1️⃣"), ["1️⃣"]);
+            assert.deepStrictEqual(parts("👍👍"), ["👍", "👍"]);
+            console.log("PASS: /[\\p{Cc}\\p{Zl}\\p{Zp}]/gu, Unicode property escapes, and Intl.Segmenter verified.");
+          '
+          node "$GITHUB_WORKSPACE/scripts/test_wa_toolkit_hardening.js"
 
       - name: Build & strictly verify 16 KB-aligned JNI bridge (libwa_node_bridge.so)
         id: check-bridge
@@ -515,6 +635,8 @@ jobs:
               runtimeVersion: rver,
               abi: "arm64-v8a",
               nodeVersion: process.env.NVER.replace(/^v/, ""),
+              intlMode: "full-icu",
+              icuEnabled: true,
               toolkitVersion: process.env.TOOLKIT_VER,
               downloadUrl: `https://github.com/${repo}/releases/download/wa-runtime-${rver}/wa-runtime-${rver}-arm64-v8a.zip`,
               archiveSizeBytes: Number(process.env.RT_SIZE),
