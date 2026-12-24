@@ -225,8 +225,8 @@ class LanFileBoxUiTest {
 
   @Test
   fun `phone and bluetooth tab renders dual sim dialer calls contacts and bluetooth sub tabs`() {
-    assertEquals(6, BuildConfig.VERSION_CODE)
-    assertEquals("4.2", BuildConfig.VERSION_NAME)
+    assertEquals(7, BuildConfig.VERSION_CODE)
+    assertEquals("4.3", BuildConfig.VERSION_NAME)
 
     dismissSplashAndWalkthroughIfVisible()
     com.example.lanfilebox.HostPhoneManager.recordRecentCallForTest(

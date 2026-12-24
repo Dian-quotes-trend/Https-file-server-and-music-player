@@ -8,12 +8,52 @@ const AUDIO_OK = /^audio\/(mpeg|mp4|aac|ogg|amr|x-m4a|mp3)/i;
 const VIDEO_OK = /^video\/(mp4|3gpp)/i;
 const MAX_TEXT = 65000;
 
+const NON_ASCII_RE = /[^\x00-\x7F]/;
+
+function splitGraphemes(s) {
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    return [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(s)].map((x) => x.segment);
+  }
+  // Fallback for Node.js compiled with --without-intl (embedded Android libnode.so).
+  const out = [];
+  const cp = Array.from(s);
+  const isRI = (c) => { const n = c.codePointAt(0); return n >= 0x1F1E6 && n <= 0x1F1FF; };
+  const isSkinTone = (c) => { const n = c.codePointAt(0); return n >= 0x1F3FB && n <= 0x1F3FF; };
+  const isTag = (c) => { const n = c.codePointAt(0); return n >= 0xE0020 && n <= 0xE007F; };
+  const isCombining = (c) => { const n = c.codePointAt(0); return n === 0xFE0E || n === 0xFE0F || n === 0x20E3 || (n >= 0x0300 && n <= 0x036F); };
+  let i = 0;
+  while (i < cp.length) {
+    let cluster = cp[i];
+    i += 1;
+    if (isRI(cluster) && i < cp.length && isRI(cp[i])) {
+      cluster += cp[i];
+      i += 1;
+    }
+    while (i < cp.length) {
+      const ch = cp[i];
+      if (isCombining(ch) || isSkinTone(ch) || isTag(ch)) {
+        cluster += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '\u200D' && i + 1 < cp.length) {
+        cluster += ch + cp[i + 1];
+        i += 2;
+        continue;
+      }
+      break;
+    }
+    out.push(cluster);
+  }
+  return out;
+}
+
 function validEmoji(e) {
   if (e === '' || e == null) return true;                       // empty string removes a reaction
   const s = String(e);
   if (s.length > 20) return false;
-  const parts = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(s)];
-  return parts.length === 1 && /\P{ASCII}/u.test(s);
+  if (!NON_ASCII_RE.test(s)) return false;
+  return splitGraphemes(s).length === 1;
 }
 
 function vcard(name, number) {

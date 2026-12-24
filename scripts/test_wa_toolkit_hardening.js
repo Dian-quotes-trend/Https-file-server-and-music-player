@@ -7,6 +7,7 @@ const path = require('path');
 
 const { WhatsApp } = require('../app/src/main/assets/wa-toolkit/src/client');
 const { EVENTS } = require('../app/src/main/assets/wa-toolkit/src/server');
+const { validEmoji } = require('../app/src/main/assets/wa-toolkit/src/send');
 
 function makeTmpCfg(overrides = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-hardening-'));
@@ -417,6 +418,69 @@ test('logout() before start() does not throw on null store', async () => {
     assert.strictEqual(wa.state, 'logged_out');
   } finally {
     fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+function assertValidEmojiCases(label) {
+  // Empty reaction accepted
+  assert.strictEqual(validEmoji(''), true, `${label}: empty string`);
+  assert.strictEqual(validEmoji(null), true, `${label}: null`);
+  assert.strictEqual(validEmoji(undefined), true, `${label}: undefined`);
+
+  // ASCII-only text rejected
+  assert.strictEqual(validEmoji('a'), false, `${label}: single ASCII char`);
+  assert.strictEqual(validEmoji('ok'), false, `${label}: ASCII word`);
+  assert.strictEqual(validEmoji('!'), false, `${label}: ASCII punctuation`);
+  assert.strictEqual(validEmoji(' '), false, `${label}: ASCII space`);
+  assert.strictEqual(validEmoji(':)'), false, `${label}: ASCII emoticon`);
+
+  // Single emoji accepted
+  assert.strictEqual(validEmoji('👍'), true, `${label}: thumbs up`);
+  assert.strictEqual(validEmoji('😂'), true, `${label}: joy`);
+  assert.strictEqual(validEmoji('❤️'), true, `${label}: heart with variation selector`);
+
+  // Multi-codepoint single-grapheme emoji sequences accepted
+  assert.strictEqual(validEmoji('👍🏽'), true, `${label}: skin tone modifier`);
+  assert.strictEqual(validEmoji('👩‍💻'), true, `${label}: ZWJ technologist`);
+  assert.strictEqual(validEmoji('👨‍👩‍👧'), true, `${label}: ZWJ family`);
+  assert.strictEqual(validEmoji('🇺🇬'), true, `${label}: regional indicator flag`);
+  assert.strictEqual(validEmoji('1️⃣'), true, `${label}: keycap 1`);
+
+  // Multiple separate graphemes rejected
+  assert.strictEqual(validEmoji('👍👍'), false, `${label}: two emojis`);
+  assert.strictEqual(validEmoji('❤️🔥'), false, `${label}: heart and fire`);
+  assert.strictEqual(validEmoji('😀a'), false, `${label}: emoji + ASCII`);
+  assert.strictEqual(validEmoji('🇺🇬🇺🇸'), false, `${label}: two flags`);
+  assert.strictEqual(validEmoji('👍'.repeat(11)), false, `${label}: too long`);
+}
+
+test('validEmoji works with Intl.Segmenter enabled', async () => {
+  assertValidEmojiCases('with-intl');
+});
+
+test('validEmoji works without Intl.Segmenter (Android --without-intl Node.js)', async () => {
+  const origSegmenter = Intl.Segmenter;
+  try {
+    Intl.Segmenter = undefined;
+    assertValidEmojiCases('without-intl');
+  } finally {
+    Intl.Segmenter = origSegmenter;
+  }
+});
+
+test('wa-toolkit JS source contains no Unicode property escapes (\\p{} or \\P{})', async () => {
+  const root = path.resolve(__dirname, '../app/src/main/assets/wa-toolkit');
+  const stack = [root];
+  while (stack.length) {
+    const cur = stack.pop();
+    for (const ent of fs.readdirSync(cur, { withFileTypes: true })) {
+      const p = path.join(cur, ent.name);
+      if (ent.isDirectory()) stack.push(p);
+      else if (ent.name.endsWith('.js')) {
+        const src = fs.readFileSync(p, 'utf8');
+        assert.ok(!/\\[pP]\{/.test(src), `Found Unicode property escape in ${p}`);
+      }
+    }
   }
 });
 

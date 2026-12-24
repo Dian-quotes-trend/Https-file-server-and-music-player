@@ -280,7 +280,7 @@ object WhatsAppNodeBridge {
 
   fun extractToolkitAssetsIfNeeded(context: Context): File {
     val layout = WhatsAppKeystoreManager.ensureStorageLayout(context)
-    val marker = File(layout.configDir, "engine_extracted_v4")
+    val marker = File(layout.configDir, "engine_extracted_v5")
     val entryFile = File(layout.engineDir, "android-entry.js")
     val configFile = File(layout.engineDir, "src/config.js")
     if (!marker.exists() || !entryFile.exists() || !configFile.exists()) {
@@ -339,7 +339,13 @@ object WhatsAppNodeBridge {
         WhatsAppStartupDiagnostics.markHealthy(appCtx)
         true to "Resumed local WhatsApp engine on 127.0.0.1:$port"
       } else {
-        val msg = "Embedded Node.js runtime was already started in this session and could not be resumed (HTTP $code). Force-stop and reopen the app to restart."
+        val originalJsErr = WhatsAppStartupDiagnostics.readJsLastErrorSummary(appCtx)
+        val msg =
+          if (originalJsErr.isNotBlank()) {
+            "Embedded Node.js runtime was already started in this session and could not be resumed (HTTP $code). Force-stop and reopen the app to restart. Original JS error: $originalJsErr"
+          } else {
+            "Embedded Node.js runtime was already started in this session and could not be resumed (HTTP $code). Force-stop and reopen the app to restart."
+          }
         WhatsAppStartupDiagnostics.recordHandledFailure(appCtx, StartupStage.JNI_START_NODE_RETURNED, msg)
         false to msg
       }
