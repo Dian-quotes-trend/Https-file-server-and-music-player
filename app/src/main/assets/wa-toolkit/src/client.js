@@ -13,7 +13,16 @@ const { buildContent, buildStatus, validEmoji } = require('./send');
 
 const { UserError, STATUS_JID } = J;
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
-const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${label} timed out`)), ms))]);
+const withTimeout = (p, ms, label) => {
+  let t;
+  return Promise.race([
+    Promise.resolve(p).finally(() => clearTimeout(t)),
+    new Promise((_, rej) => {
+      t = setTimeout(() => rej(new Error(`${label} timed out`)), ms);
+      t.unref?.();
+    }),
+  ]);
+};
 const RECEIPT = { 0: 'error', 1: 'pending', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'played', ERROR: 'error', PENDING: 'pending', SERVER_ACK: 'sent', DELIVERY_ACK: 'delivered', READ: 'read', PLAYED: 'played' };
 const FRESH_APPEND_S = 90;   // a live message can arrive labelled 'append'; only truly old ones are backlog
 const CONTACT_RESYNC_MS = 24 * 3600 * 1000;
@@ -27,7 +36,8 @@ async function loadBaileys() {
   const make = typeof mod.default === 'function' ? mod.default : pick('makeWASocket');
   return {
     makeWASocket: make, useMultiFileAuthState: pick('useMultiFileAuthState'), DisconnectReason: pick('DisconnectReason'),
-    fetchLatestBaileysVersion: pick('fetchLatestBaileysVersion'), makeCacheableSignalKeyStore: pick('makeCacheableSignalKeyStore'),
+    fetchLatestBaileysVersion: pick('fetchLatestBaileysVersion'), fetchLatestWaWebVersion: pick('fetchLatestWaWebVersion'),
+    makeCacheableSignalKeyStore: pick('makeCacheableSignalKeyStore'),
     Browsers: pick('Browsers'), downloadMediaMessage: pick('downloadMediaMessage'), BufferJSON: pick('BufferJSON'), ALL_WA_PATCH_NAMES: pick('ALL_WA_PATCH_NAMES'),
   };
 }
@@ -49,49 +59,118 @@ class WhatsApp extends EventEmitter {
     this.seenReactions = new Set();
     this.chain = Promise.resolve();
     this.timers = new Set();
+    this._reconnectTimer = null;
+    this._authDirGen = 0;
+    this._lastError = null;
+    this._retried405 = false;
+    this._skipVersionSource = null;
+    this.versionInfo = null;
+    this._pairedFor = null;
     this.store = null;
   }
 
   log(...a) { if (this.cfg.logLevel !== 'silent' || a[0] === '!') console.log('[wa]', ...a.filter((x) => x !== '!')); }
 
   async start() {
+    if (!this.stopped) return;
     if (!this.B) this.B = await loadBaileys();
     const pino = this.deps.pino || require('pino');
     this.logger = pino({ level: this.cfg.logLevel });
     fs.mkdirSync(this.cfg.authDir, { recursive: true, mode: 0o700 });
     if (!this.store) this.store = new Store({ dir: this.cfg.storeDir, maxPerChat: this.cfg.maxMessagesPerChat, json: this.B.BufferJSON || JSON });
     this.stopped = false;
+    this.attempt = 0;
+    this._lastError = null;
+    this._retried405 = false;
+    this._skipVersionSource = null;
     this._startWatchdog();
     await this._connect();
   }
 
   async stop() {
     this.stopped = true;
+    this.connecting = false;
+    this._clearReconnectTimer();
     for (const t of this.timers) { clearTimeout(t); clearInterval(t); }
     this.timers.clear();
     if (this.sock) { this.intentional.add(this.sock); try { this.sock.end(undefined); } catch {} }
-    this.sock = null; this.state = 'idle';
+    this.sock = null;
+    this.qr = null;
+    this.pairing = null;
+    this._pairedFor = null;
+    this.state = 'idle';
     this.store?.flush();
+  }
+
+  _clearReconnectTimer() {
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this.timers.delete(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
   }
 
   _later(fn, ms) { const t = setTimeout(() => { this.timers.delete(t); fn(); }, ms); t.unref?.(); this.timers.add(t); return t; }
   _setState(s) { if (this.state !== s) { this.state = s; } }
+
+  _isValidVersion(v) {
+    return Array.isArray(v) && v.length === 3 && v.every((n) => Number.isInteger(n) && n >= 0);
+  }
+
+  async _resolveWaVersion(B) {
+    const candidates = [];
+    if (typeof B.fetchLatestWaWebVersion === 'function' && this._skipVersionSource !== 'waWeb') {
+      candidates.push({ source: 'waWeb', fn: () => B.fetchLatestWaWebVersion(), requireLatest: true });
+    }
+    if (typeof B.fetchLatestBaileysVersion === 'function' && this._skipVersionSource !== 'baileys') {
+      candidates.push({ source: 'baileys', fn: () => B.fetchLatestBaileysVersion(), requireLatest: false });
+    }
+    for (const c of candidates) {
+      try {
+        const res = await withTimeout(Promise.resolve(c.fn()), 8000, `${c.source} version lookup`);
+        if (!res || res.error || !this._isValidVersion(res.version)) continue;
+        if (c.requireLatest && res.isLatest === false) continue;
+        this.versionInfo = { version: res.version, source: c.source, isLatest: res.isLatest !== false };
+        return res.version;
+      } catch {}
+    }
+    this.versionInfo = { version: null, source: 'default', isLatest: null };
+    return undefined;
+  }
+
+  _selectBrowser(B, desktop) {
+    const br = B.Browsers || {};
+    if (this.cfg.pairNumber) {
+      return br.macOS?.('Chrome') || br.ubuntu?.('Chrome') || br.macOS?.('Desktop');
+    }
+    return desktop ? (br.macOS?.('Desktop') || br.macOS?.('Chrome')) : (br.ubuntu?.('Chrome') || br.macOS?.('Chrome'));
+  }
 
   // ── connection ──────────────────────────────────────────────────────
   async _connect() {
     if (this.connecting || this.stopped) return;
     this.connecting = true;
     try {
+      this._clearReconnectTimer();
       this._setState('connecting');
       const B = this.B;
+      const authGen = this._authDirGen;
       const { state, saveCreds } = await B.useMultiFileAuthState(this.cfg.authDir);
-      // Bounded: a hung version lookup must never freeze every later reconnect.
-      const version = await withTimeout(Promise.resolve(B.fetchLatestBaileysVersion()), 8000, 'version lookup').then((r) => r.version).catch(() => undefined);
+      if (this.stopped || authGen !== this._authDirGen) return;
+      // Bounded fallback chain: live WA Web sw.js -> Baileys repo version -> Baileys built-in default.
+      const version = await this._resolveWaVersion(B);
+      if (this.stopped || authGen !== this._authDirGen) return;
+      if (this.sock) {
+        const prev = this.sock;
+        this.intentional.add(prev);
+        this.sock = null;
+        try { prev.end(undefined); } catch {}
+      }
       const desktop = this.cfg.syncFullHistory;
       const sock = B.makeWASocket({
         version,
         logger: this.logger,
-        browser: desktop ? B.Browsers.macOS('Desktop') : B.Browsers.ubuntu('Chrome'),
+        browser: this._selectBrowser(B, desktop),
         auth: { creds: state.creds, keys: B.makeCacheableSignalKeyStore(state.keys, this.logger) },
         markOnlineOnConnect: false,            // keeps push notifications flowing to your phone
         syncFullHistory: desktop,
@@ -104,24 +183,29 @@ class WhatsApp extends EventEmitter {
         getMessage: async (key) => this.store.getProto(key),
       });
       this.sock = sock;
-      this._bind(sock, state, saveCreds);
+      this._bind(sock, state, saveCreds, authGen);
     } catch (err) {
-      this.log('!', `connect failed: ${err.message}`);
+      this._lastError = `connect failed: ${err.message}`;
+      this.log('!', this._lastError);
       this._scheduleReconnect();
     } finally { this.connecting = false; }
   }
 
   _scheduleReconnect(fast = false) {
     if (this.stopped) return;
+    this._clearReconnectTimer();
     this.attempt += 1;
     const ms = fast ? 500 : Math.min(30_000, 1000 * 2 ** Math.min(this.attempt, 5)) + Math.floor(Math.random() * 500);
-    this._later(() => this._connect(), ms);
+    this._reconnectTimer = this._later(() => { this._reconnectTimer = null; this._connect(); }, ms);
   }
 
-  _bind(sock, state, saveCreds) {
-    const live = (fn) => (...a) => { if (sock === this.sock) return fn(...a); };
+  _bind(sock, state, saveCreds, authGen) {
+    const live = (fn) => (...a) => { if (sock === this.sock && !this.stopped) return fn(...a); };
     const guard = (fn) => live((...a) => { try { const r = fn(...a); if (r && r.catch) r.catch((e) => this.log('!', `handler error: ${e.message}`)); } catch (e) { this.log('!', `handler error: ${e.message}`); } });
-    sock.ev.on('creds.update', async () => { try { await saveCreds(); } catch (e) { this.log('!', `could not save credentials: ${e.message}`); } });
+    sock.ev.on('creds.update', live(async () => {
+      if (this.intentional.has(sock) || authGen !== this._authDirGen) return;
+      try { await saveCreds(); } catch (e) { this.log('!', `could not save credentials: ${e.message}`); }
+    }));
     sock.ev.on('connection.update', guard((u) => this._onConnection(sock, state, u)));
     sock.ev.on('contacts.upsert', guard((c) => this._contacts(c)));
     sock.ev.on('contacts.update', guard((c) => this._contacts(c)));
@@ -143,14 +227,21 @@ class WhatsApp extends EventEmitter {
       }
     }
     if (u.connection === 'open') {
-      this.attempt = 0; this.qr = null; this.pairing = null; this.openedAt = Date.now();
+      this._clearReconnectTimer();
+      this.attempt = 0; this.qr = null; this.pairing = null; this._pairedFor = null; this.openedAt = Date.now();
+      this._retried405 = false; this._skipVersionSource = null; this._lastError = null;
       const user = sock.user || {};
       this.own = J.normalize(user.id); this.ownLid = J.normalize(user.lid);
-      if (this.own && this.ownLid) this.store.link(this.own, this.ownLid);
-      if (this.store.meta.owner && this.store.meta.owner !== this.own) { this.log('!', 'A different WhatsApp number was linked — clearing the old number\'s contacts and messages.'); this.store.reset(); }
-      this.store.meta.owner = this.own; this.store._touch('contacts');
+      if (this.own) {
+        if (this.store.meta.owner && this.store.meta.owner !== this.own) {
+          this.log('!', 'A different WhatsApp number was linked — clearing the old number\'s contacts and messages.');
+          this.store.reset();
+        }
+        if (this.ownLid) this.store.link(this.own, this.ownLid);
+        this.store.meta.owner = this.own; this.store._touch('contacts');
+      }
       this._setState('open');
-      this.log('!', `connected as +${J.phoneOf(this.own)}`);
+      this.log('!', `connected as ${this.own ? '+' + J.phoneOf(this.own) : '(unknown number)'}`);
       this.emit('open', { jid: this.own });
       sock.sendPresenceUpdate('unavailable').catch(() => {});
       const due = !this.store.meta.contactsSyncedAt || Date.now() - this.store.meta.contactsSyncedAt > CONTACT_RESYNC_MS;
@@ -161,50 +252,112 @@ class WhatsApp extends EventEmitter {
       const R = this.B.DisconnectReason || {};
       if (this.intentional.has(sock)) return;
       this.sock = null;
-      this.emit('close', { code: code || null });
+      this.qr = null;
+      this.pairing = null;
+      this._pairedFor = null;
       if (code === R.loggedOut) {
-        this._setState('logged_out'); this.qr = null;
-        this.log('!', 'Logged out from the phone. Delete data/auth and restart to link again.');
+        this._clearReconnectTimer();
+        this._setState('logged_out');
+        this._lastError = 'Logged out from the phone. Clear session or log out and link again.';
+        this.log('!', this._lastError);
+        this.emit('close', { code: code || null, fatal: true, reason: 'LOGGED_OUT', message: this._lastError });
         this.emit('logged-out');
         return;
       }
+      if (code === 405) {
+        if (!this._retried405) {
+          this._retried405 = true;
+          this._skipVersionSource = this.versionInfo?.source || 'waWeb';
+          this._lastError = `WhatsApp returned HTTP 405 for version source "${this._skipVersionSource}". Retrying once with fallback version.`;
+          this.log('!', this._lastError);
+          this._setState('closed');
+          this.emit('close', { code: 405, fatal: false, retryingFallback: true, message: this._lastError });
+          return this._scheduleReconnect(true);
+        }
+        this._clearReconnectTimer();
+        this._setState('closed');
+        this._lastError = 'WhatsApp rejected client version (HTTP 405) after fallback retry. Automatic reconnect stopped — restart after checking WhatsApp Web version or Baileys compatibility.';
+        this.log('!', this._lastError);
+        this.emit('close', { code: 405, fatal: true, reason: 'VERSION_OUTDATED', message: this._lastError });
+        return;
+      }
+      this.emit('close', { code: code || null });
       this._setState('closed');
       if (code === R.restartRequired) return this._scheduleReconnect(true);
-      if (code === R.connectionReplaced) { this.log('!', 'Another session replaced this one; retrying shortly.'); this.attempt = Math.max(this.attempt, 3); }
+      if (code === R.connectionReplaced) { this._lastError = 'Another session replaced this one; retrying with backoff.'; this.log('!', this._lastError); this.attempt = Math.max(this.attempt, 3); }
       this._scheduleReconnect();
     }
   }
 
   async _autoPair(sock) {
-    if (this._pairedFor === sock) return;
+    if (this._pairedFor === sock || sock !== this.sock || this.stopped) return;
     this._pairedFor = sock;
     try {
       await delay(1500);
-      const code = await sock.requestPairingCode(this.cfg.pairNumber);
-      this.pairing = { code, number: this.cfg.pairNumber, at: Date.now() };
+      if (sock !== this.sock || this.stopped || sock.authState?.creds?.registered) return;
+      const code = await withTimeout(Promise.resolve(sock.requestPairingCode(this.cfg.pairNumber)), 20_000, 'pairing code request');
+      if (sock !== this.sock || this.stopped) return;
+      if (!code || typeof code !== 'string') throw new Error('WhatsApp returned an empty pairing code.');
+      this.pairing = { code, number: this.cfg.pairNumber, at: Date.now(), status: 'pending_confirmation' };
       console.log(`\nPairing code for +${this.cfg.pairNumber}: ${code}\nOn the phone: WhatsApp > Linked devices > Link a device > Link with phone number instead.\n`);
-      this.emit('pairing-code', { number: this.cfg.pairNumber });
-    } catch (e) { this._pairedFor = null; this.log('!', `could not get a pairing code: ${e.message}`); }
+      this.emit('pairing-code', { number: this.cfg.pairNumber, status: 'pending_confirmation' });
+    } catch (e) {
+      if (this._pairedFor === sock) this._pairedFor = null;
+      this.pairing = null;
+      this._lastError = `could not get a pairing code: ${e.message}`;
+      this.log('!', this._lastError);
+      this.emit('pairing-error', { number: this.cfg.pairNumber, error: e.message });
+    }
   }
 
   /** Request a pairing code for a number (only while waiting to be linked). */
   async requestPairing(number) {
     const digits = String(number || '').replace(/\D/g, '');
     if (digits.length < 7 || digits.length > 15) throw new UserError('number must be digits with country code.');
-    if (this.state !== 'qr' || !this.sock) throw new UserError(this.state === 'open' ? 'Already linked.' : 'Not ready to pair yet — wait a few seconds and retry.', 'NOT_PAIRABLE', 409);
-    const code = await this.sock.requestPairingCode(digits);
-    this.pairing = { code, number: digits, at: Date.now() };
-    return { code, number: digits };
+    if (this.state === 'open' || this.sock?.authState?.creds?.registered) {
+      throw new UserError('Already linked.', 'ALREADY_LINKED', 409);
+    }
+    if (this.state !== 'qr' || !this.sock) {
+      throw new UserError('Not ready to pair yet — wait a few seconds and retry.', 'NOT_PAIRABLE', 409);
+    }
+    const sock = this.sock;
+    try {
+      const code = await withTimeout(Promise.resolve(sock.requestPairingCode(digits)), 20_000, 'pairing code request');
+      if (sock !== this.sock || this.stopped) {
+        throw new UserError('Connection changed before pairing completed. Retry once QR state is ready.', 'NOT_PAIRABLE', 409);
+      }
+      if (!code || typeof code !== 'string') {
+        throw new UserError('WhatsApp did not return a pairing code.', 'PAIRING_FAILED', 502);
+      }
+      this.pairing = { code, number: digits, at: Date.now(), status: 'pending_confirmation' };
+      this._lastError = null;
+      return {
+        code,
+        number: digits,
+        status: 'pending_confirmation',
+        note: 'Enter this code on your phone to finish linking; authentication is not complete until WhatsApp opens the session.',
+      };
+    } catch (e) {
+      this.pairing = null;
+      this._lastError = `Pairing code request failed: ${e.message}`;
+      this.emit('pairing-error', { number: digits, error: e.message });
+      if (e instanceof UserError) throw e;
+      throw new UserError(this._lastError, 'PAIRING_FAILED', 502);
+    }
   }
 
   async logout() {
+    this._clearReconnectTimer();
+    this._authDirGen += 1;
     const sock = this.sock;
-    if (sock) { this.intentional.add(sock); try { await withTimeout(sock.logout(), 10000, 'logout'); } catch {} try { sock.end(undefined); } catch {} }
     this.sock = null;
+    if (sock) { this.intentional.add(sock); try { await withTimeout(sock.logout(), 10000, 'logout'); } catch {} try { sock.end(undefined); } catch {} }
     fs.rmSync(this.cfg.authDir, { recursive: true, force: true });
     fs.mkdirSync(this.cfg.authDir, { recursive: true, mode: 0o700 });
-    this.store.reset();
+    this.store?.reset();
     this.own = null; this.ownLid = null;
+    this.qr = null; this.pairing = null; this._pairedFor = null;
+    this._lastError = null; this._retried405 = false; this._skipVersionSource = null;
     this._setState('logged_out');
   }
 
@@ -217,7 +370,8 @@ class WhatsApp extends EventEmitter {
       catch (e) {
         this.log('!', `connection looks dead (${e.message}) — reconnecting`);
         this.intentional.add(sock); try { sock.end(undefined); } catch {}
-        this.sock = null; this._setState('closed'); this._scheduleReconnect(true);
+        this.sock = null; this.qr = null; this.pairing = null; this._pairedFor = null;
+        this._setState('closed'); this._scheduleReconnect(true);
       }
     }, 3 * 60 * 1000);
     t.unref?.(); this.timers.add(t);
@@ -234,6 +388,10 @@ class WhatsApp extends EventEmitter {
       state: this.state, jid: this.own, phone: this.own ? J.phoneOf(this.own) : null,
       uptimeSeconds: this.state === 'open' ? Math.floor((Date.now() - this.openedAt) / 1000) : 0,
       waitingForLink: this.state === 'qr', pairingCodeIssued: !!this.pairing,
+      pairing: this.pairing ? { number: this.pairing.number, at: this.pairing.at, status: this.pairing.status || 'pending_confirmation' } : null,
+      lastError: this._lastError || null,
+      reconnectAttempt: this.attempt,
+      version: this.versionInfo,
       contacts: { total: c.total, saved: this.store.listContacts({ saved: true, limit: 0 }).total, syncedAt: this.store.meta.contactsSyncedAt || null },
     };
   }
@@ -460,7 +618,16 @@ class WhatsApp extends EventEmitter {
     const info = content[key];
     let buffer;
     try {
-      buffer = await withTimeout(this.B.downloadMediaMessage({ ...raw, message: content }, 'buffer', {}, { logger: this.logger, reuploadRequest: this.sock?.updateMediaMessage }), 90_000, 'media download');
+      buffer = await withTimeout(
+        this.B.downloadMediaMessage(
+          { ...raw, message: content },
+          'buffer',
+          {},
+          { logger: this.logger, reuploadRequest: this.sock?.updateMediaMessage ? (msg) => this.sock?.updateMediaMessage?.(msg) : undefined },
+        ),
+        90_000,
+        'media download',
+      );
     } catch (e) {
       throw new UserError(`Media is no longer available (${e.message}). Expired or never delivered to linked devices.`, 'MEDIA_UNAVAILABLE', 410);
     }

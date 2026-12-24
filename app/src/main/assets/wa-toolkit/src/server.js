@@ -10,7 +10,7 @@ const media = require('./media');
 const { Webhook } = require('./webhook');
 
 const { UserError } = J;
-const EVENTS = ['message', 'status', 'status-deleted', 'reaction', 'message-status', 'message-deleted', 'message-edited', 'open', 'close', 'logged-out', 'contacts-synced', 'history'];
+const EVENTS = ['message', 'status', 'status-deleted', 'reaction', 'message-status', 'message-deleted', 'message-edited', 'open', 'close', 'logged-out', 'pairing-error', 'contacts-synced', 'history'];
 const digest = (s) => crypto.createHash('sha256').update(String(s)).digest();
 
 function createServer({ wa, cfg, apiKey, log = console.log }) {

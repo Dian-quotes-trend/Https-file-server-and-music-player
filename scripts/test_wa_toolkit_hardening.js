@@ -1,0 +1,436 @@
+'use strict';
+const assert = require('assert');
+const EventEmitter = require('events');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { WhatsApp } = require('../app/src/main/assets/wa-toolkit/src/client');
+const { EVENTS } = require('../app/src/main/assets/wa-toolkit/src/server');
+
+function makeTmpCfg(overrides = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-hardening-'));
+  return {
+    root,
+    dataDir: root,
+    authDir: path.join(root, 'auth'),
+    mediaDir: path.join(root, 'media'),
+    uploadsDir: path.join(root, 'uploads'),
+    storeDir: path.join(root, 'store'),
+    host: '127.0.0.1',
+    port: 38411,
+    maxBodyBytes: 10 * 1024 * 1024,
+    allowPrivateUrls: false,
+    webhookUrl: '',
+    webhookSecret: '',
+    pairNumber: '',
+    printQr: false,
+    syncFullHistory: true,
+    autoDownloadMedia: false,
+    saveViewOnce: false,
+    autoDownloadStatus: false,
+    autoViewStatus: false,
+    maxMessagesPerChat: 50,
+    logLevel: 'silent',
+    apiKey: 'test-key',
+    ...overrides,
+  };
+}
+
+function makeFakePino() {
+  const logger = {
+    level: 'silent',
+    trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {},
+    child() { return logger; },
+  };
+  return () => logger;
+}
+
+function makeFakeBaileys(opts = {}) {
+  const sockets = [];
+  let saveCredsCalls = 0;
+  let lastSocketOpts = null;
+  let resyncCalls = 0;
+  const Browsers = {
+    macOS: (name) => ['Mac OS', name, '14.4'],
+    ubuntu: (name) => ['Ubuntu', name, '22.04'],
+  };
+  const DisconnectReason = {
+    loggedOut: 401,
+    restartRequired: 515,
+    connectionReplaced: 440,
+    connectionClosed: 428,
+  };
+  const baileys = {
+    Browsers,
+    DisconnectReason,
+    ALL_WA_PATCH_NAMES: ['regular', 'critical_block'],
+    BufferJSON: JSON,
+    makeCacheableSignalKeyStore: (keys) => keys,
+    fetchLatestWaWebVersion: opts.fetchLatestWaWebVersion,
+    fetchLatestBaileysVersion: opts.fetchLatestBaileysVersion,
+    downloadMediaMessage: async () => Buffer.alloc(0),
+    useMultiFileAuthState: async () => {
+      if (opts.onUseAuthState) await opts.onUseAuthState();
+      return {
+        state: { creds: { registered: !!opts.registered }, keys: {} },
+        saveCreds: async () => {
+          saveCredsCalls += 1;
+          if (opts.onSaveCreds) await opts.onSaveCreds(saveCredsCalls);
+        },
+      };
+    },
+    makeWASocket: (sockOpts) => {
+      lastSocketOpts = sockOpts;
+      const ev = new EventEmitter();
+      const sock = {
+        ev,
+        user: sockOpts.auth?.creds?.registered ? { id: '256700000001:1@s.whatsapp.net' } : undefined,
+        authState: sockOpts.auth,
+        ended: false,
+        loggedOut: false,
+        end() { sock.ended = true; },
+        logout: async () => { sock.loggedOut = true; },
+        sendPresenceUpdate: async () => {},
+        resyncAppState: async () => {
+          resyncCalls += 1;
+          if (opts.onResyncAppState) return opts.onResyncAppState();
+        },
+        requestPairingCode: async (num) => {
+          if (opts.onRequestPairingCode) return opts.onRequestPairingCode(num);
+          return 'ABCD-1234';
+        },
+        onWhatsApp: async () => [],
+      };
+      sockets.push({ sock, opts: sockOpts });
+      return sock;
+    },
+  };
+  return {
+    baileys,
+    sockets,
+    getSaveCredsCalls: () => saveCredsCalls,
+    getLastSocketOpts: () => lastSocketOpts,
+    getResyncCalls: () => resyncCalls,
+  };
+}
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const tests = [];
+const test = (name, fn) => tests.push({ name, fn });
+
+test('prefers fetchLatestWaWebVersion when isLatest is true and no error', async () => {
+  const cfg = makeTmpCfg();
+  const fake = makeFakeBaileys({
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 999], isLatest: true }),
+    fetchLatestBaileysVersion: async () => ({ version: [2, 3000, 111], isLatest: true }),
+  });
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  try {
+    await wa.start();
+    assert.deepStrictEqual(fake.getLastSocketOpts().version, [2, 3000, 999]);
+    assert.deepStrictEqual(wa.status().version, { version: [2, 3000, 999], source: 'waWeb', isLatest: true });
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('skips stale fetchLatestWaWebVersion (isLatest:false / error) and falls back to fetchLatestBaileysVersion', async () => {
+  const cfg = makeTmpCfg();
+  const fake = makeFakeBaileys({
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 100], isLatest: false, error: new Error('blocked') }),
+    fetchLatestBaileysVersion: async () => ({ version: [2, 3000, 222], isLatest: true }),
+  });
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  try {
+    await wa.start();
+    assert.deepStrictEqual(fake.getLastSocketOpts().version, [2, 3000, 222]);
+    assert.strictEqual(wa.status().version.source, 'baileys');
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('falls back to undefined (Baileys default) when both version lookups fail', async () => {
+  const cfg = makeTmpCfg();
+  const fake = makeFakeBaileys({
+    fetchLatestWaWebVersion: async () => { throw new Error('offline'); },
+    fetchLatestBaileysVersion: async () => ({ version: null, error: new Error('down') }),
+  });
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  try {
+    await wa.start();
+    assert.strictEqual(fake.getLastSocketOpts().version, undefined);
+    assert.strictEqual(wa.status().version.source, 'default');
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('HTTP 405 retries once with fallback version source and then stops (no endless loop)', async () => {
+  const cfg = makeTmpCfg();
+  const closeEvents = [];
+  const fake = makeFakeBaileys({
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 999], isLatest: true }),
+    fetchLatestBaileysVersion: async () => ({ version: [2, 3000, 222], isLatest: true }),
+  });
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  wa.on('close', (e) => closeEvents.push(e));
+  try {
+    await wa.start();
+    assert.strictEqual(fake.sockets.length, 1);
+    assert.deepStrictEqual(fake.sockets[0].opts.version, [2, 3000, 999]);
+
+    // First 405 triggers ONE fallback reconnect skipping waWeb.
+    fake.sockets[0].sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 405 } } },
+    });
+    assert.strictEqual(closeEvents[0].fatal, false);
+    assert.strictEqual(closeEvents[0].retryingFallback, true);
+    await wait(700);
+    assert.strictEqual(fake.sockets.length, 2);
+    assert.deepStrictEqual(fake.sockets[1].opts.version, [2, 3000, 222]);
+
+    // Second 405 stops reconnecting completely.
+    fake.sockets[1].sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 405 } } },
+    });
+    assert.strictEqual(closeEvents[1].fatal, true);
+    assert.strictEqual(closeEvents[1].reason, 'VERSION_OUTDATED');
+    assert.strictEqual(wa._reconnectTimer, null);
+    assert.ok(wa.status().lastError.includes('405'));
+    await wait(700);
+    assert.strictEqual(fake.sockets.length, 2);
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('HTTP 515 restartRequired reconnects cleanly without wiping auth or failing', async () => {
+  const cfg = makeTmpCfg();
+  const fake = makeFakeBaileys({
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 999], isLatest: true }),
+  });
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  try {
+    await wa.start();
+    fake.sockets[0].sock.ev.emit('connection.update', { qr: 'QR-DATA' });
+    assert.strictEqual(wa.state, 'qr');
+    fake.sockets[0].sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 515 } } },
+    });
+    assert.strictEqual(wa.qr, null);
+    await wait(700);
+    assert.strictEqual(fake.sockets.length, 2);
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('loggedOut (401) stops reconnecting and emits logged-out', async () => {
+  const cfg = makeTmpCfg();
+  const fake = makeFakeBaileys({});
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  let loggedOut = false;
+  wa.on('logged-out', () => { loggedOut = true; });
+  try {
+    await wa.start();
+    fake.sockets[0].sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 401 } } },
+    });
+    assert.strictEqual(loggedOut, true);
+    assert.strictEqual(wa.state, 'logged_out');
+    assert.strictEqual(wa._reconnectTimer, null);
+    await wait(700);
+    assert.strictEqual(fake.sockets.length, 1);
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('stop() during pending auth lookup prevents leaked duplicate socket and double start() is safe', async () => {
+  let releaseAuth;
+  const authGate = new Promise((r) => { releaseAuth = r; });
+  const cfg = makeTmpCfg();
+  const fake = makeFakeBaileys({ onUseAuthState: () => authGate });
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  try {
+    const p1 = wa.start();
+    await wait(20);
+    await wa.start(); // second call while running must be ignored
+    await wa.stop();
+    releaseAuth();
+    await p1;
+    assert.strictEqual(fake.sockets.length, 0);
+    assert.strictEqual(wa.sock, null);
+  } finally {
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('stale creds.update after logout() never overwrites reset auth state', async () => {
+  const cfg = makeTmpCfg();
+  const fake = makeFakeBaileys({});
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  try {
+    await wa.start();
+    const sock0 = fake.sockets[0].sock;
+    sock0.ev.emit('creds.update', {});
+    await wait(10);
+    assert.strictEqual(fake.getSaveCredsCalls(), 1);
+    await wa.logout();
+    sock0.ev.emit('creds.update', {});
+    await wait(10);
+    assert.strictEqual(fake.getSaveCredsCalls(), 1);
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('empty sock.user.id on open does not wipe existing owner metadata or contacts', async () => {
+  const cfg = makeTmpCfg();
+  const fake = makeFakeBaileys({});
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  try {
+    await wa.start();
+    wa.store.meta.owner = '256700000099@s.whatsapp.net';
+    wa.store.upsertContact({ id: '256711111111@s.whatsapp.net', name: 'Alice' });
+    fake.sockets[0].sock.user = {};
+    fake.sockets[0].sock.ev.emit('connection.update', { connection: 'open' });
+    assert.strictEqual(wa.store.meta.owner, '256700000099@s.whatsapp.net');
+    assert.strictEqual(wa.store.listContacts({ limit: 10 }).total, 1);
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('requestPairing returns pending_confirmation on success, fails clearly on rejection/empty code, and never claims authenticated', async () => {
+  const cfg = makeTmpCfg();
+  let mode = 'ok';
+  const fake = makeFakeBaileys({
+    onRequestPairingCode: async () => {
+      if (mode === 'empty') return '';
+      if (mode === 'fail') throw new Error('400 bad-request');
+      return 'WXYZ-5678';
+    },
+  });
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  const errors = [];
+  wa.on('pairing-error', (e) => errors.push(e));
+  try {
+    await wa.start();
+    fake.sockets[0].sock.ev.emit('connection.update', { qr: 'QR-1' });
+
+    const ok = await wa.requestPairing('256700000123');
+    assert.strictEqual(ok.code, 'WXYZ-5678');
+    assert.strictEqual(ok.status, 'pending_confirmation');
+    assert.strictEqual(wa.state, 'qr'); // NOT 'open'
+
+    mode = 'empty';
+    await assert.rejects(() => wa.requestPairing('256700000123'), /did not return a pairing code/);
+    assert.strictEqual(wa.pairing, null);
+
+    mode = 'fail';
+    await assert.rejects(() => wa.requestPairing('256700000123'), /400 bad-request/);
+    assert.strictEqual(wa.pairing, null);
+    assert.strictEqual(errors.length, 2);
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('pairNumber uses web browser descriptor instead of macOS Desktop', async () => {
+  const cfg = makeTmpCfg({ pairNumber: '256700000123', syncFullHistory: true });
+  const fake = makeFakeBaileys({});
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  try {
+    await wa.start();
+    assert.deepStrictEqual(fake.getLastSocketOpts().browser, ['Mac OS', 'Chrome', '14.4']);
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('contact sync failure is isolated and keeps connection open', async () => {
+  const cfg = makeTmpCfg();
+  const fake = makeFakeBaileys({
+    onResyncAppState: async () => { throw new Error('AppStateProcessingError'); },
+  });
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  try {
+    await wa.start();
+    fake.sockets[0].sock.user = { id: '256700000001:1@s.whatsapp.net' };
+    fake.sockets[0].sock.ev.emit('connection.update', { connection: 'open' });
+    await assert.rejects(() => wa.syncContacts(), /AppStateProcessingError/);
+    assert.strictEqual(wa.state, 'open');
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('SSE EVENTS includes pairing-error and excludes qr and pairing-code', async () => {
+  assert.ok(EVENTS.includes('pairing-error'));
+  assert.ok(!EVENTS.includes('qr'));
+  assert.ok(!EVENTS.includes('pairing-code'));
+});
+
+test('owner switch preserves new own<->ownLid mapping after store reset', async () => {
+  const cfg = makeTmpCfg();
+  const fake = makeFakeBaileys({});
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  try {
+    await wa.start();
+    wa.store.meta.owner = '256700000099@s.whatsapp.net';
+    wa.store.upsertContact({ id: '256711111111@s.whatsapp.net', name: 'Old Contact' });
+    fake.sockets[0].sock.user = { id: '256700000002:1@s.whatsapp.net', lid: '999888777:0@lid' };
+    fake.sockets[0].sock.ev.emit('connection.update', { connection: 'open' });
+    assert.strictEqual(wa.store.meta.owner, '256700000002@s.whatsapp.net');
+    assert.strictEqual(wa.store.canonical('999888777@lid'), '256700000002@s.whatsapp.net');
+    assert.strictEqual(wa.store.listContacts({ limit: 10 }).total, 0);
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('logout() before start() does not throw on null store', async () => {
+  const cfg = makeTmpCfg();
+  const fake = makeFakeBaileys({});
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  try {
+    await wa.logout();
+    assert.strictEqual(wa.state, 'logged_out');
+  } finally {
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+(async () => {
+  let passed = 0;
+  for (const t of tests) {
+    try {
+      await t.fn();
+      console.log(`PASS: ${t.name}`);
+      passed += 1;
+    } catch (err) {
+      console.error(`FAIL: ${t.name}\n  ${err.stack || err.message}`);
+      process.exitCode = 1;
+    }
+  }
+  console.log(`\n${passed}/${tests.length} wa-toolkit hardening tests passed.`);
+})();

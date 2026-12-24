@@ -222,9 +222,15 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
       val (code, body) = withContext(Dispatchers.IO) { WhatsAppApiClient.requestPairingCode(appContext, digits) }
       if (code in 200..299) {
         val pc = runCatching { JSONObject(body).optString("code", JSONObject(body).optString("pairingCode", "")) }.getOrDefault("")
-        _uiState.update { it.copy(isBusy = false, pairingCode = pc, statusMessage = if (pc.isNotBlank()) "Pairing code generated." else "Pairing requested.") }
+        _uiState.update {
+          it.copy(
+            isBusy = false,
+            pairingCode = pc,
+            statusMessage = if (pc.isNotBlank()) "Pairing code generated — enter it on your phone to finish linking." else "WhatsApp did not return a pairing code.",
+          )
+        }
       } else {
-        _uiState.update { it.copy(isBusy = false, statusMessage = extractErr(body, "Could not request pairing code.")) }
+        _uiState.update { it.copy(isBusy = false, pairingCode = "", statusMessage = extractErr(body, "Could not request pairing code.")) }
       }
     }
   }
@@ -233,19 +239,23 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
     viewModelScope.launch {
       _uiState.update { it.copy(isBusy = true) }
       val (code, body) = withContext(Dispatchers.IO) { WhatsAppApiClient.logout(appContext) }
-      WhatsAppForegroundService.stopService(appContext)
-      _uiState.update {
-        it.copy(
-          isBusy = false,
-          qrText = "",
-          pairingCode = "",
-          chats = emptyList(),
-          messages = emptyList(),
-          contacts = emptyList(),
-          statuses = emptyList(),
-          activeChatJid = null,
-          statusMessage = if (code in 200..299) "Logged out and local session cleared." else extractErr(body, "Logout failed."),
-        )
+      if (code in 200..299) {
+        WhatsAppForegroundService.stopService(appContext)
+        _uiState.update {
+          it.copy(
+            isBusy = false,
+            qrText = "",
+            pairingCode = "",
+            chats = emptyList(),
+            messages = emptyList(),
+            contacts = emptyList(),
+            statuses = emptyList(),
+            activeChatJid = null,
+            statusMessage = "Logged out and local session cleared.",
+          )
+        }
+      } else {
+        _uiState.update { it.copy(isBusy = false, statusMessage = extractErr(body, "Logout failed.")) }
       }
     }
   }

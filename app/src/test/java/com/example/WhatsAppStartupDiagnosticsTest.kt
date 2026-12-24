@@ -198,7 +198,7 @@ class WhatsAppStartupDiagnosticsTest {
       File(engineDir, "src").mkdirs()
       File(engineDir, "src/config.js").writeText("'use strict';")
       File(context.filesDir, "whatsapp/config").apply { mkdirs() }.let {
-        File(it, "engine_extracted_v3").writeText("ok")
+        File(it, "engine_extracted_v4").writeText("ok")
       }
 
       val appInfo = context.applicationInfo
