@@ -268,12 +268,9 @@ class WhatsApp extends EventEmitter {
     return undefined;
   }
 
-  _selectBrowser(B, desktop) {
+  _selectBrowser(B) {
     const br = B.Browsers || {};
-    if (this.cfg.pairNumber) {
-      return br.macOS?.('Chrome') || br.ubuntu?.('Chrome') || br.macOS?.('Desktop');
-    }
-    return desktop ? (br.macOS?.('Desktop') || br.macOS?.('Chrome')) : (br.ubuntu?.('Chrome') || br.macOS?.('Chrome'));
+    return br.macOS?.('Chrome') || br.ubuntu?.('Chrome') || undefined;
   }
 
   // ── connection ──────────────────────────────────────────────────────
@@ -303,10 +300,11 @@ class WhatsApp extends EventEmitter {
       phase = 'socket_create';
       this._lastPhase = phase;
       const desktop = this.cfg.syncFullHistory;
+      const browser = this._selectBrowser(B);
       const sock = B.makeWASocket({
         version,
         logger: this.logger,
-        browser: this._selectBrowser(B, desktop),
+        browser,
         auth: { creds: state.creds, keys: B.makeCacheableSignalKeyStore(state.keys, this.logger) },
         markOnlineOnConnect: false,            // keeps push notifications flowing to your phone
         syncFullHistory: desktop,
@@ -323,7 +321,8 @@ class WhatsApp extends EventEmitter {
       this.sock = sock;
       this._bind(sock, state, saveCreds, authGen);
       this._lastPhase = 'awaiting_socket_events';
-      this._recordDiag('socket_created', `version=${version ? version.join('.') : 'default'} source=${this.versionInfo ? this.versionInfo.source : 'unknown'}`);
+      const browserLabel = Array.isArray(browser) ? browser.join('/') : 'default';
+      this._recordDiag('socket_created', `version=${version ? version.join('.') : 'default'} source=${this.versionInfo ? this.versionInfo.source : 'unknown'} browser=${browserLabel}`);
     } catch (err) {
       const detail = this._formatErrorText(err);
       this._lastPhase = phase;

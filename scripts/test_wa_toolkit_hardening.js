@@ -366,6 +366,69 @@ test('pairNumber uses web browser descriptor instead of macOS Desktop', async ()
   }
 });
 
+test('browser selection prefers macOS Chrome, falls back to ubuntu Chrome, and never uses macOS Desktop', async () => {
+  const desktopCalls = [];
+  const makeTrackedBrowsers = (macOsImpl, ubuntuImpl) => ({
+    macOS: (name) => {
+      if (name === 'Desktop') desktopCalls.push(name);
+      return macOsImpl ? macOsImpl(name) : undefined;
+    },
+    ubuntu: (name) => (ubuntuImpl ? ubuntuImpl(name) : undefined),
+  });
+
+  // 1. Default syncFullHistory=true without pairNumber selects macOS('Chrome'), never macOS('Desktop').
+  const cfg1 = makeTmpCfg({ syncFullHistory: true });
+  const fake1 = makeFakeBaileys({});
+  fake1.baileys.Browsers = makeTrackedBrowsers(
+    (name) => ['Mac OS', name, '14.4'],
+    (name) => ['Ubuntu', name, '22.04'],
+  );
+  const wa1 = new WhatsApp(cfg1, { baileys: fake1.baileys, pino: makeFakePino() });
+  try {
+    await wa1.start();
+    assert.deepStrictEqual(fake1.getLastSocketOpts().browser, ['Mac OS', 'Chrome', '14.4']);
+    assert.ok(wa1.status().recentDiag.some((d) => d.stage === 'socket_created' && d.detail.includes('browser=Mac OS/Chrome/14.4')));
+  } finally {
+    await wa1.stop();
+    fs.rmSync(cfg1.root, { recursive: true, force: true });
+  }
+
+  // 2. syncFullHistory=false also selects macOS('Chrome').
+  const cfg2 = makeTmpCfg({ syncFullHistory: false });
+  const fake2 = makeFakeBaileys({});
+  fake2.baileys.Browsers = makeTrackedBrowsers(
+    (name) => ['Mac OS', name, '14.4'],
+    (name) => ['Ubuntu', name, '22.04'],
+  );
+  const wa2 = new WhatsApp(cfg2, { baileys: fake2.baileys, pino: makeFakePino() });
+  try {
+    await wa2.start();
+    assert.deepStrictEqual(fake2.getLastSocketOpts().browser, ['Mac OS', 'Chrome', '14.4']);
+  } finally {
+    await wa2.stop();
+    fs.rmSync(cfg2.root, { recursive: true, force: true });
+  }
+
+  // 3. When macOS() is unavailable, falls back to ubuntu('Chrome') — never macOS('Desktop').
+  const cfg3 = makeTmpCfg({ syncFullHistory: true });
+  const fake3 = makeFakeBaileys({});
+  fake3.baileys.Browsers = makeTrackedBrowsers(
+    () => null,
+    (name) => ['Ubuntu', name, '22.04'],
+  );
+  const wa3 = new WhatsApp(cfg3, { baileys: fake3.baileys, pino: makeFakePino() });
+  try {
+    await wa3.start();
+    assert.deepStrictEqual(fake3.getLastSocketOpts().browser, ['Ubuntu', 'Chrome', '22.04']);
+    assert.ok(wa3.status().recentDiag.some((d) => d.stage === 'socket_created' && d.detail.includes('browser=Ubuntu/Chrome/22.04')));
+  } finally {
+    await wa3.stop();
+    fs.rmSync(cfg3.root, { recursive: true, force: true });
+  }
+
+  assert.strictEqual(desktopCalls.length, 0, 'Browsers.macOS("Desktop") must never be called');
+});
+
 test('contact sync failure is isolated and keeps connection open', async () => {
   const cfg = makeTmpCfg();
   const fake = makeFakeBaileys({
