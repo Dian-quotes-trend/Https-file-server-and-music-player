@@ -23,49 +23,7 @@ object WhatsAppProxyHandler {
     return when {
       // Engine lifecycle, self-installer & honest runtime diagnostics
       method == "GET" && sub == "/engine/info" -> {
-        val check = WhatsAppNodeBridge.inspectRuntime(context)
-        val mgr = WhatsAppEngineManager.initialize(context)
-        val snap = WhatsAppApiClient.state.value
-        val storageBytes = WhatsAppKeystoreManager.computePrivateStorageBytes(context)
-        200 to JSONObject()
-          .put("ok", true)
-          .put("runtimeAvailable", check.available)
-          .put("hasLibNode", check.hasLibNode)
-          .put("hasJniBridge", check.hasJniBridge)
-          .put("hasToolkitAssets", check.hasToolkitAssets)
-          .put("hasNodeModules", check.hasNodeModules)
-          .put("hasBundledNativeLibs", check.hasBundledNativeLibs)
-          .put("hasLibCppShared", check.hasLibCppShared)
-          .put("libNodeLocation", check.libNodeLocation)
-          .put("jniBridgeLocation", check.jniBridgeLocation)
-          .put("libCppLocation", check.libCppLocation)
-          .put("nativeLibDiagnostics", check.nativeLibDiagnostics)
-          .put("runtimeMessage", check.detailMessage)
-          .put("engineState", if (!check.available) "runtime_missing" else snap.engineState)
-          .put("connectionState", snap.connectionState)
-          .put("phoneNumber", snap.phoneNumber)
-          .put("contactsTotal", snap.contactsTotal)
-          .put("contactsSaved", snap.contactsSaved)
-          .put("chatsTotal", snap.chatsTotal)
-          .put("statusesTotal", snap.statusesTotal)
-          .put("sseConnected", snap.sseConnected)
-          .put("startedAtMs", snap.startedAtMs)
-          .put("privateStorageBytes", storageBytes)
-          .put("loopbackPort", WhatsAppKeystoreManager.getLoopbackPort(context))
-          .put("lastCrashReport", mgr.lastCrashReport?.toJson() ?: JSONObject.NULL)
-          .put("engineManager", mgr.toJson())
-          .put(
-            "privacyDefaults",
-            JSONObject()
-              .put("personalOnly", true)
-              .put("syncFullHistory", true)
-              .put("autoDownloadMedia", true)
-              .put("saveViewOnce", false)
-              .put("autoViewStatus", false)
-              .put("autoDownloadStatus", false)
-              .put("maxMessagesPerChat", 300),
-          )
-          .toString()
+        200 to WhatsAppEngineManager.buildEngineInfoJson(context).toString()
       }
       method == "POST" && sub == "/engine/install" -> {
         val ok = WhatsAppEngineManager.startInstallOrRepair(context, autoStart = true)
@@ -124,18 +82,7 @@ object WhatsAppProxyHandler {
       }
       method == "GET" && sub == "/engine/health" -> {
         val report = WhatsAppEngineManager.checkHealth(context)
-        (if (report.ok) 200 else 503) to JSONObject()
-          .put("ok", report.ok)
-          .put("loopbackPort", report.loopbackPort)
-          .put("runtimePresent", report.runtimePresent)
-          .put("depsPresent", report.depsPresent)
-          .put("bridgePresent", report.bridgePresent)
-          .put("apiResponsive", report.apiResponsive)
-          .put("nodeVersion", report.nodeVersion)
-          .put("toolkitVersion", report.toolkitVersion)
-          .put("uptimeMs", report.uptimeMs)
-          .put("detail", report.detail)
-          .toString()
+        (if (report.ok) 200 else 503) to report.toJson().toString()
       }
       method == "POST" && sub == "/engine/start" -> {
         val (ok, msg) = WhatsAppEngineManager.startEngine(context)

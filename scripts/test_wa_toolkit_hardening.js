@@ -509,6 +509,122 @@ test('runtime supports Unicode property escapes and Intl.Segmenter independently
   assert.deepStrictEqual(parts('👍👍'), ['👍', '👍']);
 });
 
+test('non-401/405 close events populate lastError, lastDisconnect, recentDiag, and emit error details', async () => {
+  const cfg = makeTmpCfg();
+  const closeEvents = [];
+  const diagEvents = [];
+  const fake = makeFakeBaileys({});
+  const wa = new WhatsApp(cfg, {
+    baileys: fake.baileys,
+    pino: makeFakePino(),
+    onDiag: (evt) => diagEvents.push(evt),
+  });
+  wa.on('close', (e) => closeEvents.push(e));
+  try {
+    await wa.start();
+    fake.sockets[0].sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: {
+        error: Object.assign(new Error('unable to get local issuer certificate'), {
+          code: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+        }),
+      },
+    });
+    const st = wa.status();
+    assert.strictEqual(st.state, 'closed');
+    assert.strictEqual(st.pairingState, 'not_ready');
+    assert.ok(st.lastError && st.lastError.includes('UNABLE_TO_GET_ISSUER_CERT_LOCALLY'));
+    assert.ok(st.lastError.includes('unable to get local issuer certificate'));
+    assert.strictEqual(st.lastDisconnect.errCode, 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY');
+    assert.ok(st.lastDisconnect.message.includes('local issuer certificate'));
+    assert.strictEqual(closeEvents[0].errCode, 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY');
+    assert.ok(st.recentDiag.some((d) => d.stage === 'close'));
+    assert.ok(diagEvents.some((d) => d.stage === 'close'));
+
+    // Empty lastDisconnect on an active socket still reports a clear closed reason instead of null.
+    const cfg2 = makeTmpCfg();
+    const fake2 = makeFakeBaileys({});
+    const wa2 = new WhatsApp(cfg2, { baileys: fake2.baileys, pino: makeFakePino() });
+    try {
+      await wa2.start();
+      fake2.sockets[0].sock.ev.emit('connection.update', { connection: 'close' });
+      assert.ok(wa2.status().lastError.includes('no error message provided by Baileys'));
+    } finally {
+      await wa2.stop();
+      fs.rmSync(cfg2.root, { recursive: true, force: true });
+    }
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('version lookup errors are recorded instead of silently swallowed', async () => {
+  const cfg = makeTmpCfg();
+  const fake = makeFakeBaileys({
+    fetchLatestWaWebVersion: async () => { throw Object.assign(new Error('ENOTFOUND web.whatsapp.com'), { code: 'ENOTFOUND' }); },
+    fetchLatestBaileysVersion: async () => ({ version: null, error: new Error('GitHub unreachable') }),
+  });
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  try {
+    await wa.start();
+    const st = wa.status();
+    assert.strictEqual(st.version.source, 'default');
+    assert.strictEqual(st.versionErrors.length, 2);
+    assert.strictEqual(st.versionErrors[0].source, 'waWeb');
+    assert.strictEqual(st.versionErrors[0].code, 'ENOTFOUND');
+    assert.ok(st.versionErrors[1].message.includes('GitHub unreachable'));
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('start() records missing Baileys exports and status() works safely before store init', async () => {
+  const cfg = makeTmpCfg({ apiKey: 'SUPER_SECRET_API_KEY' });
+  const wa = new WhatsApp(cfg, { baileys: { makeWASocket: () => ({}) }, pino: makeFakePino() });
+  try {
+    const preStatus = wa.status();
+    assert.strictEqual(preStatus.state, 'idle');
+    assert.strictEqual(preStatus.pairingState, 'not_ready');
+    assert.strictEqual(preStatus.contacts.total, 0);
+
+    await assert.rejects(() => wa.start(), /missing required exports/i);
+    const st = wa.status();
+    assert.strictEqual(st.lastPhase, 'baileys_exports');
+    assert.ok(st.initError && st.initError.includes('useMultiFileAuthState'));
+    assert.ok(st.lastError && st.lastError.includes('baileys_exports'));
+    assert.strictEqual(st.moduleInfo.makeWASocket, true);
+    assert.strictEqual(st.moduleInfo.useMultiFileAuthState, false);
+    assert.ok(!JSON.stringify(st).includes('SUPER_SECRET_API_KEY'));
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('makeWASocket errors record failing phase and error message', async () => {
+  const cfg = makeTmpCfg();
+  const fake = makeFakeBaileys({});
+  fake.baileys.makeWASocket = () => {
+    const err = new Error('Socket boom');
+    err.code = 'ESOCKFAIL';
+    throw err;
+  };
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  try {
+    await wa.start();
+    const st = wa.status();
+    assert.strictEqual(st.lastPhase, 'socket_create');
+    assert.ok(st.lastError.includes('socket_create'));
+    assert.ok(st.lastError.includes('ESOCKFAIL'));
+    assert.ok(st.lastError.includes('Socket boom'));
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

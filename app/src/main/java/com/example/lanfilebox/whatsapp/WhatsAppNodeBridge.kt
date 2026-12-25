@@ -280,7 +280,7 @@ object WhatsAppNodeBridge {
 
   fun extractToolkitAssetsIfNeeded(context: Context): File {
     val layout = WhatsAppKeystoreManager.ensureStorageLayout(context)
-    val marker = File(layout.configDir, "engine_extracted_v5")
+    val marker = File(layout.configDir, "engine_extracted_v6")
     val entryFile = File(layout.engineDir, "android-entry.js")
     val configFile = File(layout.engineDir, "src/config.js")
     if (!marker.exists() || !entryFile.exists() || !configFile.exists()) {

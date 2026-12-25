@@ -24,9 +24,18 @@ const logsDir = path.join(path.resolve(__dirname, process.env.DATA_DIR || 'data'
 const traceFile = path.join(logsDir, 'wa-entry-trace.log');
 const lastErrorFile = path.join(logsDir, 'wa-last-error.json');
 
+const MAX_TRACE_BYTES = 48 * 1024;
+
 function trace(stage, detail) {
   try {
     fs.mkdirSync(logsDir, { recursive: true });
+    if (fs.existsSync(traceFile)) {
+      const sz = fs.statSync(traceFile).size;
+      if (sz > MAX_TRACE_BYTES) {
+        const tail = fs.readFileSync(traceFile, 'utf8').slice(-16 * 1024);
+        fs.writeFileSync(traceFile, tail, 'utf8');
+      }
+    }
     const ts = new Date().toISOString();
     const line = detail ? `[${ts}] ${stage}: ${detail}\n` : `[${ts}] ${stage}\n`;
     fs.appendFileSync(traceFile, line, 'utf8');
@@ -46,9 +55,21 @@ function writeLastError(stage, err) {
   } catch (_) {}
 }
 
+function clearLastError() {
+  try {
+    if (fs.existsSync(lastErrorFile)) fs.unlinkSync(lastErrorFile);
+  } catch (_) {}
+}
+
+let tlsRootsCount = -1;
+try {
+  const tls = require('tls');
+  if (Array.isArray(tls.rootCertificates)) tlsRootsCount = tls.rootCertificates.length;
+} catch (_) {}
+
 trace(
   'JS_ENTRY_LOADED',
-  `node=${process.version} arch=${process.arch} platform=${process.platform} pid=${process.pid}`
+  `node=${process.version} arch=${process.arch} platform=${process.platform} pid=${process.pid} tlsRoots=${tlsRootsCount}`
 );
 
 function isLoopbackAddr(addr) {
@@ -98,7 +119,29 @@ async function main() {
 
   const { key } = config.ensureApiKey(cfg);
   const keyDigest = crypto.createHash('sha256').update(String(key)).digest();
-  const wa = new WhatsApp(cfg);
+  const wa = new WhatsApp(cfg, {
+    onDiag: (evt) => {
+      if (!evt) return;
+      const st = String(evt.stage || 'info');
+      const det = String(evt.detail || '').slice(0, 320);
+      trace(`JS_WA_${st.toUpperCase()}`, det);
+      if (st === 'open') {
+        clearLastError();
+      } else if (
+        st === 'connect_error' ||
+        st === 'baileys_import' ||
+        st === 'baileys_exports' ||
+        st === 'logger_init' ||
+        st === 'auth_dir' ||
+        st === 'store_init' ||
+        st === 'close'
+      ) {
+        if (evt.lastError || st === 'connect_error' || st === 'close') {
+          writeLastError(`JS_WA_${st.toUpperCase()}`, { message: evt.lastError || det });
+        }
+      }
+    },
+  });
   const api = createServer({
     wa,
     cfg,
@@ -169,8 +212,15 @@ async function main() {
   console.log('[wa-android] loopback API ready on 127.0.0.1:' + cfg.port);
 
   trace('JS_WA_START_BEGIN');
-  await wa.start();
-  trace('JS_WA_START_OK');
+  try {
+    await wa.start();
+    trace('JS_WA_START_OK');
+  } catch (e) {
+    const msg = e && e.message ? e.message : String(e);
+    trace('JS_WA_START_ERROR', msg);
+    writeLastError('JS_WA_START_ERROR', e);
+    console.error('[wa-android] wa.start failed (keeping loopback API up for diagnostics):', msg);
+  }
 }
 
 main().catch(async (e) => {

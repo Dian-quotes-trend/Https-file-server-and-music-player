@@ -51,6 +51,7 @@ object WhatsAppEngineManager {
   @Volatile internal var testFreeBytesOverride: Long? = null
   @Volatile internal var testHasInternetOverride: Boolean? = null
   @Volatile internal var testHealthCheckOverride: ((Context) -> Boolean)? = null
+  @Volatile internal var testStatusFetchOverride: ((Context) -> Pair<Int, String>)? = null
   @Volatile internal var testStartEngineOverride: ((Context) -> Unit)? = null
   @Volatile internal var testStopEngineOverride: ((Context) -> Unit)? = null
 
@@ -66,6 +67,7 @@ object WhatsAppEngineManager {
     testFreeBytesOverride = null
     testHasInternetOverride = null
     testHealthCheckOverride = null
+    testStatusFetchOverride = null
     testStartEngineOverride = null
     testStopEngineOverride = null
     _snapshot.value = EngineManagerSnapshot()
@@ -133,7 +135,7 @@ object WhatsAppEngineManager {
         runtimeWxNotice = wxNotice,
         lastCrashReport = crashReport,
         errorCode = if (crashLatched) "STARTUP_CRASH" else cur.errorCode,
-        errorMessage = if (crashLatched) crashReport?.summaryLine().orEmpty() else cur.errorMessage,
+        errorMessage = if (crashLatched) crashReport.summaryLine() else cur.errorMessage,
         canRetry = if (crashLatched) true else cur.canRetry,
       )
     }
@@ -392,37 +394,256 @@ object WhatsAppEngineManager {
     return startEngine(context)
   }
 
+  fun buildEngineInfoJson(context: Context): JSONObject {
+    val appCtx = context.applicationContext
+    val check = WhatsAppNodeBridge.inspectRuntime(appCtx)
+    val mgr = initialize(appCtx)
+    val snap = WhatsAppApiClient.state.value
+    val storageBytes = WhatsAppKeystoreManager.computePrivateStorageBytes(appCtx)
+    val apiKeyForRedaction = runCatching { WhatsAppKeystoreManager.getOrCreateApiKey(appCtx) }.getOrDefault("")
+    val jsErr = redactSecrets(WhatsAppStartupDiagnostics.readJsLastErrorSummary(appCtx), apiKeyForRedaction)
+    val safeCrashJson =
+      mgr.lastCrashReport?.let { runCatching { JSONObject(redactSecrets(it.toJson().toString(), apiKeyForRedaction)) }.getOrNull() }
+    return JSONObject()
+      .put("ok", true)
+      .put("runtimeAvailable", check.available)
+      .put("hasLibNode", check.hasLibNode)
+      .put("hasJniBridge", check.hasJniBridge)
+      .put("hasToolkitAssets", check.hasToolkitAssets)
+      .put("hasNodeModules", check.hasNodeModules)
+      .put("hasBundledNativeLibs", check.hasBundledNativeLibs)
+      .put("hasLibCppShared", check.hasLibCppShared)
+      .put("libNodeLocation", check.libNodeLocation)
+      .put("jniBridgeLocation", check.jniBridgeLocation)
+      .put("libCppLocation", check.libCppLocation)
+      .put("nativeLibDiagnostics", check.nativeLibDiagnostics)
+      .put("runtimeMessage", check.detailMessage)
+      .put("engineState", if (!check.available) "runtime_missing" else snap.engineState)
+      .put("connectionState", snap.connectionState)
+      .put("pairingState", snap.pairingState)
+      .put("waitingForLink", snap.waitingForLink)
+      .put("pairingCodeIssued", snap.pairingCodeIssued)
+      .put("reconnectAttempt", snap.reconnectAttempt)
+      .put("lastError", redactSecrets(snap.lastError, apiKeyForRedaction))
+      .put("lastPhase", snap.lastPhase)
+      .put("initError", redactSecrets(snap.initError, apiKeyForRedaction))
+      .put("lastDisconnect", redactSecrets(snap.lastDisconnectSummary, apiKeyForRedaction))
+      .put("versionSource", snap.versionSource)
+      .put("versionValue", snap.versionValue)
+      .put("versionErrors", redactSecrets(snap.versionErrorsSummary, apiKeyForRedaction))
+      .put("baileysLoaded", snap.baileysLoaded ?: JSONObject.NULL)
+      .put("moduleExports", snap.moduleExportsSummary)
+      .put("recentDiag", redactSecrets(snap.recentDiagSummary, apiKeyForRedaction))
+      .put("jsLastError", jsErr)
+      .put("phoneNumber", snap.phoneNumber)
+      .put("contactsTotal", snap.contactsTotal)
+      .put("contactsSaved", snap.contactsSaved)
+      .put("chatsTotal", snap.chatsTotal)
+      .put("statusesTotal", snap.statusesTotal)
+      .put("sseConnected", snap.sseConnected)
+      .put("startedAtMs", snap.startedAtMs)
+      .put("privateStorageBytes", storageBytes)
+      .put("loopbackPort", WhatsAppKeystoreManager.getLoopbackPort(appCtx))
+      .put("lastCrashReport", safeCrashJson ?: JSONObject.NULL)
+      .put("engineManager", mgr.toJson())
+      .put(
+        "privacyDefaults",
+        JSONObject()
+          .put("personalOnly", true)
+          .put("syncFullHistory", true)
+          .put("autoDownloadMedia", true)
+          .put("saveViewOnce", false)
+          .put("autoViewStatus", false)
+          .put("autoDownloadStatus", false)
+          .put("maxMessagesPerChat", 300),
+      )
+  }
+
+  internal fun redactSecrets(text: String, apiKey: String = ""): String {
+    var out = text
+    if (apiKey.length >= 8) {
+      out = out.replace(apiKey, "[REDACTED_API_KEY]")
+    }
+    out = out.replace(Regex("""(?i)Bearer\s+[A-Za-z0-9._\-]{8,}"""), "Bearer [REDACTED]")
+    out = out.replace(Regex(""""qr"\s*:\s*"[^"]+""""), """"qr":"[REDACTED_QR]"""")
+    out = out.replace(Regex(""""pairingCode"\s*:\s*"[^"]+""""), """"pairingCode":"[REDACTED_CODE]"""")
+    out = out.replace(Regex("""(?i)(Pairing code for\s+\+?\d+:\s*)[A-Za-z0-9\-]+"""), "$1[REDACTED_CODE]")
+    return out
+  }
+
   fun checkHealth(context: Context): EngineHealthReport {
     val appCtx = context.applicationContext
     val layout = WhatsAppKeystoreManager.ensureStorageLayout(appCtx)
     val check = WhatsAppNodeBridge.inspectRuntime(appCtx)
     val persisted = loadPersistedRecord(layout.installationDir)
     val port = WhatsAppKeystoreManager.getLoopbackPort(appCtx)
+    val now = System.currentTimeMillis()
+    val apiKeyForRedaction = runCatching { WhatsAppKeystoreManager.getOrCreateApiKey(appCtx) }.getOrDefault("")
     val apiOk = testHealthCheckOverride?.invoke(appCtx) ?: WhatsAppApiClient.checkHealth(appCtx)
-    val startedAt = WhatsAppApiClient.state.value.startedAtMs
-    val uptime = if (apiOk && startedAt > 0L) (System.currentTimeMillis() - startedAt).coerceAtLeast(0L) else 0L
-    val ok = check.available && apiOk
+
+    var statusHttpCode = 0
+    var statusFetchError = ""
+    if (apiOk || testStatusFetchOverride != null) {
+      val (sCode, sBody) = testStatusFetchOverride?.invoke(appCtx) ?: WhatsAppApiClient.fetchStatus(appCtx)
+      statusHttpCode = sCode
+      if (sCode in 200..299) {
+        if (testStatusFetchOverride != null) {
+          runCatching {
+            WhatsAppApiClient.applyStatusJson(JSONObject(sBody), engineStateOverride = "running")
+          }.onFailure { err ->
+            statusFetchError = "Invalid /v1/status JSON: ${err.message ?: "parse error"}"
+          }
+        }
+      } else {
+        val parsedErr = runCatching {
+          val obj = JSONObject(sBody)
+          obj.optJSONObject("error")?.optString("message").orEmpty().ifBlank { obj.optString("message", "") }
+        }.getOrDefault("")
+        statusFetchError = "HTTP $sCode${if (parsedErr.isNotBlank()) ": $parsedErr" else ""}"
+      }
+    }
+
+    val engineInfo = buildEngineInfoJson(appCtx)
+    val bridge = WhatsAppApiClient.state.value
+    val crashReport = WhatsAppStartupDiagnostics.inspectPreviousRun(appCtx)
+    val jsLastError = WhatsAppStartupDiagnostics.readJsLastErrorSummary(appCtx)
+    val jsTraceTail =
+      runCatching {
+        val f = WhatsAppStartupDiagnostics.jsTraceLogFile(appCtx)
+        if (!f.isFile) "" else f.readText(StandardCharsets.UTF_8).trim().takeLast(1800)
+      }.getOrDefault("")
+
+    val startedAt = bridge.startedAtMs
+    val uptime = if (apiOk && startedAt > 0L) (now - startedAt).coerceAtLeast(0L) else 0L
+    val connState = bridge.connectionState.ifBlank { "unknown" }
+    val baileysLoaded = bridge.baileysLoaded
+    val versionSummary =
+      buildString {
+        if (bridge.versionValue.isNotBlank()) append(bridge.versionValue)
+        if (bridge.versionSource.isNotBlank()) {
+          if (isNotEmpty()) append(" ")
+          append("(${bridge.versionSource})")
+        }
+      }
+    val crashSummary = crashReport?.summaryLine().orEmpty()
+    val apiInfoSummary =
+      "engineState=${engineInfo.optString("engineState")} runtimeAvailable=${engineInfo.optBoolean("runtimeAvailable")} " +
+        "storage=${WhatsAppArchiveVerifier.formatBytes(engineInfo.optLong("privateStorageBytes", 0L))} " +
+        "libs=[${check.nativeLibDiagnostics.ifBlank { "none" }}]"
+
+    val statusOk = statusHttpCode in 200..299
+    val baileysHealthy = apiOk && statusOk && (connState == "open" || connState == "qr")
+    val ok = check.available && apiOk && baileysHealthy
+
+    val closedReason =
+      sequenceOf(
+        bridge.lastError,
+        bridge.lastDisconnectSummary,
+        bridge.initError,
+        jsLastError,
+        statusFetchError,
+      ).firstOrNull { it.isNotBlank() }.orEmpty()
+
     val detail =
       when {
-        ok -> "Healthy on 127.0.0.1:$port"
         !check.available -> check.detailMessage
-        else -> "Runtime installed, but local API on 127.0.0.1:$port is not responding."
+        !apiOk -> "Runtime installed, but local API on 127.0.0.1:$port is not responding."
+        !statusOk -> "Local API OK (127.0.0.1:$port), but /v1/status failed ($statusFetchError)."
+        connState == "open" -> "Healthy on 127.0.0.1:$port (WhatsApp connected)"
+        connState == "qr" -> "Local API OK on 127.0.0.1:$port; Baileys ready for QR scan or pairing code"
+        connState == "logged_out" -> "Local API OK, but WhatsApp is logged out${if (closedReason.isNotBlank()) ": $closedReason" else "."}"
+        connState == "closed" -> "Local API OK, but Baileys is closed: ${closedReason.ifBlank { "no disconnect reason reported by Baileys" }}"
+        else -> "Local API OK, Baileys state is '$connState' (not ready to pair yet)${if (closedReason.isNotBlank()) ": $closedReason" else ""}"
       }
+
+    val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+    val nodeVer = persisted?.nodeVersion.orEmpty().ifBlank { if (check.hasBundledNativeLibs) "20+" else "" }
+    val runtimeVer = persisted?.runtimeVersion.orEmpty().ifBlank { if (check.hasBundledNativeLibs) "bundled" else "not_installed" }
+    val toolkitVer = persisted?.toolkitVersion ?: "1.0.0"
+
+    val rawDiagnosticReport =
+      buildString {
+        appendLine("LAN FileBox WhatsApp Diagnostic Report")
+        appendLine("Checked: ${fmt.format(java.util.Date(now))}")
+        appendLine("App: ${com.example.BuildConfig.VERSION_NAME} (code ${com.example.BuildConfig.VERSION_CODE})")
+        appendLine("Runtime: $runtimeVer | Node: ${nodeVer.ifBlank { "unknown" }} | Toolkit: $toolkitVer")
+        appendLine("Summary: $detail")
+        appendLine("--- Local API & Engine Info ---")
+        appendLine("Loopback: 127.0.0.1:$port | /health: ${if (apiOk) "OK" else "FAIL"} | /v1/status: ${if (statusHttpCode > 0) "HTTP $statusHttpCode" else "not queried"}")
+        if (statusFetchError.isNotBlank()) appendLine("Status fetch error: $statusFetchError")
+        appendLine("Engine info: $apiInfoSummary")
+        appendLine("SSE connected: ${bridge.sseConnected} | Uptime: ${uptime / 1000L}s")
+        appendLine("--- Baileys Diagnostics ---")
+        appendLine("Connection state: $connState")
+        appendLine("Pairing state: ${bridge.pairingState} (waitingForLink=${bridge.waitingForLink}, pairingCodeIssued=${bridge.pairingCodeIssued})")
+        appendLine("Reconnect attempts: ${bridge.reconnectAttempt}")
+        appendLine("Baileys loaded: ${baileysLoaded?.toString() ?: "unknown"}")
+        if (bridge.lastPhase.isNotBlank()) appendLine("Last phase: ${bridge.lastPhase}")
+        if (versionSummary.isNotBlank()) appendLine("WA version: $versionSummary")
+        if (bridge.moduleExportsSummary.isNotBlank()) appendLine("Module exports: ${bridge.moduleExportsSummary}")
+        if (bridge.initError.isNotBlank()) appendLine("Init error: ${bridge.initError}")
+        if (bridge.lastDisconnectSummary.isNotBlank()) appendLine("Last disconnect: ${bridge.lastDisconnectSummary}")
+        if (bridge.lastError.isNotBlank()) appendLine("Last error: ${bridge.lastError}")
+        if (bridge.versionErrorsSummary.isNotBlank()) appendLine("Version lookup errors: ${bridge.versionErrorsSummary}")
+        if (bridge.recentDiagSummary.isNotBlank()) {
+          appendLine("--- Recent Baileys Events ---")
+          appendLine(bridge.recentDiagSummary)
+        }
+        if (crashReport != null) {
+          appendLine("--- Latest Startup / Crash Diagnostics ---")
+          appendLine(crashReport.summaryLine())
+          if (crashReport.exitDescription.isNotBlank()) appendLine("Exit detail: ${crashReport.exitDescription}")
+          if (crashReport.javaError.isNotBlank()) appendLine("Startup error: ${crashReport.javaError.trim().take(600)}")
+        }
+        if (jsLastError.isNotBlank()) {
+          appendLine("--- JS Last Error (wa-last-error.json) ---")
+          appendLine(jsLastError.take(800))
+        }
+        if (jsTraceTail.isNotBlank()) {
+          appendLine("--- JS Entry Trace Tail ---")
+          appendLine(jsTraceTail)
+        }
+      }.trim()
+
+    val safeDiagnosticReport = redactSecrets(rawDiagnosticReport, apiKeyForRedaction)
+    val safeDetail = redactSecrets(detail, apiKeyForRedaction)
+    val safeLastError = redactSecrets(bridge.lastError, apiKeyForRedaction)
+
     val report =
       EngineHealthReport(
         ok = ok,
-        checkedAtMs = System.currentTimeMillis(),
+        checkedAtMs = now,
         loopbackPort = port,
         runtimePresent = check.hasLibNode,
         depsPresent = check.hasNodeModules,
         bridgePresent = check.hasJniBridge,
         apiResponsive = apiOk,
-        nodeVersion = persisted?.nodeVersion.orEmpty().ifBlank { if (check.hasBundledNativeLibs) "20+" else "" },
-        toolkitVersion = persisted?.toolkitVersion ?: "1.0.0",
+        nodeVersion = nodeVer,
+        toolkitVersion = toolkitVer,
         uptimeMs = uptime,
-        detail = detail,
+        detail = safeDetail,
+        connectionState = connState,
+        pairingState = bridge.pairingState,
+        waitingForLink = bridge.waitingForLink,
+        reconnectAttempt = bridge.reconnectAttempt,
+        baileysLastError = safeLastError,
+        lastPhase = bridge.lastPhase,
+        initError = redactSecrets(bridge.initError, apiKeyForRedaction),
+        lastDisconnectSummary = redactSecrets(bridge.lastDisconnectSummary, apiKeyForRedaction),
+        versionSummary = versionSummary,
+        versionErrorsSummary = redactSecrets(bridge.versionErrorsSummary, apiKeyForRedaction),
+        baileysLoaded = baileysLoaded,
+        moduleExportsSummary = bridge.moduleExportsSummary,
+        recentDiagSummary = redactSecrets(bridge.recentDiagSummary, apiKeyForRedaction),
+        jsLastError = redactSecrets(jsLastError, apiKeyForRedaction),
+        jsTraceTail = redactSecrets(jsTraceTail, apiKeyForRedaction),
+        crashSummary = crashSummary,
+        apiInfoSummary = apiInfoSummary,
+        statusHttpCode = statusHttpCode,
+        baileysHealthy = baileysHealthy,
+        diagnosticReport = safeDiagnosticReport,
       )
-    _snapshot.update { it.copy(lastHealth = report) }
+    _snapshot.update { it.copy(lastHealth = report, lastCrashReport = crashReport ?: it.lastCrashReport) }
     return report
   }
 

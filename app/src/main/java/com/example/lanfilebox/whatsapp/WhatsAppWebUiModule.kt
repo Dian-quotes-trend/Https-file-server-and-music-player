@@ -722,12 +722,19 @@ object WhatsAppWebUiModule {
             <button type="button" class="wmd-btn wmd-btn-green" id="wmdDashStartBtn">START WHATSAPP ENGINE</button>
             <button type="button" class="wmd-btn" id="wmdDashStopBtn">STOP ENGINE</button>
             <button type="button" class="wmd-btn" id="wmdDashRestartBtn">RESTART ENGINE</button>
-            <button type="button" class="wmd-btn" id="wmdDashHealthBtn">CHECK HEALTH</button>
+            <button type="button" class="wmd-btn" id="wmdDashHealthBtn">HEALTH</button>
             <button type="button" class="wmd-btn" id="wmdDashRepairBtn">REPAIR</button>
             <button type="button" class="wmd-btn" id="wmdDashUpdatesBtn">CHECK UPDATES</button>
             <button type="button" class="wmd-btn" id="wmdDashPairBtn">Link Device</button>
             <button type="button" class="wmd-btn" id="wmdDashSyncBtn">Sync Contacts</button>
             <button type="button" class="wmd-btn" id="wmdDashRefreshBtn">Refresh</button>
+          </div>
+
+          <div class="wmd-card" id="wmdDiagBox" style="display:none;border-color:#fca5a5;background-color:#fef2f2;">
+            <div id="wmdDiagTitle" style="font-size:14px;font-weight:bold;color:#991b1b;margin-bottom:6px;">WHATSAPP DIAGNOSTICS</div>
+            <div id="wmdDiagSummary" style="font-size:13px;color:#0f172a;margin-bottom:8px;"></div>
+            <pre id="wmdDiagText" style="margin:0 0 10px 0;padding:10px;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:8px;font-family:monospace;font-size:11px;white-space:pre-wrap;word-wrap:break-word;max-height:280px;overflow:auto;"></pre>
+            <button type="button" class="wmd-btn" id="wmdCopyDiagBtn">COPY DIAGNOSTIC REPORT</button>
           </div>
         </div>
 
@@ -1133,11 +1140,18 @@ object WhatsAppWebUiModule {
           }
         }
         if (el("wmdEngineVersionMeta")) {
-          el("wmdEngineVersionMeta").innerHTML =
+          var metaText =
             "Node: " + escapeHtml(em.nodeVersion || "—") +
             " | Toolkit: " + escapeHtml(em.toolkitVersion || "1.0.0") +
-            " | Health: " + (em.lastHealthOk ? "Healthy" : "Unchecked") +
+            " | API: " + (em.lastHealthApiResponsive ? "OK" : (em.lastHealthOk ? "OK" : "Unchecked")) +
+            " | Baileys: " + escapeHtml(d.connectionState || "unknown") +
+            " | Pair: " + escapeHtml(d.pairingState || "not_ready") +
+            " | Reconnects: " + String(d.reconnectAttempt || 0) +
             (em.uptimeMs > 0 ? (" | Uptime: " + String(Math.floor(em.uptimeMs / 1000)) + "s") : "");
+          if (d.lastError && d.connectionState !== "open") {
+            metaText += "<br><span style=\"color:#dc2626;\">Last error: " + escapeHtml(d.lastError) + "</span>";
+          }
+          el("wmdEngineVersionMeta").innerHTML = metaText;
         }
         if (em.runtimeWxNotice && banner) {
           banner.style.display = "block";
@@ -1145,6 +1159,44 @@ object WhatsAppWebUiModule {
         }
       }
     }, function() {});
+  }
+
+  function wmdRenderDiagnostics(healthObj, infoObj) {
+    var box = el("wmdDiagBox");
+    var titleEl = el("wmdDiagTitle");
+    var sumEl = el("wmdDiagSummary");
+    var textEl = el("wmdDiagText");
+    if (!box) { return; }
+    var ok = healthObj && healthObj.ok && healthObj.baileysHealthy;
+    var degraded = healthObj && healthObj.apiResponsive && !healthObj.baileysHealthy;
+    box.style.display = "block";
+    if (ok) {
+      box.style.borderColor = "#86efac";
+      box.style.backgroundColor = "#f0fdf4";
+      if (titleEl) { titleEl.style.color = "#15803d"; titleEl.innerHTML = "WHATSAPP HEALTH DIAGNOSTICS — OK"; }
+    } else if (degraded) {
+      box.style.borderColor = "#fcd34d";
+      box.style.backgroundColor = "#fffbeb";
+      if (titleEl) { titleEl.style.color = "#92400e"; titleEl.innerHTML = "BAILEYS NOT READY (LOCAL API HEALTHY)"; }
+    } else {
+      box.style.borderColor = "#fca5a5";
+      box.style.backgroundColor = "#fef2f2";
+      if (titleEl) { titleEl.style.color = "#991b1b"; titleEl.innerHTML = "WHATSAPP DIAGNOSTICS — OFFLINE"; }
+    }
+    var detail = (healthObj && healthObj.detail) ? healthObj.detail : "Could not load diagnostic report.";
+    if (sumEl) { sumEl.innerHTML = escapeHtml(detail); }
+    var report = (healthObj && healthObj.diagnosticReport) ? String(healthObj.diagnosticReport) : "";
+    if (!report && infoObj) {
+      report =
+        "engineState: " + String(infoObj.engineState || "") + "\n" +
+        "connectionState: " + String(infoObj.connectionState || "") + "\n" +
+        "pairingState: " + String(infoObj.pairingState || "") + "\n" +
+        "reconnectAttempt: " + String(infoObj.reconnectAttempt || 0) + "\n" +
+        "lastError: " + String(infoObj.lastError || "");
+    }
+    if (textEl) {
+      textEl.innerHTML = escapeHtml(report);
+    }
   }
 
   function wmdPollEvents() {
@@ -1335,7 +1387,56 @@ object WhatsAppWebUiModule {
   if (el("wmdDashStartBtn")) { el("wmdDashStartBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/start", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
   if (el("wmdDashStopBtn")) { el("wmdDashStopBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/stop", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
   if (el("wmdDashRestartBtn")) { el("wmdDashRestartBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/restart", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
-  if (el("wmdDashHealthBtn")) { el("wmdDashHealthBtn").onclick = function() { xhrRequest("GET", "/api/wa/engine/health", null, null, function(t) { if (window.alert) { window.alert("Health OK: " + t); } wmdLoadInfo(); }, function(c, t) { if (window.alert) { window.alert(extractErrorText(t, "Health check failed (HTTP " + c + ").")); } wmdLoadInfo(); }); }; }
+  if (el("wmdDashHealthBtn")) {
+    el("wmdDashHealthBtn").onclick = function() {
+      xhrRequest("GET", "/api/wa/engine/info", null, null, function(infoText) {
+        var infoObj = null;
+        try { infoObj = JSON.parse(infoText); } catch (e) {}
+        xhrRequest("GET", "/api/wa/engine/health", null, null, function(t) {
+          var hObj = null;
+          try { hObj = JSON.parse(t); } catch (e) {}
+          wmdRenderDiagnostics(hObj, infoObj);
+          wmdLoadInfo();
+        }, function(c, t) {
+          var hObj = null;
+          try { hObj = JSON.parse(t); } catch (e) {}
+          wmdRenderDiagnostics(hObj || { ok: false, detail: extractErrorText(t, "Health check failed (HTTP " + c + ").") }, infoObj);
+          wmdLoadInfo();
+        });
+      }, function() {
+        xhrRequest("GET", "/api/wa/engine/health", null, null, function(t) {
+          var hObj = null;
+          try { hObj = JSON.parse(t); } catch (e) {}
+          wmdRenderDiagnostics(hObj, null);
+          wmdLoadInfo();
+        }, function(c, t) {
+          var hObj = null;
+          try { hObj = JSON.parse(t); } catch (e) {}
+          wmdRenderDiagnostics(hObj || { ok: false, detail: extractErrorText(t, "Health check failed (HTTP " + c + ").") }, null);
+          wmdLoadInfo();
+        });
+      });
+    };
+  }
+  if (el("wmdCopyDiagBtn")) {
+    el("wmdCopyDiagBtn").onclick = function() {
+      var textEl = el("wmdDiagText");
+      var report = textEl ? (textEl.textContent || textEl.innerText || "") : "";
+      if (!report) { return; }
+      if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(report);
+        if (window.alert) { window.alert("Diagnostic report copied."); }
+      } else {
+        var ta = document.createElement("textarea");
+        ta.value = report;
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); } catch (e) {}
+        document.body.removeChild(ta);
+        if (window.alert) { window.alert("Diagnostic report copied."); }
+      }
+    };
+  }
   if (el("wmdDashRepairBtn")) { el("wmdDashRepairBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/repair", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }
   if (el("wmdDashUpdatesBtn")) { el("wmdDashUpdatesBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/check-updates", "{}", "application/json", function() { wmdLoadInfo(); }, function(c, t) { if (window.alert) { window.alert(extractErrorText(t, "Update check failed (HTTP " + c + ").")); } }); }; }
   if (el("wmdInstallStartBtn")) { el("wmdInstallStartBtn").onclick = function() { xhrRequest("POST", "/api/wa/engine/install", "{}", "application/json", function() { wmdLoadInfo(); }, function() { wmdLoadInfo(); }); }; }

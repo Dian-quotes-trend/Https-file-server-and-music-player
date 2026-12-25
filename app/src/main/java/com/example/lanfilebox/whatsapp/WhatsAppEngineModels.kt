@@ -196,7 +196,60 @@ data class EngineHealthReport(
   val toolkitVersion: String,
   val uptimeMs: Long,
   val detail: String,
-)
+  val connectionState: String = "unknown",
+  val pairingState: String = "not_ready",
+  val waitingForLink: Boolean = false,
+  val reconnectAttempt: Int = 0,
+  val baileysLastError: String = "",
+  val lastPhase: String = "",
+  val initError: String = "",
+  val lastDisconnectSummary: String = "",
+  val versionSummary: String = "",
+  val versionErrorsSummary: String = "",
+  val baileysLoaded: Boolean? = null,
+  val moduleExportsSummary: String = "",
+  val recentDiagSummary: String = "",
+  val jsLastError: String = "",
+  val jsTraceTail: String = "",
+  val crashSummary: String = "",
+  val apiInfoSummary: String = "",
+  val statusHttpCode: Int = 0,
+  val baileysHealthy: Boolean = false,
+  val diagnosticReport: String = "",
+) {
+  fun toJson(): JSONObject =
+    JSONObject()
+      .put("ok", ok)
+      .put("checkedAtMs", checkedAtMs)
+      .put("loopbackPort", loopbackPort)
+      .put("runtimePresent", runtimePresent)
+      .put("depsPresent", depsPresent)
+      .put("bridgePresent", bridgePresent)
+      .put("apiResponsive", apiResponsive)
+      .put("baileysHealthy", baileysHealthy)
+      .put("nodeVersion", nodeVersion)
+      .put("toolkitVersion", toolkitVersion)
+      .put("uptimeMs", uptimeMs)
+      .put("detail", detail)
+      .put("connectionState", connectionState)
+      .put("pairingState", pairingState)
+      .put("waitingForLink", waitingForLink)
+      .put("reconnectAttempt", reconnectAttempt)
+      .put("lastError", baileysLastError)
+      .put("lastPhase", lastPhase)
+      .put("initError", initError)
+      .put("lastDisconnect", lastDisconnectSummary)
+      .put("versionSummary", versionSummary)
+      .put("versionErrors", versionErrorsSummary)
+      .put("baileysLoaded", baileysLoaded ?: JSONObject.NULL)
+      .put("moduleExports", moduleExportsSummary)
+      .put("recentDiag", recentDiagSummary)
+      .put("jsLastError", jsLastError)
+      .put("crashSummary", crashSummary)
+      .put("apiInfoSummary", apiInfoSummary)
+      .put("statusHttpCode", statusHttpCode)
+      .put("diagnosticReport", diagnosticReport)
+}
 
 data class EngineManagerSnapshot(
   val state: EngineInstallState = EngineInstallState.NOT_INSTALLED,
@@ -273,7 +326,12 @@ data class EngineManagerSnapshot(
       .put("canRetry", canRetry)
       .put("runtimeWxNotice", runtimeWxNotice)
       .put("lastHealthOk", lastHealth?.ok ?: false)
+      .put("lastHealthApiResponsive", lastHealth?.apiResponsive ?: false)
+      .put("lastHealthBaileysHealthy", lastHealth?.baileysHealthy ?: false)
+      .put("lastHealthConnectionState", lastHealth?.connectionState.orEmpty())
+      .put("lastHealthBaileysError", lastHealth?.baileysLastError.orEmpty())
       .put("lastHealthDetail", lastHealth?.detail.orEmpty())
+      .put("lastHealthDiagnosticReport", lastHealth?.diagnosticReport.orEmpty())
       .put("uptimeMs", lastHealth?.uptimeMs ?: 0L)
       .put("lastCrashReport", lastCrashReport?.toJson() ?: JSONObject.NULL)
   }

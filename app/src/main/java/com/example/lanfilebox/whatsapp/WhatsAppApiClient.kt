@@ -38,6 +38,20 @@ data class WhatsAppBridgeState(
   val sseConnected: Boolean = false,
   val startedAtMs: Long = 0L,
   val lastError: String = "",
+  val waitingForLink: Boolean = false,
+  val pairingState: String = "not_ready", // not_ready | qr_ready | pending_confirmation | paired
+  val pairingCodeIssued: Boolean = false,
+  val reconnectAttempt: Int = 0,
+  val lastPhase: String = "",
+  val initError: String = "",
+  val lastDisconnectCode: String = "",
+  val lastDisconnectSummary: String = "",
+  val versionSource: String = "",
+  val versionValue: String = "",
+  val versionErrorsSummary: String = "",
+  val baileysLoaded: Boolean? = null,
+  val moduleExportsSummary: String = "",
+  val recentDiagSummary: String = "",
 )
 
 /**
@@ -159,22 +173,158 @@ object WhatsAppApiClient {
     return code in 200..299 && body.contains("\"ok\"")
   }
 
+  private fun optNullableString(obj: JSONObject?, key: String): String {
+    if (obj == null || !obj.has(key) || obj.isNull(key)) return ""
+    return obj.optString(key, "").trim()
+  }
+
+  internal fun formatVersionSummary(obj: JSONObject?): Pair<String, String> {
+    if (obj == null || !obj.has("version") || obj.isNull("version")) return "" to ""
+    val v = obj.optJSONObject("version") ?: return "" to ""
+    val source = optNullableString(v, "source")
+    val verArr = v.optJSONArray("version")
+    val verStr =
+      if (verArr != null && verArr.length() > 0) {
+        (0 until verArr.length()).joinToString(".") { verArr.optInt(it, 0).toString() }
+      } else {
+        ""
+      }
+    return source to verStr
+  }
+
+  internal fun formatLastDisconnect(obj: JSONObject?): Pair<String, String> {
+    if (obj == null || !obj.has("lastDisconnect") || obj.isNull("lastDisconnect")) return "" to ""
+    val ld = obj.optJSONObject("lastDisconnect") ?: return "" to ""
+    val code = if (ld.has("code") && !ld.isNull("code")) ld.opt("code")?.toString().orEmpty() else ""
+    val reason = optNullableString(ld, "reason")
+    val errName = optNullableString(ld, "errName")
+    val errCode = optNullableString(ld, "errCode")
+    val msg = optNullableString(ld, "message")
+    val data = optNullableString(ld, "data")
+    val fatal = ld.optBoolean("fatal", false)
+    val retrying = ld.optBoolean("retryingFallback", false)
+    val parts = mutableListOf<String>()
+    if (code.isNotBlank()) parts.add("code=$code")
+    if (reason.isNotBlank()) parts.add("reason=$reason")
+    if (errCode.isNotBlank() && errCode != code) parts.add("errCode=$errCode")
+    if (errName.isNotBlank() && errName != "Error") parts.add("errName=$errName")
+    if (fatal) parts.add("fatal=true")
+    if (retrying) parts.add("retryingFallback=true")
+    val head = parts.joinToString(", ")
+    val body = msg.ifBlank { data }
+    val summary =
+      when {
+        head.isNotBlank() && body.isNotBlank() -> "$head: $body"
+        head.isNotBlank() -> head
+        else -> body
+      }
+    return code to summary
+  }
+
+  internal fun formatVersionErrors(obj: JSONObject?): String {
+    val arr = obj?.optJSONArray("versionErrors") ?: return ""
+    if (arr.length() == 0) return ""
+    val lines = ArrayList<String>(arr.length())
+    for (i in 0 until arr.length()) {
+      val e = arr.optJSONObject(i) ?: continue
+      val src = optNullableString(e, "source").ifBlank { "unknown" }
+      val code = optNullableString(e, "code")
+      val msg = optNullableString(e, "message")
+      val codePart = if (code.isNotBlank()) " [$code]" else ""
+      lines.add("$src$codePart: $msg")
+    }
+    return lines.joinToString("; ")
+  }
+
+  internal fun formatModuleExports(obj: JSONObject?): String {
+    val info = obj?.optJSONObject("moduleInfo") ?: return ""
+    val keys = info.keys()
+    val missing = mutableListOf<String>()
+    var present = 0
+    while (keys.hasNext()) {
+      val k = keys.next()
+      if (info.optBoolean(k, false)) present++ else missing.add(k)
+    }
+    return if (missing.isEmpty()) "ok ($present exports present)" else "missing: ${missing.joinToString(", ")}"
+  }
+
+  internal fun formatRecentDiag(obj: JSONObject?): String {
+    val arr = obj?.optJSONArray("recentDiag") ?: return ""
+    if (arr.length() == 0) return ""
+    val lines = ArrayList<String>(arr.length())
+    val start = (arr.length() - 8).coerceAtLeast(0)
+    for (i in start until arr.length()) {
+      val e = arr.optJSONObject(i) ?: continue
+      val stage = optNullableString(e, "stage").ifBlank { "info" }
+      val detail = optNullableString(e, "detail")
+      lines.add(if (detail.isNotBlank()) "$stage: $detail" else stage)
+    }
+    return lines.joinToString("\n")
+  }
+
+  internal fun applyStatusJson(obj: JSONObject, engineStateOverride: String? = "running") {
+    val contacts = obj.optJSONObject("contacts")
+    val nextConnState = optNullableString(obj, "state")
+    val serverLastError = optNullableString(obj, "lastError")
+    val waitingForLink = obj.optBoolean("waitingForLink", nextConnState == "qr")
+    val pairingCodeIssued = obj.optBoolean("pairingCodeIssued", !obj.isNull("pairing"))
+    val derivedPairingState =
+      when {
+        nextConnState == "open" -> "paired"
+        pairingCodeIssued -> "pending_confirmation"
+        waitingForLink || nextConnState == "qr" -> "qr_ready"
+        else -> "not_ready"
+      }
+    val pairingState = optNullableString(obj, "pairingState").ifBlank { derivedPairingState }
+    val (verSource, verValue) = formatVersionSummary(obj)
+    val (discCode, discSummary) = formatLastDisconnect(obj)
+    val versionErrors = formatVersionErrors(obj)
+    val moduleExports = formatModuleExports(obj)
+    val recentDiag = formatRecentDiag(obj)
+    val initError = optNullableString(obj, "initError")
+    val lastPhase = optNullableString(obj, "lastPhase")
+    val baileysLoaded = if (obj.has("baileysLoaded") && !obj.isNull("baileysLoaded")) obj.optBoolean("baileysLoaded") else null
+    val hasExplicitLastError = obj.has("lastError")
+
+    updateEngineState { cur ->
+      val resolvedConn = nextConnState.ifBlank { cur.connectionState }
+      val resolvedLastError =
+        when {
+          serverLastError.isNotBlank() -> serverLastError
+          resolvedConn == "open" -> ""
+          hasExplicitLastError && obj.isNull("lastError") -> if (cur.lastError.isNotBlank() && resolvedConn == "closed") cur.lastError else ""
+          else -> cur.lastError
+        }
+      cur.copy(
+        engineState = engineStateOverride ?: cur.engineState,
+        connectionState = resolvedConn,
+        phoneNumber = optNullableString(obj, "phone").ifBlank { optNullableString(obj, "number").ifBlank { cur.phoneNumber } },
+        contactsTotal = contacts?.optInt("total", obj.optInt("contactsTotal", cur.contactsTotal)) ?: cur.contactsTotal,
+        contactsSaved = contacts?.optInt("saved", obj.optInt("contactsSaved", cur.contactsSaved)) ?: cur.contactsSaved,
+        lastError = resolvedLastError,
+        waitingForLink = waitingForLink,
+        pairingState = pairingState,
+        pairingCodeIssued = pairingCodeIssued,
+        reconnectAttempt = if (obj.has("reconnectAttempt") && !obj.isNull("reconnectAttempt")) obj.optInt("reconnectAttempt", cur.reconnectAttempt) else cur.reconnectAttempt,
+        lastPhase = lastPhase.ifBlank { cur.lastPhase },
+        initError = initError.ifBlank { if (resolvedConn == "open") "" else cur.initError },
+        lastDisconnectCode = discCode.ifBlank { if (resolvedConn == "open") "" else cur.lastDisconnectCode },
+        lastDisconnectSummary = discSummary.ifBlank { if (resolvedConn == "open") "" else cur.lastDisconnectSummary },
+        versionSource = verSource.ifBlank { cur.versionSource },
+        versionValue = verValue.ifBlank { cur.versionValue },
+        versionErrorsSummary = versionErrors.ifBlank { if (resolvedConn == "open") "" else cur.versionErrorsSummary },
+        baileysLoaded = baileysLoaded ?: cur.baileysLoaded,
+        moduleExportsSummary = moduleExports.ifBlank { cur.moduleExportsSummary },
+        recentDiagSummary = recentDiag.ifBlank { cur.recentDiagSummary },
+      )
+    }
+  }
+
   fun fetchStatus(context: Context): Pair<Int, String> {
     val (code, body) = requestJson(context, "GET", "/v1/status")
     if (code in 200..299) {
       runCatching {
-        val obj = JSONObject(body)
-        val contacts = obj.optJSONObject("contacts")
-        updateEngineState {
-          it.copy(
-            engineState = "running",
-            connectionState = obj.optString("state", it.connectionState),
-            phoneNumber = obj.optString("phone", obj.optString("number", it.phoneNumber)),
-            contactsTotal = contacts?.optInt("total", obj.optInt("contactsTotal", it.contactsTotal)) ?: it.contactsTotal,
-            contactsSaved = contacts?.optInt("saved", obj.optInt("contactsSaved", it.contactsSaved)) ?: it.contactsSaved,
-            lastError = "",
-          )
-        }
+        applyStatusJson(JSONObject(body), engineStateOverride = "running")
       }
     }
     return code to body
@@ -353,7 +503,7 @@ object WhatsAppApiClient {
                 throw IllegalStateException("SSE HTTP ${conn.responseCode}")
               }
               backoffMs = 1_500L
-              updateEngineState { it.copy(sseConnected = true, lastError = "") }
+              updateEngineState { it.copy(sseConnected = true) }
               BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
                 var currentEvent = "message"
                 val dataLines = StringBuilder()
@@ -424,16 +574,81 @@ object WhatsAppApiClient {
       "ready", "open" -> {
         runCatching {
           val obj = JSONObject(dataJson)
-          updateEngineState {
-            it.copy(
-              connectionState = obj.optString("state", "open"),
-              phoneNumber = obj.optString("phone", obj.optString("number", it.phoneNumber)),
-            )
+          if (eventName == "ready") {
+            applyStatusJson(obj, engineStateOverride = null)
+          } else {
+            updateEngineState {
+              it.copy(
+                connectionState = optNullableString(obj, "state").ifBlank { "open" },
+                pairingState = "paired",
+                waitingForLink = false,
+                phoneNumber = optNullableString(obj, "phone").ifBlank { optNullableString(obj, "number").ifBlank { it.phoneNumber } },
+                lastError = "",
+                lastDisconnectCode = "",
+                lastDisconnectSummary = "",
+                initError = "",
+                reconnectAttempt = 0,
+              )
+            }
           }
         }
       }
-      "close" -> updateEngineState { it.copy(connectionState = "closed") }
-      "logged-out" -> updateEngineState { it.copy(connectionState = "logged_out", phoneNumber = "") }
+      "close" -> {
+        runCatching {
+          val obj = if (dataJson.trim().startsWith("{")) JSONObject(dataJson) else JSONObject()
+          val code = if (obj.has("code") && !obj.isNull("code")) obj.opt("code")?.toString().orEmpty() else ""
+          val reason = optNullableString(obj, "reason")
+          val errName = optNullableString(obj, "errName")
+          val errCode = optNullableString(obj, "errCode")
+          val msg = optNullableString(obj, "message")
+          val fatal = obj.optBoolean("fatal", false)
+          val retrying = obj.optBoolean("retryingFallback", false)
+          val parts = mutableListOf<String>()
+          if (code.isNotBlank()) parts.add("code=$code")
+          if (reason.isNotBlank()) parts.add("reason=$reason")
+          if (errCode.isNotBlank() && errCode != code) parts.add("errCode=$errCode")
+          if (errName.isNotBlank() && errName != "Error") parts.add("errName=$errName")
+          if (fatal) parts.add("fatal=true")
+          if (retrying) parts.add("retryingFallback=true")
+          val head = parts.joinToString(", ")
+          val summary =
+            when {
+              head.isNotBlank() && msg.isNotBlank() -> "$head: $msg"
+              head.isNotBlank() -> head
+              msg.isNotBlank() -> msg
+              else -> "closed without detail"
+            }
+          updateEngineState {
+            it.copy(
+              connectionState = "closed",
+              waitingForLink = false,
+              pairingState = "not_ready",
+              lastPhase = "closed",
+              lastDisconnectCode = code.ifBlank { it.lastDisconnectCode },
+              lastDisconnectSummary = summary,
+              lastError = msg.ifBlank { "Connection closed ($summary)" },
+            )
+          }
+        }.onFailure {
+          updateEngineState { cur -> cur.copy(connectionState = "closed", waitingForLink = false, pairingState = "not_ready") }
+        }
+      }
+      "pairing-error" -> {
+        runCatching {
+          val obj = JSONObject(dataJson)
+          val err = optNullableString(obj, "error").ifBlank { "Pairing request failed" }
+          updateEngineState { it.copy(lastError = "Pairing error: $err", pairingCodeIssued = false) }
+        }
+      }
+      "logged-out" -> updateEngineState {
+        it.copy(
+          connectionState = "logged_out",
+          waitingForLink = false,
+          pairingState = "not_ready",
+          pairingCodeIssued = false,
+          phoneNumber = "",
+        )
+      }
       "contacts-synced" -> {
         runCatching {
           val obj = JSONObject(dataJson)

@@ -147,6 +147,11 @@ fun WhatsAppEngineProvisionCard(
       }
     }
 
+    val health = engine.lastHealth
+    if (health != null && health.diagnosticReport.isNotBlank()) {
+      DiagnosticReportCard(report = health)
+    }
+
     val crash = engine.lastCrashReport
     if (crash != null) {
       StartupCrashDiagnosticsCard(
@@ -175,6 +180,94 @@ fun WhatsAppEngineProvisionCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun DiagnosticReportCard(
+  report: com.example.lanfilebox.whatsapp.EngineHealthReport,
+) {
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val isHealthy = report.ok && report.baileysHealthy
+  val isDegraded = report.apiResponsive && !report.baileysHealthy
+  val accentColor =
+    when {
+      isHealthy -> MaterialTheme.colorScheme.primary
+      isDegraded -> MaterialTheme.colorScheme.tertiary
+      else -> MaterialTheme.colorScheme.error
+    }
+  val containerColor =
+    when {
+      isHealthy -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.18f)
+      isDegraded -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.2f)
+      else -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f)
+    }
+  val headline =
+    when {
+      isHealthy -> "WHATSAPP HEALTH DIAGNOSTICS — OK"
+      report.apiResponsive -> "BAILEYS NOT READY (API HEALTHY)"
+      else -> "WHATSAPP DIAGNOSTICS — OFFLINE"
+    }
+
+  OutlinedCard(
+    shape = RoundedCornerShape(14.dp),
+    colors = CardDefaults.outlinedCardColors(containerColor = containerColor),
+    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.6f)),
+    modifier = Modifier.fillMaxWidth().testTag("wa_diag_report_card"),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(
+          imageVector = when {
+            isHealthy -> Icons.Outlined.CheckCircle
+            isDegraded -> Icons.Outlined.WarningAmber
+            else -> Icons.Outlined.ErrorOutline
+          },
+          contentDescription = headline,
+          tint = accentColor,
+        )
+        Text(
+          text = headline,
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.Bold,
+          color = accentColor,
+        )
+      }
+      Text(
+        text = report.detail,
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text(
+          text = report.diagnosticReport.take(2400),
+          style = MaterialTheme.typography.labelSmall,
+          fontFamily = FontFamily.Monospace,
+          modifier = Modifier.padding(10.dp),
+        )
+      }
+      OutlinedButton(
+        onClick = {
+          val cb = context.getSystemService(android.content.ClipboardManager::class.java)
+          cb?.setPrimaryClip(android.content.ClipData.newPlainText("WA Diagnostic Report", report.diagnosticReport))
+          android.widget.Toast.makeText(context, "Diagnostic report copied", android.widget.Toast.LENGTH_SHORT).show()
+        },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("wa_copy_diag_report_btn"),
+      ) {
+        Text("COPY DIAGNOSTIC REPORT", fontWeight = FontWeight.SemiBold)
       }
     }
   }
@@ -479,15 +572,64 @@ private fun InstalledConsoleCard(
         )
       }
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+      val health = engine.lastHealth
+      val apiHealthLabel =
+        when {
+          health == null -> "Unchecked"
+          health.apiResponsive -> "Healthy (127.0.0.1:$loopbackPort)"
+          else -> "Unreachable (127.0.0.1:$loopbackPort)"
+        }
+      val baileysState =
+        if (health != null && health.connectionState.isNotBlank() && health.connectionState != "unknown") {
+          health.connectionState
+        } else {
+          bridge.connectionState
+        }
+      val pairingState = health?.pairingState?.takeIf { it.isNotBlank() } ?: bridge.pairingState
+      val reconnects = health?.reconnectAttempt ?: bridge.reconnectAttempt
+      val lastErrorText =
+        health?.baileysLastError?.takeIf { it.isNotBlank() }
+          ?: bridge.lastError.takeIf { it.isNotBlank() }
+          ?: health?.lastDisconnectSummary?.takeIf { it.isNotBlank() }
+          ?: bridge.lastDisconnectSummary
+
       EngineMetaLine("Node.js Version", engine.installedRuntime?.nodeVersion.orEmpty().ifBlank { "20+" })
       EngineMetaLine("Toolkit Version", engine.installedRuntime?.toolkitVersion ?: "1.0.0")
       EngineMetaLine("Runtime Version", engine.installedRuntime?.runtimeVersion.orEmpty().ifBlank { "bundled" })
-      EngineMetaLine("Local API Health", if (engine.lastHealth?.ok == true) "Healthy (127.0.0.1:$loopbackPort)" else "Unchecked / Offline")
+      EngineMetaLine("Local API Health", apiHealthLabel)
       EngineMetaLine("Connected Number", bridge.phoneNumber.ifBlank { "Not linked" })
-      EngineMetaLine("Connection State", bridge.connectionState)
+      EngineMetaLine("Baileys State", baileysState)
+      EngineMetaLine("Pairing State", pairingState)
+      EngineMetaLine("Reconnect Attempts", reconnects.toString())
+      if (bridge.lastPhase.isNotBlank()) {
+        EngineMetaLine("Last Phase", bridge.lastPhase)
+      }
       EngineMetaLine("Engine Uptime", uptimeText)
       EngineMetaLine("Contacts / Chats", "${bridge.contactsTotal} / ${bridge.chatsTotal}")
       EngineMetaLine("Statuses (24h)", "${bridge.statusesTotal}")
+
+      if (lastErrorText.isNotBlank() && baileysState != "open") {
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+          modifier = Modifier.fillMaxWidth().testTag("wa_baileys_error_banner"),
+        ) {
+          Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+              text = "BAILEYS ERROR / DISCONNECT REASON",
+              style = MaterialTheme.typography.labelSmall,
+              fontFamily = FontFamily.Monospace,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.error,
+            )
+            Text(
+              text = lastErrorText,
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+          }
+        }
+      }
 
       if (!isRunning && !isStarting) {
         Button(
