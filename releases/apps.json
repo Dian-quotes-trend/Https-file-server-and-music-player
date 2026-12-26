@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "publisher": {
+    "name": "Dian Sybex Tech",
+    "website": "https://diansybextech.site",
+    "github": "https://github.com/Dian-quotes-trend"
+  },
+  "apps": [
+    {
+      "id": "lan-filebox",
+      "name": "LAN FileBox",
+      "platform": "android",
+      "description": "Android file server and browser-based file access with remote host tools.",
+      "manifest": "releases/lan-filebox/update.json"
+    }
+  ]
+}
