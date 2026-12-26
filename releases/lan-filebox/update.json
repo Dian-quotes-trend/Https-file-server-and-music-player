@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "app": {
+    "id": "lan-filebox",
+    "name": "LAN FileBox",
+    "publisher": "Dian Sybex Tech",
+    "packageName": "com.aistudio.lanfilebox.k7m4xp",
+    "platform": "android",
+    "sourceRepository": "https://github.com/Dian-quotes-trend/Https-file-server-and-music-player",
+    "website": "https://diansybextech.site"
+  },
+  "compatibility": {
+    "minimumAndroidApi": 24,
+    "targetAndroidApi": 36,
+    "architectures": [],
+    "notes": "Architecture support must be recorded from the exact APK being published. Do not infer it from the WhatsApp runtime archive."
+  },
+  "channels": {
+    "stable": null,
+    "testing": null,
+    "prerelease": null
+  },
+  "releasePolicy": {
+    "stableRequiresVerifiedApk": true,
+    "stableRequiresSha256": true,
+    "stableRequiresInstallAndLaunchTest": true,
+    "automaticPromotion": false,
+    "preservePreviousReleases": true
+  },
+  "history": []
+}
