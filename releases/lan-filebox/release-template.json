@@ -1,0 +1,34 @@
+{
+  "versionName": "REPLACE_WITH_VERIFIED_VERSION",
+  "versionCode": 0,
+  "channel": "testing",
+  "status": "draft",
+  "tag": "REPLACE_WITH_UNIQUE_GITHUB_RELEASE_TAG",
+  "releaseUrl": "REPLACE_WITH_GITHUB_RELEASE_URL",
+  "publishedAt": null,
+  "apk": {
+    "fileName": "LAN-FileBox-REPLACE.apk",
+    "downloadUrl": "REPLACE_WITH_GITHUB_RELEASE_ASSET_URL",
+    "sizeBytes": null,
+    "sha256": null,
+    "signing": "RECORD_DEBUG_OR_RELEASE_AND_CONFIRM_UPDATE_COMPATIBILITY"
+  },
+  "compatibility": {
+    "minimumAndroidApi": 24,
+    "targetAndroidApi": null,
+    "architectures": []
+  },
+  "update": {
+    "mandatory": false,
+    "minimumSupportedVersionCode": null
+  },
+  "summary": "REPLACE_WITH_RELEASE_SUMMARY",
+  "features": [],
+  "fixes": [],
+  "knownIssues": [],
+  "installationNotes": [
+    "Download the APK from the linked GitHub Release.",
+    "Verify the SHA-256 checksum before installation.",
+    "Install over an existing version only when the APK signing key is compatible."
+  ]
+}
