@@ -6,6 +6,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URI
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.zip.ZipInputStream
 
 /**
@@ -160,9 +161,9 @@ object WhatsAppArchiveVerifier {
     val mb = kb * 1024.0
     val gb = mb * 1024.0
     return when {
-      bytes >= gb -> String.format("%.2f GB", bytes / gb)
-      bytes >= mb -> String.format("%.1f MB", bytes / mb)
-      bytes >= kb -> String.format("%.0f KB", bytes / kb)
+      bytes >= gb -> String.format(Locale.US, "%.2f GB", bytes / gb)
+      bytes >= mb -> String.format(Locale.US, "%.1f MB", bytes / mb)
+      bytes >= kb -> String.format(Locale.US, "%.0f KB", bytes / kb)
       else -> "$bytes B"
     }
   }

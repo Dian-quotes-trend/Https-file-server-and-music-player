@@ -29,6 +29,12 @@ class BootReceiver : BroadcastReceiver() {
           Log.e(TAG, "Failed to auto-start HTTP server on boot", e)
         }
       }
+      try {
+        FsiScheduler.restoreScheduleOnBoot(context)
+      } catch (e: Exception) {
+        Log.e(TAG, "Failed to restore FSI reminder schedule on boot", e)
+      }
     }
   }
 }
+

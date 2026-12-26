@@ -1,6 +1,7 @@
 package com.example.lanfilebox.whatsapp
 
 import android.content.Context
+import com.example.QrCodeGenerator
 import java.io.OutputStream
 import java.net.URLEncoder
 import org.json.JSONObject
@@ -124,7 +125,10 @@ object WhatsAppProxyHandler {
         }
         WhatsAppApiClient.fetchStatus(context)
       }
-      method == "GET" && sub == "/qr" -> WhatsAppApiClient.fetchQr(context)
+      method == "GET" && sub == "/qr" -> {
+        val (code, body) = WhatsAppApiClient.fetchQr(context)
+        handleQrProxy(code, body)
+      }
       method == "POST" && sub == "/pair" -> {
         val number = runCatching { JSONObject(rawBodyJson).optString("number", "") }.getOrDefault("")
         if (number.isBlank()) {
@@ -233,6 +237,41 @@ object WhatsAppProxyHandler {
       }
 
       else -> 404 to """{"error":{"code":"NOT_FOUND","message":"Unknown WhatsApp proxy endpoint."}}"""
+    }
+  }
+
+  internal fun handleQrProxy(code: Int, body: String): Pair<Int, String> {
+    if (code !in 200..299) {
+      val msg =
+        WhatsAppViewModel.normalizeApiError(
+          body,
+          if (code == 404) "No QR code is waiting." else "QR code unavailable (HTTP $code).",
+        )
+      val errCode =
+        runCatching {
+          val obj = JSONObject(body)
+          val e = obj.optJSONObject("error")
+          e?.optString("code").orEmpty().ifBlank { if (code == 404) "NO_QR" else "QR_UNAVAILABLE" }
+        }.getOrDefault(if (code == 404) "NO_QR" else "QR_UNAVAILABLE")
+      return code to JSONObject()
+        .put("error", JSONObject().put("code", errCode).put("message", msg))
+        .toString()
+    }
+    val qr = WhatsAppViewModel.extractQrPayload(body)
+      ?: return 404 to JSONObject()
+        .put("error", JSONObject().put("code", "NO_QR").put("message", "No QR code is waiting."))
+        .toString()
+    return runCatching {
+      val dataUrl = QrCodeGenerator.renderPngDataUrl(qr, targetPixelSize = 512)
+      200 to JSONObject()
+        .put("hasQr", true)
+        .put("dataUrl", dataUrl)
+        .put("expiresInSeconds", (WhatsAppViewModel.QR_EXPIRY_MS / 1000L).toInt())
+        .toString()
+    }.getOrElse {
+      500 to JSONObject()
+        .put("error", JSONObject().put("code", "QR_RENDER_FAILED").put("message", "Could not render QR image."))
+        .toString()
     }
   }
 

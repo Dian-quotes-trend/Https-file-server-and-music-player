@@ -176,16 +176,58 @@ class Store {
   noteChat(jid, patch = {}) {
     const chat = this.canonical(jid);
     if (!chat || !J.isPersonal(chat)) return null;
-    const c = this.chats.get(chat) || { id: chat, lastMessageAt: 0 };
+    const c = this.chats.get(chat) || { id: chat, lastMessageAt: 0, unread: 0 };
     if (patch.lastMessageAt) c.lastMessageAt = Math.max(c.lastMessageAt, patch.lastMessageAt);
-    if (typeof patch.unread === 'number') c.unread = patch.unread;
+    if (typeof patch.unread === 'number') c.unread = Math.max(0, patch.unread);
+    if (patch.lastMessage) c.lastMessage = patch.lastMessage;
     this.chats.set(chat, c);
     this._touch('chats');
     return c;
   }
 
+  _previewOf(raw) {
+    if (!raw || !raw.message) return null;
+    let m = raw.message;
+    let viewOnce = false;
+    const voKeys = ['viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension'];
+    const plainKeys = ['ephemeralMessage', 'documentWithCaptionMessage', 'editedMessage', 'botInvokeMessage', 'lottieStickerMessage'];
+    for (let i = 0; i < 6; i++) {
+      const vo = voKeys.find((k) => m[k]?.message);
+      if (vo) { viewOnce = true; m = m[vo].message; continue; }
+      const pw = plainKeys.find((k) => m[k]?.message);
+      if (pw) { m = m[pw].message; continue; }
+      break;
+    }
+    if (m.imageMessage?.viewOnce || m.videoMessage?.viewOnce || m.audioMessage?.viewOnce) viewOnce = true;
+    let type = 'unknown';
+    let text = '';
+    if (raw._deleted) { type = 'deleted'; text = 'This message was deleted'; }
+    else if (m.conversation != null) { type = 'text'; text = String(m.conversation); }
+    else if (m.extendedTextMessage) { type = 'text'; text = String(m.extendedTextMessage.text || ''); }
+    else if (m.imageMessage) { type = 'image'; text = String(m.imageMessage.caption || ''); }
+    else if (m.videoMessage) { type = m.videoMessage.gifPlayback ? 'gif' : 'video'; text = String(m.videoMessage.caption || ''); }
+    else if (m.audioMessage) { type = m.audioMessage.ptt ? 'voice' : 'audio'; text = ''; }
+    else if (m.stickerMessage) { type = 'sticker'; text = ''; }
+    else if (m.documentMessage) { type = 'document'; text = String(m.documentMessage.caption || m.documentMessage.fileName || ''); }
+    else if (m.ptvMessage) { type = 'video_note'; text = ''; }
+    else if (m.locationMessage || m.liveLocationMessage) { const l = m.locationMessage || m.liveLocationMessage; type = 'location'; text = String(l.name || l.address || ''); }
+    else if (m.contactMessage) { type = 'contact'; text = String(m.contactMessage.displayName || ''); }
+    else if (m.contactsArrayMessage) { type = 'contact'; text = `${(m.contactsArrayMessage.contacts || []).length} contacts`; }
+    else if (m.pollCreationMessage || m.pollCreationMessageV3) { const p = m.pollCreationMessage || m.pollCreationMessageV3; type = 'poll'; text = String(p.name || ''); }
+    return {
+      id: raw.key?.id || '',
+      fromMe: !!raw.key?.fromMe,
+      type,
+      text: text.slice(0, 140),
+      timestamp: tsOf(raw),
+      viewOnce,
+      deleted: !!raw._deleted,
+      edited: !!raw._edited,
+    };
+  }
+
   /** Returns { chat, raw } when new; null for duplicates and non-personal chats. */
-  addMessage(raw) {
+  addMessage(raw, opts = {}) {
     const jid = raw?.key?.remoteJid;
     if (!raw?.key?.id || !J.isPersonal(jid)) return null;
     if (raw.key.remoteJidAlt) this.link(jid, raw.key.remoteJidAlt);
@@ -195,9 +237,28 @@ class Store {
     list.push(raw);
     if (list.length > 1 && tsOf(list[list.length - 2]) > tsOf(raw)) list.sort((a, b) => tsOf(a) - tsOf(b));
     if (list.length > this.maxPerChat) list.splice(0, list.length - this.maxPerChat);
-    this.noteChat(chat, { lastMessageAt: tsOf(raw) });
+    const existing = this.chats.get(chat);
+    const ts = tsOf(raw);
+    const isLatest = !existing?.lastMessageAt || ts >= existing.lastMessageAt;
+    const patch = { lastMessageAt: ts };
+    if (isLatest) patch.lastMessage = this._previewOf(raw);
+    if (opts.incrementUnread && !raw.key.fromMe) {
+      patch.unread = (existing?.unread || 0) + 1;
+    }
+    this.noteChat(chat, patch);
     this._touch(`m:${chat}`);
     return { chat, raw };
+  }
+
+  markChatRead(chat) {
+    const c = this.canonical(chat);
+    const entry = c ? this.chats.get(c) : null;
+    if (!entry) return false;
+    if (entry.unread) {
+      entry.unread = 0;
+      this._touch('chats');
+    }
+    return true;
   }
 
   findMessage(chat, id) {
@@ -218,12 +279,35 @@ class Store {
     const m = this._load(c).find((x) => x.key.id === id);
     if (!m) return null;
     fn(m);
+    const entry = this.chats.get(c);
+    if (entry && entry.lastMessage && entry.lastMessage.id === id) {
+      entry.lastMessage = this._previewOf(m);
+      this._touch('chats');
+    }
     this._touch(`m:${c}`);
     return m;
   }
   listChats({ limit = 100, offset = 0 } = {}) {
-    const all = [...this.chats.values()].sort((a, b) => b.lastMessageAt - a.lastMessageAt);
-    return { total: all.length, chats: all.slice(offset, offset + limit).map((c) => ({ ...c, contact: this.describe(c.id) })) };
+    const all = [...this.chats.values()].sort((a, b) => (b.lastMessageAt || 0) - (a.lastMessageAt || 0));
+    const slice = all.slice(offset, offset + limit).map((c) => {
+      let lastMessage = c.lastMessage || null;
+      if (!lastMessage) {
+        const list = this.messages.get(c.id) || this._load(c.id);
+        if (list.length) {
+          lastMessage = this._previewOf(list[list.length - 1]);
+          c.lastMessage = lastMessage;
+        }
+      }
+      const unreadCount = Number.isFinite(c.unread) ? c.unread : 0;
+      return {
+        ...c,
+        unread: unreadCount,
+        unreadCount,
+        lastMessage,
+        contact: this.describe(c.id),
+      };
+    });
+    return { total: all.length, chats: slice };
   }
 
   /** Raw message lookup for Baileys' getMessage (retries, poll votes). */

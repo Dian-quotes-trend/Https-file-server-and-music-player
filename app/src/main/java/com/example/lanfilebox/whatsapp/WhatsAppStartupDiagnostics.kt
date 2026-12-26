@@ -417,7 +417,7 @@ object WhatsAppStartupDiagnostics {
     prefs(context).edit()
       .putBoolean(KEY_CRASH_LATCHED, false)
       .remove(KEY_LAST_REPORT_JSON)
-      .commit()
+      .apply()
   }
 
   fun readJsLastErrorSummary(context: Context): String {
@@ -478,8 +478,10 @@ object WhatsAppStartupDiagnostics {
       val list = am.getHistoricalProcessExitReasons(context.packageName, 0, 8)
       val relevant =
         list.filter { info ->
-          info.reason != ApplicationExitInfo.REASON_USER_REQUESTED &&
-            info.reason != ApplicationExitInfo.REASON_PACKAGE_UPDATED
+          val isPackageUpdated =
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+              info.reason == ApplicationExitInfo.REASON_PACKAGE_UPDATED
+          info.reason != ApplicationExitInfo.REASON_USER_REQUESTED && !isPackageUpdated
         }
       val match =
         relevant.firstOrNull { info ->

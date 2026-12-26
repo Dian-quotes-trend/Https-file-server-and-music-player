@@ -288,7 +288,7 @@ fun OverviewHeroCard(
               modifier =
                 Modifier.fillMaxWidth()
                   .clickable(enabled = isRunning) {
-                    onOpenLocalBrowser("http://127.0.0.1:${runtime.port}")
+                    onOpenLocalBrowser("${runtime.urlScheme}://127.0.0.1:${runtime.port}")
                   }
                   .padding(horizontal = 14.dp, vertical = 12.dp)
                   .testTag("open_local_button"),

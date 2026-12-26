@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.lanfilebox.k7m4xp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 9
-    versionName = "4.5"
+    versionCode = 10
+    versionName = "4.6"
 
     val reportWebhookUrl = (System.getenv("REPORT_WEBHOOK_URL") ?: "")
       .replace("\\", "\\\\")
@@ -68,7 +68,12 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { it.jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED") }
+    }
+  }
   // Package arm64-v8a native runtime whenever libnode.so is present.
   // Compile libwa_node_bridge.so via CMake only if a prebuilt bridge isn't already supplied.
   if (file("src/main/jniLibs/arm64-v8a/libnode.so").exists()) {

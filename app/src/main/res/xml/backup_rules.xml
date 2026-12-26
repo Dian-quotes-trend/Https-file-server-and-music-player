@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <!-- Never back up WhatsApp credentials, Signal keys, API keys, or message store. -->
+    <!-- Never back up WhatsApp credentials, Signal keys, API keys, TLS private keys, or message store. -->
     <exclude domain="file" path="whatsapp/" />
+    <exclude domain="file" path="tls/" />
     <exclude domain="sharedpref" path="lan_filebox_wa_prefs.xml" />
 </full-backup-content>

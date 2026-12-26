@@ -236,8 +236,70 @@ test('HTTP 515 restartRequired reconnects cleanly without wiping auth or failing
   }
 });
 
-test('loggedOut (401) stops reconnecting and emits logged-out', async () => {
+test('loggedOut (401) emits logged-out and performs bounded auto-recovery (max 2) without infinite loop', async () => {
   const cfg = makeTmpCfg();
+  fs.mkdirSync(cfg.authDir, { recursive: true });
+  const sentinel = path.join(cfg.authDir, 'creds.json');
+  fs.writeFileSync(sentinel, '{"stale":true}');
+  const fake = makeFakeBaileys({});
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  let loggedOutCount = 0;
+  wa.on('logged-out', () => { loggedOutCount += 1; });
+  try {
+    await wa.start();
+    assert.strictEqual(fake.sockets.length, 1);
+
+    // 1st 401 triggers recovery attempt 1/2 (clears stale authDir and reconnects).
+    fake.sockets[0].sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 401 } } },
+    });
+    assert.strictEqual(loggedOutCount, 1);
+    assert.strictEqual(wa.state, 'logged_out');
+    assert.strictEqual(wa.qr, null);
+    assert.ok(wa.status().recentDiag.some((d) => d.stage === 'auto_recover_401'));
+    await wait(1350);
+    assert.strictEqual(fake.sockets.length, 2);
+    assert.strictEqual(fs.existsSync(sentinel), false, 'stale creds.json should be cleared on 401 recovery');
+
+    // Reaching QR resets the auto-recovery counter back to 0.
+    fake.sockets[1].sock.ev.emit('connection.update', { qr: 'FRESH-QR' });
+    assert.strictEqual(wa._autoRecover401Count, 0);
+
+    // 2 consecutive 401s after QR trigger recovery 1/2 and 2/2.
+    fake.sockets[1].sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 401 } } },
+    });
+    assert.strictEqual(loggedOutCount, 2);
+    await wait(1350);
+    assert.strictEqual(fake.sockets.length, 3);
+
+    fake.sockets[2].sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 401 } } },
+    });
+    assert.strictEqual(loggedOutCount, 3);
+    await wait(1350);
+    assert.strictEqual(fake.sockets.length, 4);
+
+    // 3rd consecutive 401 stops automatic recovery cleanly (no infinite loop).
+    fake.sockets[3].sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 401 } } },
+    });
+    assert.strictEqual(loggedOutCount, 4);
+    assert.strictEqual(wa._reconnectTimer, null);
+    await wait(1350);
+    assert.strictEqual(fake.sockets.length, 4);
+  } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('loggedOut (401) respects autoRecoverLoggedOut:false', async () => {
+  const cfg = makeTmpCfg({ autoRecoverLoggedOut: false });
   const fake = makeFakeBaileys({});
   const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
   let loggedOut = false;
@@ -249,9 +311,8 @@ test('loggedOut (401) stops reconnecting and emits logged-out', async () => {
       lastDisconnect: { error: { output: { statusCode: 401 } } },
     });
     assert.strictEqual(loggedOut, true);
-    assert.strictEqual(wa.state, 'logged_out');
     assert.strictEqual(wa._reconnectTimer, null);
-    await wait(700);
+    await wait(1350);
     assert.strictEqual(fake.sockets.length, 1);
   } finally {
     await wa.stop();
@@ -683,6 +744,124 @@ test('makeWASocket errors record failing phase and error message', async () => {
     assert.ok(st.lastError.includes('ESOCKFAIL'));
     assert.ok(st.lastError.includes('Socket boom'));
   } finally {
+    await wa.stop();
+    fs.rmSync(cfg.root, { recursive: true, force: true });
+  }
+});
+
+test('store tracks lastMessage previews and unread counts and resets on markChatRead', async () => {
+  const { Store } = require('../app/src/main/assets/wa-toolkit/src/store');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-store-'));
+  try {
+    const store = new Store({ dir });
+    const jid = '256712345678@s.whatsapp.net';
+    const r1 = store.addMessage({
+      key: { id: 'm1', remoteJid: jid, fromMe: false },
+      messageTimestamp: 1700000010,
+      message: { imageMessage: { caption: 'Sunset photo', mimetype: 'image/jpeg' } },
+    }, { incrementUnread: true });
+    assert.ok(r1);
+    store.addMessage({
+      key: { id: 'm2', remoteJid: jid, fromMe: true },
+      messageTimestamp: 1700000020,
+      message: { audioMessage: { ptt: true, mimetype: 'audio/ogg; codecs=opus', seconds: 12 } },
+    }, { incrementUnread: true });
+    store.addMessage({
+      key: { id: 'm3', remoteJid: jid, fromMe: false },
+      messageTimestamp: 1700000030,
+      message: { documentMessage: { fileName: 'report.pdf', mimetype: 'application/pdf' } },
+    }, { incrementUnread: true });
+
+    const { chats } = store.listChats({ limit: 10 });
+    assert.strictEqual(chats.length, 1);
+    assert.strictEqual(chats[0].unreadCount, 2, 'only non-fromMe messages should increment unread');
+    assert.strictEqual(chats[0].lastMessage.type, 'document');
+    assert.strictEqual(chats[0].lastMessage.text, 'report.pdf');
+
+    store.updateMessage(jid, 'm3', (m) => { m._deleted = true; });
+    assert.strictEqual(store.listChats({ limit: 10 }).chats[0].lastMessage.deleted, true);
+
+    assert.strictEqual(store.markChatRead(jid), true);
+    assert.strictEqual(store.listChats({ limit: 10 }).chats[0].unreadCount, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('messages.normalize exposes media url, ptt, gif, status string, and reactions', async () => {
+  const { Store } = require('../app/src/main/assets/wa-toolkit/src/store');
+  const { normalize } = require('../app/src/main/assets/wa-toolkit/src/messages');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-msg-'));
+  try {
+    const store = new Store({ dir });
+    const raw = {
+      key: { id: 'voice1', remoteJid: '256711223344@s.whatsapp.net', fromMe: true },
+      messageTimestamp: 1700000100,
+      status: 4,
+      _mediaPath: 'chat media/voice note 1.ogg',
+      _reactions: { '256711223344@s.whatsapp.net': { emoji: '👍', from: '256711223344@s.whatsapp.net', fromMe: false } },
+      message: { audioMessage: { ptt: true, mimetype: 'audio/ogg; codecs=opus', seconds: 8 } },
+    };
+    const norm = normalize(raw, store, '256700000000@s.whatsapp.net');
+    assert.strictEqual(norm.type, 'voice');
+    assert.strictEqual(norm.status, 'read');
+    assert.strictEqual(norm.media.ptt, true);
+    assert.strictEqual(norm.media.url, '/v1/media/chat%20media/voice%20note%201.ogg');
+    assert.deepStrictEqual(norm.reactions, [{ emoji: '👍', from: '256711223344@s.whatsapp.net', fromMe: false }]);
+
+    const gifNorm = normalize({
+      key: { id: 'gif1', remoteJid: '256711223344@s.whatsapp.net', fromMe: false },
+      messageTimestamp: 1700000105,
+      message: { videoMessage: { gifPlayback: true, mimetype: 'video/mp4' } },
+    }, store, '256700000000@s.whatsapp.net');
+    assert.strictEqual(gifNorm.type, 'gif');
+    assert.strictEqual(gifNorm.media.gif, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('server GET /v1/media/* supports HTTP Range 206 Partial Content and 416', async () => {
+  const http = require('http');
+  const { createServer } = require('../app/src/main/assets/wa-toolkit/src/server');
+  const cfg = makeTmpCfg({ port: 0 });
+  fs.mkdirSync(cfg.mediaDir, { recursive: true });
+  fs.writeFileSync(path.join(cfg.mediaDir, 'clip.mp3'), '0123456789ABCDEF');
+  const fake = makeFakeBaileys({});
+  const wa = new WhatsApp(cfg, { baileys: fake.baileys, pino: makeFakePino() });
+  const srv = createServer({ wa, cfg, apiKey: 'test-key', log: () => {} });
+  const reqRaw = (headers) => new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: srv.server.address().port,
+      path: '/v1/media/clip.mp3',
+      headers: { Authorization: 'Bearer test-key', ...headers },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  try {
+    await srv.listen();
+    const full = await reqRaw({});
+    assert.strictEqual(full.status, 200);
+    assert.strictEqual(full.headers['accept-ranges'], 'bytes');
+    assert.strictEqual(full.body, '0123456789ABCDEF');
+
+    const part = await reqRaw({ Range: 'bytes=2-5' });
+    assert.strictEqual(part.status, 206);
+    assert.strictEqual(part.headers['content-range'], 'bytes 2-5/16');
+    assert.strictEqual(part.headers['content-length'], '4');
+    assert.strictEqual(part.body, '2345');
+
+    const oob = await reqRaw({ Range: 'bytes=99-120' });
+    assert.strictEqual(oob.status, 416);
+    assert.strictEqual(oob.headers['content-range'], 'bytes */16');
+  } finally {
+    await srv.close();
     await wa.stop();
     fs.rmSync(cfg.root, { recursive: true, force: true });
   }

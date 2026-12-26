@@ -24,7 +24,7 @@ const withTimeout = (p, ms, label) => {
   ]);
 };
 const RECEIPT = { 0: 'error', 1: 'pending', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'played', ERROR: 'error', PENDING: 'pending', SERVER_ACK: 'sent', DELIVERY_ACK: 'delivered', READ: 'read', PLAYED: 'played' };
-const FRESH_APPEND_S = 90;   // a live message can arrive labelled 'append'; only truly old ones are backlog
+const FRESH_APPEND_S = 180;   // a live message can arrive labelled 'append'; only truly old ones are backlog
 const CONTACT_RESYNC_MS = 24 * 3600 * 1000;
 
 async function loadBaileys() {
@@ -79,6 +79,7 @@ class WhatsApp extends EventEmitter {
     this._onDiag = typeof deps.onDiag === 'function' ? deps.onDiag : null;
     this._retried405 = false;
     this._skipVersionSource = null;
+    this._autoRecover401Count = 0;
     this.versionInfo = null;
     this._pairedFor = null;
     this.store = null;
@@ -361,6 +362,7 @@ class WhatsApp extends EventEmitter {
 
   async _onConnection(sock, state, u) {
     if (u.qr) {
+      this._autoRecover401Count = 0;
       this.qr = u.qr; this._setState('qr');
       this._lastPhase = 'qr_ready';
       this._recordDiag('qr_ready', 'QR available (payload omitted)');
@@ -373,7 +375,7 @@ class WhatsApp extends EventEmitter {
     if (u.connection === 'open') {
       this._clearReconnectTimer();
       this.attempt = 0; this.qr = null; this.pairing = null; this._pairedFor = null; this.openedAt = Date.now();
-      this._retried405 = false; this._skipVersionSource = null;
+      this._retried405 = false; this._skipVersionSource = null; this._autoRecover401Count = 0;
       this._lastError = null; this._initError = null; this._lastDisconnect = null;
       this._lastPhase = 'open';
       const user = sock.user || {};
@@ -412,12 +414,40 @@ class WhatsApp extends EventEmitter {
       if (code === R.loggedOut) {
         this._clearReconnectTimer();
         this._setState('logged_out');
-        this._lastError = 'Logged out from the phone. Clear session or log out and link again.';
-        this._lastDisconnect = { code: code ?? null, reason: 'LOGGED_OUT', errName: errName || null, errCode: errCode || null, message: errMsg || this._lastError, data: dataRaw ? String(dataRaw).slice(0, 200) : null, fatal: true, retryingFallback: false, at: Date.now() };
+        const maxAutoRecover = 2;
+        const canAutoRecover = this.cfg.autoRecoverLoggedOut !== false && !this.stopped && this._autoRecover401Count < maxAutoRecover;
+        const baseErr = 'Logged out from the phone. Clear session or log out and link again.';
+        this._lastError = canAutoRecover
+          ? `Session rejected (401 LOGGED_OUT) — clearing failed session and restarting for pairing (attempt ${this._autoRecover401Count + 1}/${maxAutoRecover}).`
+          : baseErr;
+        this._lastDisconnect = { code: code ?? null, reason: 'LOGGED_OUT', errName: errName || null, errCode: errCode || null, message: errMsg || baseErr, data: dataRaw ? String(dataRaw).slice(0, 200) : null, fatal: !canAutoRecover, retryingFallback: canAutoRecover, at: Date.now() };
         this._recordDiag('close', this._lastError);
         this.log('!', this._lastError);
-        this.emit('close', { code: code || null, fatal: true, reason: 'LOGGED_OUT', message: this._lastError, errName: errName || null, errCode: errCode || null });
+        this.emit('close', { code: code || null, fatal: !canAutoRecover, retryingFallback: canAutoRecover, reason: 'LOGGED_OUT', message: this._lastError, errName: errName || null, errCode: errCode || null });
         this.emit('logged-out');
+        if (canAutoRecover) {
+          this._autoRecover401Count += 1;
+          const recoverAttempt = this._autoRecover401Count;
+          this._recordDiag('auto_recover_401', `Clearing invalidated auth directory (attempt ${recoverAttempt}/${maxAutoRecover}) and restarting for pairing`);
+          this._reconnectTimer = this._later(() => {
+            this._reconnectTimer = null;
+            if (this.stopped) return;
+            try {
+              this._authDirGen += 1;
+              fs.rmSync(this.cfg.authDir, { recursive: true, force: true });
+              fs.mkdirSync(this.cfg.authDir, { recursive: true, mode: 0o700 });
+              this.own = null; this.ownLid = null;
+              this.qr = null; this.pairing = null; this._pairedFor = null;
+              this._retried405 = false; this._skipVersionSource = null;
+              this.attempt = 0;
+              this._connect();
+            } catch (recErr) {
+              this._lastError = `Automatic session recovery failed: ${this._formatErrorText(recErr)}`;
+              this._recordDiag('auto_recover_401_error', this._lastError);
+              this.log('!', this._lastError);
+            }
+          }, 1200);
+        }
         return;
       }
       if (code === 405) {
@@ -545,7 +575,7 @@ class WhatsApp extends EventEmitter {
     this.store?.reset();
     this.own = null; this.ownLid = null;
     this.qr = null; this.pairing = null; this._pairedFor = null;
-    this._lastError = null; this._retried405 = false; this._skipVersionSource = null;
+    this._lastError = null; this._retried405 = false; this._skipVersionSource = null; this._autoRecover401Count = 0;
     this._setState('logged_out');
   }
 
@@ -671,8 +701,8 @@ class WhatsApp extends EventEmitter {
     if (content.reactionMessage) return this._reaction(raw, content.reactionMessage);
     if (Object.keys(content).every((k) => ['senderKeyDistributionMessage', 'messageContextInfo'].includes(k))) return;
 
-    if (!this.store.addMessage(raw)) return;                   // duplicate delivery
     const fresh = type === 'notify' || (type === 'append' && Date.now() / 1000 - tsOf(raw) <= FRESH_APPEND_S);
+    if (!this.store.addMessage(raw, { incrementUnread: fresh && !raw.key.fromMe })) return;                   // duplicate delivery
     if (!fresh) return;                                        // history / offline backlog: stored, not announced
     const n0 = M.normalize(raw, this.store, this.own);
     if (M.hasMedia(content) && this.cfg.autoDownloadMedia && (!n0.viewOnce || this.cfg.saveViewOnce)) {
@@ -700,7 +730,17 @@ class WhatsApp extends EventEmitter {
     if (this.seenReactions.has(rid)) return;
     this.seenReactions.add(rid); if (this.seenReactions.size > 2000) this.seenReactions.delete(this.seenReactions.values().next().value);
     const chat = this.store.canonical(raw.key.remoteJid);
-    this.emit('reaction', { chat, messageId: r.key?.id, emoji: r.text || '', removed: !r.text, from: raw.key.fromMe ? this.own : chat, fromName: raw.key.fromMe ? 'me' : this.store.displayName(chat), fromMe: !!raw.key.fromMe, timestamp: tsOf(raw) });
+    const from = raw.key.fromMe ? (this.own || 'me') : chat;
+    const fromName = raw.key.fromMe ? 'me' : this.store.displayName(chat);
+    const emoji = r.text || '';
+    if (r.key?.id) {
+      this.store.updateMessage(chat, r.key.id, (m) => {
+        if (!m._reactions || typeof m._reactions !== 'object') m._reactions = {};
+        if (!emoji) delete m._reactions[from];
+        else m._reactions[from] = { emoji, from, fromName: fromName || null, fromMe: !!raw.key.fromMe };
+      });
+    }
+    this.emit('reaction', { chat, messageId: r.key?.id, emoji, removed: !emoji, from, fromName, fromMe: !!raw.key.fromMe, timestamp: tsOf(raw) });
   }
   _reactionEvents(list) {
     for (const x of list || []) {
@@ -882,7 +922,9 @@ class WhatsApp extends EventEmitter {
     const res = await sock.sendMessage(chat, built.content, options);
     if (!res?.key?.id) throw new UserError('WhatsApp did not accept the message.', 'SEND_FAILED', 502);
     this.store.addMessage(res);
-    return this.sentView(res);
+    const view = this.sentView(res);
+    this.emit('message', view);
+    return view;
   }
 
   _own(chat, id) {
@@ -896,7 +938,15 @@ class WhatsApp extends EventEmitter {
     if (!validEmoji(emoji)) throw new UserError('"emoji" must be a single emoji (or "" to remove your reaction).');
     const raw = this._own(chat, id);
     await sock.sendMessage(raw.key.remoteJid, { react: { text: emoji, key: raw.key } });
-    return { id, chat: this.store.canonical(chat), emoji };
+    const c = this.store.canonical(chat);
+    const from = this.own || 'me';
+    this.store.updateMessage(c, id, (m) => {
+      if (!m._reactions || typeof m._reactions !== 'object') m._reactions = {};
+      if (!emoji) delete m._reactions[from];
+      else m._reactions[from] = { emoji, from, fromName: 'me', fromMe: true };
+    });
+    this.emit('reaction', { chat: c, messageId: id, emoji, removed: !emoji, from, fromName: 'me', fromMe: true, timestamp: Math.floor(Date.now() / 1000) });
+    return { id, chat: c, emoji };
   }
 
   async edit(chat, id, text) {
@@ -924,6 +974,7 @@ class WhatsApp extends EventEmitter {
     const list = this.store.getMessages(c, { limit: 200 }).filter((m) => !m.key.fromMe && (!ids?.length || ids.includes(m.key.id)));
     const keys = list.slice(-50).map((m) => m.key);
     if (keys.length) await sock.readMessages(keys);
+    this.store.markChatRead(c);
     return { chat: c, read: keys.length };
   }
 

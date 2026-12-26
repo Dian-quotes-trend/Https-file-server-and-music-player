@@ -78,3 +78,38 @@ fun LanFileBoxTheme(
 
   MaterialTheme(colorScheme = colorScheme, typography = AppTypography, content = content)
 }
+
+private val HubColorScheme =
+  darkColorScheme(
+    primary = HubCyan,
+    onPrimary = HubOnCyan,
+    primaryContainer = HubCyanContainer,
+    onPrimaryContainer = HubOnCyanContainer,
+    secondary = HubMagenta,
+    onSecondary = HubOnMagenta,
+    secondaryContainer = HubMagentaContainer,
+    onSecondaryContainer = HubOnMagentaContainer,
+    tertiary = EmeraldOnline,
+    onTertiary = Color(0xFF042F1E),
+    background = HubBackground,
+    onBackground = HubOnSurface,
+    surface = HubSurface,
+    onSurface = HubOnSurface,
+    surfaceVariant = HubSurfaceVariant,
+    onSurfaceVariant = HubOnSurfaceVariant,
+    outline = HubOutline,
+    outlineVariant = HubOutline.copy(alpha = 0.7f),
+    surfaceContainerLowest = HubBackground,
+    surfaceContainerLow = HubSurface,
+    surfaceContainer = HubSurface,
+    surfaceContainerHigh = HubSurfaceElevated,
+    surfaceContainerHighest = HubSurfaceVariant,
+    error = RoseError,
+    onError = Color(0xFF330612),
+  )
+
+@Composable
+fun ServerHubTheme(content: @Composable () -> Unit) {
+  MaterialTheme(colorScheme = HubColorScheme, typography = AppTypography, content = content)
+}
+

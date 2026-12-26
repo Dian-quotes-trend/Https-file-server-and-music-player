@@ -79,12 +79,40 @@ function createServer({ wa, cfg, apiKey, log = console.log }) {
   route('POST', '/v1/statuses/:id/download', async ({ params, body }) => withUrl(await wa.downloadStatusMedia(params.id, body.poster ? J.toJid(body.poster) : undefined)));
 
   // ── files & live events ─────────────────────────────────────────────
-  route('GET', '/v1/media/*', ({ params, res }) => {
+  route('GET', '/v1/media/*', ({ req, params, res }) => {
     const real = media.resolveMediaPath(cfg, params.rest);
-    if (!real || !fs.statSync(real).isFile()) throw new UserError('File not found.', 'NOT_FOUND', 404);
+    if (!real) throw new UserError('File not found.', 'NOT_FOUND', 404);
+    let stat;
+    try { stat = fs.statSync(real); } catch { throw new UserError('File not found.', 'NOT_FOUND', 404); }
+    if (!stat.isFile()) throw new UserError('File not found.', 'NOT_FOUND', 404);
+    const total = stat.size;
     const ext = path.extname(real).slice(1).toLowerCase();
-    const type = media.mimeFromName(real) || 'application/octet-stream';
-    res.writeHead(200, { 'content-type': type.split(';')[0], 'content-length': fs.statSync(real).size, 'x-content-type-options': 'nosniff', 'content-disposition': `inline; filename="${path.basename(real).replace(/[^\w.-]/g, '_')}"`, 'cache-control': 'private, max-age=3600' });
+    const type = (media.mimeFromName(real) || 'application/octet-stream').split(';')[0];
+    const baseHeaders = {
+      'content-type': type,
+      'accept-ranges': 'bytes',
+      'x-content-type-options': 'nosniff',
+      'content-disposition': `inline; filename="${path.basename(real).replace(/[^\w.-]/g, '_')}"`,
+      'cache-control': 'private, max-age=3600',
+    };
+    const rangeHdr = req.headers.range;
+    if (rangeHdr && /^bytes=/.test(rangeHdr)) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHdr).trim());
+      if (m && (m[1] !== '' || m[2] !== '')) {
+        let start = m[1] === '' ? Math.max(0, total - parseInt(m[2], 10)) : parseInt(m[1], 10);
+        let end = m[1] === '' || m[2] === '' ? total - 1 : parseInt(m[2], 10);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= total || end < start) {
+          res.writeHead(416, { 'content-range': `bytes */${total}`, 'accept-ranges': 'bytes' });
+          res.end();
+          return { handled: true, ext };
+        }
+        if (end >= total) end = total - 1;
+        res.writeHead(206, { ...baseHeaders, 'content-range': `bytes ${start}-${end}/${total}`, 'content-length': end - start + 1 });
+        fs.createReadStream(real, { start, end }).pipe(res);
+        return { handled: true, ext };
+      }
+    }
+    res.writeHead(200, { ...baseHeaders, 'content-length': total });
     fs.createReadStream(real).pipe(res);
     return { handled: true, ext };
   });

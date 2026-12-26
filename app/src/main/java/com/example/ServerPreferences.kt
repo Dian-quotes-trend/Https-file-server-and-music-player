@@ -31,6 +31,21 @@ data class RequestLogEntry(
   val bytes: Long,
 )
 
+data class ConnectedClientEntry(
+  val ip: String,
+  val deviceLabel: String,
+  val firstSeenMs: Long,
+  val lastSeenMs: Long,
+  val lastPath: String,
+  val requestCount: Long,
+  val bytesServed: Long,
+  val isLoopback: Boolean,
+) {
+  fun isActiveAt(nowMs: Long, windowMs: Long = ServerRuntimeBus.ACTIVE_CLIENT_WINDOW_MS): Boolean {
+    return (nowMs - lastSeenMs) in 0L..windowMs
+  }
+}
+
 data class ServerRuntimeState(
   val status: ServerStatus = ServerStatus.STOPPED,
   val port: Int = ServerPreferences.DEFAULT_PORT,
@@ -48,9 +63,19 @@ data class ServerRuntimeState(
   val wifiLockHeld: Boolean = false,
   val screenWakeLockHeld: Boolean = false,
   val stoppedByUser: Boolean = false,
+  val httpsActive: Boolean = false,
+  val activeConnections: Int = 0,
+  val clientHistory: List<ConnectedClientEntry> = emptyList(),
 ) {
+  val urlScheme: String
+    get() = if (httpsActive) "https" else "http"
+
   val primaryUrl: String
-    get() = "http://$primaryIp:$port"
+    get() = "$urlScheme://$primaryIp:$port"
+
+  fun activeLanClientCount(nowMs: Long = System.currentTimeMillis()): Int {
+    return clientHistory.count { !it.isLoopback && it.isActiveAt(nowMs) }
+  }
 
   fun currentUptimeMs(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long {
     return if (status == ServerStatus.RUNNING && startedAtElapsedMs > 0L) {
@@ -63,6 +88,9 @@ data class ServerRuntimeState(
 
 object ServerRuntimeBus {
   private const val MAX_REQUEST_LOG = 25
+  const val MAX_CLIENT_HISTORY = 40
+  const val ACTIVE_CLIENT_WINDOW_MS = 5 * 60_000L
+
   private val _state = MutableStateFlow(ServerRuntimeState())
   val state: StateFlow<ServerRuntimeState> = _state.asStateFlow()
 
@@ -70,7 +98,72 @@ object ServerRuntimeBus {
     _state.update(transform)
   }
 
-  fun recordRequest(method: String, path: String, statusCode: Int, bytesSent: Long) {
+  fun setActiveConnections(count: Int) {
+    val safeCount = count.coerceAtLeast(0)
+    _state.update { it.copy(activeConnections = safeCount) }
+  }
+
+  fun clearClientHistory() {
+    _state.update { it.copy(clientHistory = emptyList()) }
+  }
+
+  fun normalizeClientIp(rawIp: String?): String {
+    val trimmed = rawIp?.trim().orEmpty()
+    if (trimmed.isEmpty()) return "unknown"
+    return when {
+      trimmed.startsWith("::ffff:", ignoreCase = true) -> trimmed.substring(7)
+      trimmed == "::1" || trimmed == "0:0:0:0:0:0:0:1" -> "127.0.0.1"
+      else -> trimmed
+    }
+  }
+
+  fun isLoopbackIp(ip: String): Boolean {
+    return ip == "127.0.0.1" || ip == "::1" || ip == "localhost"
+  }
+
+  fun parseDeviceLabel(userAgent: String?): String {
+    val ua = userAgent?.trim().orEmpty()
+    if (ua.isEmpty()) return "LAN Client"
+    val lower = ua.lowercase(Locale.ROOT)
+    val os =
+      when {
+        "ipad" in lower -> "iPad"
+        "iphone" in lower -> "iPhone"
+        "android" in lower -> "Android"
+        "windows" in lower -> "Windows"
+        "mac os x" in lower || "macintosh" in lower -> "macOS"
+        "cros" in lower -> "ChromeOS"
+        "linux" in lower -> "Linux"
+        else -> ""
+      }
+    val browser =
+      when {
+        "edg/" in lower || "edge/" in lower -> "Edge"
+        "opr/" in lower || "opera" in lower -> "Opera"
+        "chrome/" in lower && "edg/" !in lower -> "Chrome"
+        "firefox/" in lower -> "Firefox"
+        "safari/" in lower && "chrome/" !in lower -> "Safari"
+        "curl/" in lower -> "curl"
+        "wget/" in lower -> "wget"
+        else -> ""
+      }
+    return when {
+      browser.isNotEmpty() && os.isNotEmpty() -> "$browser on $os"
+      browser.isNotEmpty() -> browser
+      os.isNotEmpty() -> os
+      else -> ua.take(28)
+    }
+  }
+
+  fun recordRequest(
+    method: String,
+    path: String,
+    statusCode: Int,
+    bytesSent: Long,
+    clientIp: String? = null,
+    userAgent: String? = null,
+    nowMs: Long = System.currentTimeMillis(),
+  ) {
     val isPolling =
       method == "GET" &&
         (path == "/api/audio/status" ||
@@ -86,11 +179,45 @@ object ServerRuntimeBus {
           path == "/api/accessibility/status" ||
           path == "/api/stats")
     val safeBytes = bytesSent.coerceAtLeast(0L)
-    val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+    val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(nowMs))
+    val normalizedIp = clientIp?.let { normalizeClientIp(it) }?.takeIf { it != "unknown" }
+    val deviceLabel = if (normalizedIp != null) parseDeviceLabel(userAgent) else ""
+
     _state.update { prev ->
       val nextBytes = prev.bytesServed + safeBytes
+      val updatedClients =
+        if (normalizedIp != null && !isPolling) {
+          val existing = prev.clientHistory.firstOrNull { it.ip == normalizedIp }
+          val entry =
+            if (existing != null) {
+              existing.copy(
+                deviceLabel =
+                  if (userAgent.isNullOrBlank()) existing.deviceLabel else deviceLabel,
+                lastSeenMs = nowMs,
+                lastPath = path.take(80),
+                requestCount = existing.requestCount + 1L,
+                bytesServed = existing.bytesServed + safeBytes,
+              )
+            } else {
+              ConnectedClientEntry(
+                ip = normalizedIp,
+                deviceLabel = deviceLabel,
+                firstSeenMs = nowMs,
+                lastSeenMs = nowMs,
+                lastPath = path.take(80),
+                requestCount = 1L,
+                bytesServed = safeBytes,
+                isLoopback = isLoopbackIp(normalizedIp),
+              )
+            }
+          (listOf(entry) + prev.clientHistory.filterNot { it.ip == normalizedIp })
+            .take(MAX_CLIENT_HISTORY)
+        } else {
+          prev.clientHistory
+        }
+
       if (isPolling) {
-        prev.copy(bytesServed = nextBytes)
+        prev.copy(bytesServed = nextBytes, clientHistory = updatedClients)
       } else {
         val summary = "$method $path"
         val entry =
@@ -108,6 +235,7 @@ object ServerRuntimeBus {
           bytesServed = nextBytes,
           lastActivity = summary,
           recentRequests = updatedLog,
+          clientHistory = updatedClients,
         )
       }
     }
@@ -129,6 +257,10 @@ data class ServerSettings(
   val geminiEnabled: Boolean = false,
   val onboardingCompleted: Boolean = false,
   val lastBootStart: String = "",
+  val httpsEnabled: Boolean = false,
+  val httpsPort: Int = ServerPreferences.DEFAULT_HTTPS_PORT,
+  val tlsMode: String = ServerPreferences.TLS_MODE_AUTO,
+  val tlsValidityDays: Int = ServerPreferences.DEFAULT_TLS_VALIDITY_DAYS,
 )
 
 class ServerPreferences(context: Context) {
@@ -151,6 +283,10 @@ class ServerPreferences(context: Context) {
       geminiEnabled = isGeminiEnabled(),
       onboardingCompleted = isOnboardingCompleted(),
       lastBootStart = getLastBootStart(),
+      httpsEnabled = isHttpsEnabled(),
+      httpsPort = getHttpsPort(),
+      tlsMode = getTlsMode(),
+      tlsValidityDays = getTlsValidityDays(),
     )
   }
 
@@ -330,6 +466,41 @@ class ServerPreferences(context: Context) {
     prefs.edit().putBoolean(KEY_GEMINI_ENABLED, enabled).apply()
   }
 
+  fun isHttpsEnabled(): Boolean = prefs.getBoolean(KEY_HTTPS_ENABLED, false)
+
+  fun setHttpsEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_HTTPS_ENABLED, enabled).apply()
+  }
+
+  fun getHttpsPort(): Int {
+    val saved = prefs.getInt(KEY_HTTPS_PORT, DEFAULT_HTTPS_PORT)
+    return if (saved in MIN_PORT..MAX_PORT) saved else DEFAULT_HTTPS_PORT
+  }
+
+  fun setHttpsPort(port: Int) {
+    prefs.edit().putInt(KEY_HTTPS_PORT, port.coerceIn(MIN_PORT, MAX_PORT)).apply()
+  }
+
+  fun getTlsMode(): String {
+    val saved = prefs.getString(KEY_TLS_MODE, TLS_MODE_AUTO)
+    return if (saved == TLS_MODE_CUSTOM) TLS_MODE_CUSTOM else TLS_MODE_AUTO
+  }
+
+  fun setTlsMode(mode: String) {
+    val normalized = if (mode == TLS_MODE_CUSTOM) TLS_MODE_CUSTOM else TLS_MODE_AUTO
+    prefs.edit().putString(KEY_TLS_MODE, normalized).apply()
+  }
+
+  fun getTlsValidityDays(): Int {
+    val saved = prefs.getInt(KEY_TLS_VALIDITY_DAYS, DEFAULT_TLS_VALIDITY_DAYS)
+    return if (saved in VALID_TLS_VALIDITY_DAYS) saved else DEFAULT_TLS_VALIDITY_DAYS
+  }
+
+  fun setTlsValidityDays(days: Int) {
+    val normalized = if (days in VALID_TLS_VALIDITY_DAYS) days else DEFAULT_TLS_VALIDITY_DAYS
+    prefs.edit().putInt(KEY_TLS_VALIDITY_DAYS, normalized).apply()
+  }
+
   fun isOnboardingCompleted(): Boolean = prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false)
 
   fun setOnboardingCompleted(completed: Boolean) {
@@ -393,14 +564,24 @@ class ServerPreferences(context: Context) {
     private const val KEY_LOW_BATTERY_THRESHOLD = "low_battery_threshold"
     private const val KEY_LOW_BATTERY_ACTION = "low_battery_action"
     private const val KEY_GEMINI_ENABLED = "gemini_enabled"
+    private const val KEY_HTTPS_ENABLED = "https_enabled"
+    private const val KEY_HTTPS_PORT = "https_port"
+    private const val KEY_TLS_MODE = "tls_mode"
+    private const val KEY_TLS_VALIDITY_DAYS = "tls_validity_days"
     private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
     private const val KEY_LAST_BOOT_START = "last_boot_start"
     private const val HEX_CHARS = "0123456789abcdef"
 
     const val DEFAULT_PORT = 8080
+    const val DEFAULT_HTTPS_PORT = 8443
     const val MIN_PORT = 1024
     const val MAX_PORT = 65535
     const val BIND_ALL_INTERFACES = "0.0.0.0"
+
+    const val TLS_MODE_AUTO = "auto"
+    const val TLS_MODE_CUSTOM = "custom"
+    const val DEFAULT_TLS_VALIDITY_DAYS = 365
+    val VALID_TLS_VALIDITY_DAYS = listOf(30, 90, 365, 825)
 
     const val MIN_PIN_LEN = 4
     const val MAX_PIN_LEN = 12

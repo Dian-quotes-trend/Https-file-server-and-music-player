@@ -12,8 +12,11 @@ import java.nio.charset.StandardCharsets
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -68,6 +71,9 @@ object WhatsAppApiClient {
   private val _state = MutableStateFlow(WhatsAppBridgeState())
   val state: StateFlow<WhatsAppBridgeState> = _state.asStateFlow()
 
+  private val _liveEvents = MutableSharedFlow<WhatsAppEventItem>(extraBufferCapacity = 64)
+  val liveEvents: SharedFlow<WhatsAppEventItem> = _liveEvents.asSharedFlow()
+
   private val eventLock = Any()
   private val eventBuffer = ArrayDeque<WhatsAppEventItem>()
   private val seqCounter = AtomicLong(0L)
@@ -97,6 +103,7 @@ object WhatsAppApiClient {
     pathWithQuery: String,
     jsonBody: String? = null,
     requireAuth: Boolean = true,
+    readTimeoutMs: Int = READ_TIMEOUT_MS,
   ): Pair<Int, String> {
     val base = WhatsAppKeystoreManager.baseUrl(context)
     val safePath = if (pathWithQuery.startsWith("/")) pathWithQuery else "/$pathWithQuery"
@@ -106,7 +113,7 @@ object WhatsAppApiClient {
       conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
         requestMethod = method
         connectTimeout = CONNECT_TIMEOUT_MS
-        readTimeout = READ_TIMEOUT_MS
+        readTimeout = readTimeoutMs
         setRequestProperty("Accept", "application/json")
         if (requireAuth) {
           val apiKey = WhatsAppKeystoreManager.getOrCreateApiKey(context)
@@ -134,7 +141,11 @@ object WhatsAppApiClient {
   fun streamMediaTo(context: Context, mediaRelPath: String, out: OutputStream): Pair<Int, String> {
     val cleanRel = mediaRelPath.trimStart('/')
     if (cleanRel.contains("..")) return 403 to "application/octet-stream"
-    val encoded = cleanRel.split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8") }
+    val encoded =
+      cleanRel.split('/').joinToString("/") { seg ->
+        val decoded = runCatching { java.net.URLDecoder.decode(seg.replace("+", "%2B"), "UTF-8") }.getOrDefault(seg)
+        URLEncoder.encode(decoded, "UTF-8").replace("+", "%20")
+      }
     val fullUrl = "${WhatsAppKeystoreManager.baseUrl(context)}/v1/media/$encoded"
     var conn: HttpURLConnection? = null
     return try {
@@ -408,7 +419,7 @@ object WhatsAppApiClient {
   }
 
   fun sendMessage(context: Context, bodyJson: String): Pair<Int, String> =
-    requestJson(context, "POST", "/v1/messages", bodyJson)
+    requestJson(context, "POST", "/v1/messages", bodyJson, readTimeoutMs = 60_000)
 
   fun reactMessage(context: Context, id: String, chat: String, emoji: String): Pair<Int, String> =
     requestJson(
@@ -454,7 +465,7 @@ object WhatsAppApiClient {
   }
 
   fun postStatus(context: Context, bodyJson: String): Pair<Int, String> =
-    requestJson(context, "POST", "/v1/statuses", bodyJson)
+    requestJson(context, "POST", "/v1/statuses", bodyJson, readTimeoutMs = 60_000)
 
   fun viewStatus(context: Context, id: String, poster: String? = null): Pair<Int, String> {
     val body = JSONObject()
@@ -570,6 +581,7 @@ object WhatsAppApiClient {
         eventBuffer.removeFirst()
       }
     }
+    _liveEvents.tryEmit(item)
     when (eventName) {
       "ready", "open" -> {
         runCatching {

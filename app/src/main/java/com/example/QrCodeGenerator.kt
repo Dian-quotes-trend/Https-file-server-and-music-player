@@ -1,29 +1,59 @@
 package com.example
 
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
+import kotlin.math.abs
+import kotlin.math.max
 
 /**
- * Pure-Kotlin QR Code generator (Byte mode, Error Correction Level L, Versions 1..4)
- * supporting payloads up to 78 UTF-8 bytes (ideal for local LAN URLs like http://192.168.1.50:8080).
+ * Pure-Kotlin QR Code generator (ISO/IEC 18004 Byte mode, Error Correction Level L,
+ * Versions 1..15) supporting payloads up to 520 UTF-8 bytes — covering both short LAN URLs
+ * and full WhatsApp Web linking payloads without truncation or external dependencies.
  */
 object QrCodeGenerator {
+
+  const val DEFAULT_QUIET_ZONE_MODULES = 4
+  const val MAX_PAYLOAD_BYTES = 520
 
   data class QrMatrix(val size: Int, val modules: Array<BooleanArray>)
 
   private data class VersionSpec(
     val version: Int,
     val size: Int,
-    val dataCodewords: Int,
-    val ecCodewords: Int,
+    val ecPerBlock: Int,
+    val g1Blocks: Int,
+    val g1Data: Int,
+    val g2Blocks: Int,
+    val g2Data: Int,
+    val remainderBits: Int,
     val alignmentPos: IntArray,
-  )
+  ) {
+    val totalDataCodewords: Int get() = g1Blocks * g1Data + g2Blocks * g2Data
+    val headerBytes: Int get() = if (version <= 9) 2 else 3
+    val maxBytes: Int get() = totalDataCodewords - headerBytes
+  }
 
+  // ISO/IEC 18004 Table 9 — Error Correction Level L (Versions 1..15)
   private val SPECS =
     listOf(
-      VersionSpec(1, 21, 19, 7, intArrayOf()),
-      VersionSpec(2, 25, 34, 10, intArrayOf(6, 18)),
-      VersionSpec(3, 29, 55, 15, intArrayOf(6, 22)),
-      VersionSpec(4, 33, 80, 20, intArrayOf(6, 26)),
+      VersionSpec(1, 21, 7, 1, 19, 0, 0, 0, intArrayOf()),
+      VersionSpec(2, 25, 10, 1, 34, 0, 0, 7, intArrayOf(6, 18)),
+      VersionSpec(3, 29, 15, 1, 55, 0, 0, 7, intArrayOf(6, 22)),
+      VersionSpec(4, 33, 20, 1, 80, 0, 0, 7, intArrayOf(6, 26)),
+      VersionSpec(5, 37, 26, 1, 108, 0, 0, 7, intArrayOf(6, 30)),
+      VersionSpec(6, 41, 18, 2, 68, 0, 0, 7, intArrayOf(6, 34)),
+      VersionSpec(7, 45, 20, 2, 78, 0, 0, 0, intArrayOf(6, 22, 38)),
+      VersionSpec(8, 49, 24, 2, 97, 0, 0, 0, intArrayOf(6, 24, 42)),
+      VersionSpec(9, 53, 30, 2, 116, 0, 0, 0, intArrayOf(6, 26, 46)),
+      VersionSpec(10, 57, 18, 2, 68, 2, 69, 0, intArrayOf(6, 28, 50)),
+      VersionSpec(11, 61, 20, 4, 81, 0, 0, 0, intArrayOf(6, 30, 54)),
+      VersionSpec(12, 65, 24, 2, 92, 2, 93, 0, intArrayOf(6, 32, 58)),
+      VersionSpec(13, 69, 26, 4, 107, 0, 0, 0, intArrayOf(6, 34, 62)),
+      VersionSpec(14, 73, 30, 3, 115, 1, 116, 3, intArrayOf(6, 26, 46, 66)),
+      VersionSpec(15, 77, 22, 5, 87, 1, 88, 3, intArrayOf(6, 26, 48, 70)),
     )
 
   private val GF_EXP = IntArray(512)
@@ -44,29 +74,35 @@ object QrCodeGenerator {
     }
   }
 
+  fun versionForPayload(text: String): Int {
+    val payloadLen = text.toByteArray(StandardCharsets.UTF_8).size
+    val spec = SPECS.firstOrNull { payloadLen <= it.maxBytes }
+      ?: throw IllegalArgumentException("QR payload exceeds maximum capacity ($payloadLen > $MAX_PAYLOAD_BYTES bytes).")
+    return spec.version
+  }
+
   fun generate(text: String): QrMatrix {
     val payload = text.toByteArray(StandardCharsets.UTF_8)
     val spec =
-      SPECS.firstOrNull { payload.size <= it.dataCodewords - 2 } ?: SPECS.last()
-    val maxBytes = spec.dataCodewords - 2
-    val bytes = if (payload.size <= maxBytes) payload else payload.copyOf(maxBytes)
+      SPECS.firstOrNull { payload.size <= it.maxBytes }
+        ?: throw IllegalArgumentException("QR payload exceeds maximum capacity (${payload.size} > $MAX_PAYLOAD_BYTES bytes).")
 
     // Encode Byte mode bit stream
-    val bits = ArrayList<Int>(spec.dataCodewords * 8)
+    val bits = ArrayList<Int>(spec.totalDataCodewords * 8)
     appendBits(bits, 0b0100, 4) // Byte mode indicator
-    appendBits(bits, bytes.size, 8) // Char count (8 bits for V1..V9)
-    for (b in bytes) {
+    appendBits(bits, payload.size, if (spec.version <= 9) 8 else 16)
+    for (b in payload) {
       appendBits(bits, b.toInt() and 0xFF, 8)
     }
 
-    val totalDataBits = spec.dataCodewords * 8
+    val totalDataBits = spec.totalDataCodewords * 8
     val terminatorLen = minOf(4, totalDataBits - bits.size)
     repeat(terminatorLen) { bits.add(0) }
     while (bits.size % 8 != 0) {
       bits.add(0)
     }
 
-    val dataCodewords = IntArray(spec.dataCodewords)
+    val dataCodewords = IntArray(spec.totalDataCodewords)
     var byteIdx = 0
     var bitIdx = 0
     while (bitIdx < bits.size && byteIdx < dataCodewords.size) {
@@ -84,14 +120,39 @@ object QrCodeGenerator {
       padToggle = !padToggle
     }
 
-    val ecCodewords = computeReedSolomon(dataCodewords, spec.ecCodewords)
-    val finalBits = ArrayList<Int>((dataCodewords.size + ecCodewords.size) * 8 + 7)
-    for (cw in dataCodewords) appendBits(finalBits, cw, 8)
-    for (cw in ecCodewords) appendBits(finalBits, cw, 8)
-    // Remainder bits (V2-V4 need 7 remainder bits)
-    if (spec.version in 2..4) {
-      repeat(7) { finalBits.add(0) }
+    // Split into RS blocks, compute EC per block, and interleave per ISO/IEC 18004 §8.6
+    val totalBlocks = spec.g1Blocks + spec.g2Blocks
+    val blockData = ArrayList<IntArray>(totalBlocks)
+    val blockEc = ArrayList<IntArray>(totalBlocks)
+    var offset = 0
+    repeat(spec.g1Blocks) {
+      val slice = dataCodewords.copyOfRange(offset, offset + spec.g1Data)
+      offset += spec.g1Data
+      blockData.add(slice)
+      blockEc.add(computeReedSolomon(slice, spec.ecPerBlock))
     }
+    repeat(spec.g2Blocks) {
+      val slice = dataCodewords.copyOfRange(offset, offset + spec.g2Data)
+      offset += spec.g2Data
+      blockData.add(slice)
+      blockEc.add(computeReedSolomon(slice, spec.ecPerBlock))
+    }
+
+    val finalBits = ArrayList<Int>((spec.totalDataCodewords + totalBlocks * spec.ecPerBlock) * 8 + spec.remainderBits)
+    val maxBlockDataLen = max(spec.g1Data, spec.g2Data)
+    for (i in 0 until maxBlockDataLen) {
+      for (b in 0 until totalBlocks) {
+        if (i < blockData[b].size) {
+          appendBits(finalBits, blockData[b][i], 8)
+        }
+      }
+    }
+    for (i in 0 until spec.ecPerBlock) {
+      for (b in 0 until totalBlocks) {
+        appendBits(finalBits, blockEc[b][i], 8)
+      }
+    }
+    repeat(spec.remainderBits) { finalBits.add(0) }
 
     val size = spec.size
     val modules = Array(size) { BooleanArray(size) }
@@ -109,6 +170,10 @@ object QrCodeGenerator {
     reserved[size - 8][8] = true
     // Reserve format info strips
     reserveFormatInfo(reserved, size)
+    // Place version info strips for Versions 7+
+    if (spec.version >= 7) {
+      placeVersionInfo(modules, reserved, size, spec.version)
+    }
 
     // Place data bits in zig-zag order
     var dataBitPos = 0
@@ -131,7 +196,6 @@ object QrCodeGenerator {
     }
 
     // Choose best mask (0..7)
-    var bestMask = 0
     var bestPenalty = Int.MAX_VALUE
     var bestGrid: Array<BooleanArray>? = null
 
@@ -142,12 +206,64 @@ object QrCodeGenerator {
       val penalty = computePenalty(candidate, size)
       if (penalty < bestPenalty) {
         bestPenalty = penalty
-        bestMask = mask
         bestGrid = candidate
       }
     }
 
     return QrMatrix(size, bestGrid ?: modules)
+  }
+
+  /**
+   * Renders a crisp, integer-scaled Android [Bitmap] with pure white background,
+   * pure black modules, and at least a 4-module quiet zone for reliable scanning.
+   */
+  fun renderBitmap(
+    text: String,
+    targetPixelSize: Int = 720,
+    quietZoneModules: Int = DEFAULT_QUIET_ZONE_MODULES,
+  ): Bitmap {
+    require(text.isNotBlank()) { "QR payload is empty." }
+    val matrix = generate(text)
+    val qz = quietZoneModules.coerceAtLeast(DEFAULT_QUIET_ZONE_MODULES)
+    val totalModules = matrix.size + qz * 2
+    val scale = (targetPixelSize / totalModules).coerceAtLeast(1)
+    val dim = totalModules * scale
+    val pixels = IntArray(dim * dim) { Color.WHITE }
+
+    for (r in 0 until matrix.size) {
+      val pyStart = (r + qz) * scale
+      for (c in 0 until matrix.size) {
+        if (!matrix.modules[r][c]) continue
+        val pxStart = (c + qz) * scale
+        for (dy in 0 until scale) {
+          val rowOffset = (pyStart + dy) * dim
+          for (dx in 0 until scale) {
+            pixels[rowOffset + pxStart + dx] = Color.BLACK
+          }
+        }
+      }
+    }
+    return Bitmap.createBitmap(pixels, dim, dim, Bitmap.Config.ARGB_8888)
+  }
+
+  /**
+   * Encodes a scannable QR code as a `data:image/png;base64,...` URI suitable
+   * for rendering on any browser (including legacy iPad 2 Safari).
+   */
+  fun renderPngDataUrl(
+    text: String,
+    targetPixelSize: Int = 512,
+    quietZoneModules: Int = DEFAULT_QUIET_ZONE_MODULES,
+  ): String {
+    val bmp = renderBitmap(text, targetPixelSize, quietZoneModules)
+    return try {
+      val out = ByteArrayOutputStream()
+      check(bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) { "PNG compression failed." }
+      val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+      "data:image/png;base64,$b64"
+    } finally {
+      bmp.recycle()
+    }
   }
 
   private fun appendBits(out: MutableList<Int>, value: Int, bitCount: Int) {
@@ -237,7 +353,7 @@ object QrCodeGenerator {
           for (dc in -2..2) {
             val r = rCenter + dr
             val c = cCenter + dc
-            val dark = kotlin.math.max(kotlin.math.abs(dr), kotlin.math.abs(dc)) != 1
+            val dark = max(abs(dr), abs(dc)) != 1
             modules[r][c] = dark
             reserved[r][c] = true
           }
@@ -256,6 +372,32 @@ object QrCodeGenerator {
     for (i in 0..7) {
       reserved[8][size - 1 - i] = true
       reserved[size - 1 - i][8] = true
+    }
+  }
+
+  private fun placeVersionInfo(
+    modules: Array<BooleanArray>,
+    reserved: Array<BooleanArray>,
+    size: Int,
+    version: Int,
+  ) {
+    // 18-bit BCH(18,6) version info using generator polynomial 0x1F25
+    var rem = version shl 12
+    val poly = 0x1F25
+    for (i in 17 downTo 12) {
+      if ((rem and (1 shl i)) != 0) {
+        rem = rem xor (poly shl (i - 12))
+      }
+    }
+    val bits = (version shl 12) or rem
+    for (i in 0 until 18) {
+      val dark = ((bits ushr i) and 1) == 1
+      val a = size - 11 + (i % 3)
+      val b = i / 3
+      modules[a][b] = dark
+      reserved[a][b] = true
+      modules[b][a] = dark
+      reserved[b][a] = true
     }
   }
 
@@ -317,7 +459,6 @@ object QrCodeGenerator {
 
   private fun computePenalty(modules: Array<BooleanArray>, size: Int): Int {
     var penalty = 0
-    // Rule 1: 5+ consecutive same-color modules in row/col
     for (r in 0 until size) {
       var run = 1
       for (c in 1 until size) {
@@ -342,7 +483,6 @@ object QrCodeGenerator {
       }
       if (run >= 5) penalty += 3 + (run - 5)
     }
-    // Rule 2: 2x2 blocks
     for (r in 0 until size - 1) {
       for (c in 0 until size - 1) {
         val v = modules[r][c]

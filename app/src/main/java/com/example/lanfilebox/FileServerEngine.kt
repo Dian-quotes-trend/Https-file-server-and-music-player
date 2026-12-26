@@ -15,6 +15,9 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
 
 interface LanPinAuthenticator {
   fun isPinLockEnabled(): Boolean
@@ -220,8 +223,21 @@ class FileServerEngine(
     ((relPath: String, out: OutputStream) -> Pair<Int, String>)? =
     null,
   private val pinAuthenticator: LanPinAuthenticator? = null,
+  private val sslContext: SSLContext? = null,
+  private val onActiveConnectionsChanged: ((Int) -> Unit)? = null,
+  private val onClientRequestCompleted:
+    ((
+      clientIp: String?,
+      userAgent: String?,
+      method: String,
+      path: String,
+      statusCode: Int,
+      bytesSent: Long,
+    ) -> Unit)? =
+    null,
 ) {
   private val isRunning = AtomicBoolean(false)
+  private val activeConnectionCount = AtomicInteger(0)
   private var serverSocket: ServerSocket? = null
   private var pool: ExecutorService? = null
   private val authLock = Any()
@@ -232,7 +248,32 @@ class FileServerEngine(
 
   fun start() {
     if (isRunning.getAndSet(true)) return
-    val socket = ServerSocket()
+    val socket =
+      if (sslContext != null) {
+        (sslContext.serverSocketFactory.createServerSocket() as SSLServerSocket).apply {
+          val allowedProtocols =
+            supportedProtocols.filter { it == "TLSv1.3" || it == "TLSv1.2" }.toTypedArray()
+          if (allowedProtocols.isNotEmpty()) {
+            enabledProtocols = allowedProtocols
+          }
+          val strongCiphers =
+            supportedCipherSuites.filter { suite ->
+              suite.startsWith("TLS_AES_") ||
+                suite.startsWith("TLS_CHACHA20_") ||
+                (suite.contains("ECDHE") &&
+                  (suite.contains("AES_128_GCM") ||
+                    suite.contains("AES_256_GCM") ||
+                    suite.contains("CHACHA20")))
+            }.toTypedArray()
+          if (strongCiphers.isNotEmpty()) {
+            enabledCipherSuites = strongCiphers
+          }
+          wantClientAuth = false
+          needClientAuth = false
+        }
+      } else {
+        ServerSocket()
+      }
     try {
       socket.reuseAddress = true
       val cleanBind = bindAddress.trim()
@@ -275,13 +316,18 @@ class FileServerEngine(
     serverSocket = null
     pool?.shutdownNow()
     pool = null
+    activeConnectionCount.set(0)
+    onActiveConnectionsChanged?.invoke(0)
   }
 
   fun isActive(): Boolean = isRunning.get()
 
   private fun handleClient(client: Socket) {
+    val activeNow = activeConnectionCount.incrementAndGet()
+    onActiveConnectionsChanged?.invoke(activeNow)
     try {
       client.use { sock ->
+        val remoteIp = runCatching { sock.inetAddress?.hostAddress }.getOrNull()
         sock.soTimeout = 30_000
         val input = BufferedInputStream(sock.getInputStream(), 64 * 1024)
         val out = BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
@@ -314,6 +360,7 @@ class FileServerEngine(
 
         fun finishMetric(code: Int, bytes: Long) {
           onRequestCompleted?.invoke(method, path, code, bytes)
+          onClientRequestCompleted?.invoke(remoteIp, headers["user-agent"], method, path, code, bytes)
         }
 
         // Public icon assets and auth endpoints bypass session check
@@ -373,6 +420,7 @@ class FileServerEngine(
               pinLockoutUntilMs = 0L
             }
             val token = auth.createSessionToken()
+            val secureAttr = if (sslContext != null) "; Secure" else ""
             val sent =
               sendUtf8Response(
                 out,
@@ -380,7 +428,7 @@ class FileServerEngine(
                 "OK",
                 "application/json; charset=utf-8",
                 """{"ok":true,"pinLockEnabled":true}""",
-                listOf("Set-Cookie: $AUTH_COOKIE_NAME=$token; Path=/; HttpOnly"),
+                listOf("Set-Cookie: $AUTH_COOKIE_NAME=$token; Path=/; HttpOnly; SameSite=Lax$secureAttr"),
               )
             finishMetric(200, sent)
           } else {
@@ -411,6 +459,7 @@ class FileServerEngine(
 
         if (method == "POST" && path == "/api/auth/logout") {
           pinAuthenticator?.invalidateSessions()
+          val secureAttr = if (sslContext != null) "; Secure" else ""
           val sent =
             sendUtf8Response(
               out,
@@ -418,7 +467,7 @@ class FileServerEngine(
               "OK",
               "application/json; charset=utf-8",
               """{"ok":true}""",
-              listOf("Set-Cookie: $AUTH_COOKIE_NAME=; Path=/; Max-Age=0; HttpOnly"),
+              listOf("Set-Cookie: $AUTH_COOKIE_NAME=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax$secureAttr"),
             )
           finishMetric(200, sent)
           return
@@ -578,8 +627,82 @@ class FileServerEngine(
               val (code, ctype) = onWhatsAppMediaStream.invoke(rel, baos)
               val bytes = baos.toByteArray()
               if (code in 200..299) {
-                sendRawBytesResponse(out, 200, "OK", ctype.substringBefore(";"), bytes, "private, max-age=3600")
-                finishMetric(200, bytes.size.toLong())
+                val safeType = ctype.substringBefore(";").ifBlank { "application/octet-stream" }
+                val total = bytes.size
+                val rangeHeader = headers["range"]
+                val forceDownload = queryParams["download"] == "1" || queryParams["download"].equals("true", ignoreCase = true)
+                val safeName = rel.substringAfterLast('/').replace(Regex("[^\\w.-]"), "_").ifBlank { "media" }
+                val disp = if (forceDownload) "attachment; filename=\"$safeName\"" else "inline; filename=\"$safeName\""
+                if (rangeHeader != null && rangeHeader.startsWith("bytes=", ignoreCase = true) && total > 0) {
+                  val spec = rangeHeader.substring(6).split(",")[0].trim()
+                  val parts = spec.split("-", limit = 2)
+                  val startStr = parts.getOrNull(0)?.trim().orEmpty()
+                  val endStr = parts.getOrNull(1)?.trim().orEmpty()
+                  val start =
+                    if (startStr.isEmpty()) {
+                      val suffix = endStr.toIntOrNull() ?: -1
+                      if (suffix <= 0) -1 else (total - suffix).coerceAtLeast(0)
+                    } else {
+                      startStr.toIntOrNull() ?: -1
+                    }
+                  val end =
+                    if (startStr.isEmpty() || endStr.isEmpty()) {
+                      total - 1
+                    } else {
+                      (endStr.toIntOrNull() ?: (total - 1)).coerceAtMost(total - 1)
+                    }
+                  if (start < 0 || start >= total || end < start) {
+                    sendHeaderOnly(
+                      out,
+                      416,
+                      "Range Not Satisfiable",
+                      listOf(
+                        "Content-Range: bytes */$total",
+                        "Accept-Ranges: bytes",
+                        "Connection: close",
+                      ),
+                    )
+                    finishMetric(416, 0L)
+                  } else {
+                    val len = end - start + 1
+                    sendHeaderOnly(
+                      out,
+                      206,
+                      "Partial Content",
+                      listOf(
+                        "Content-Type: $safeType",
+                        "Content-Length: $len",
+                        "Content-Range: bytes $start-$end/$total",
+                        "Accept-Ranges: bytes",
+                        "Content-Disposition: $disp",
+                        "Cache-Control: private, max-age=3600",
+                        "X-Content-Type-Options: nosniff",
+                        "Connection: close",
+                      ),
+                    )
+                    out.write(bytes, start, len)
+                    out.flush()
+                    finishMetric(206, len.toLong())
+                  }
+                } else {
+                  sendHeaderOnly(
+                    out,
+                    200,
+                    "OK",
+                    listOf(
+                      "Content-Type: $safeType",
+                      "Content-Length: $total",
+                      "Accept-Ranges: bytes",
+                      "Content-Disposition: $disp",
+                      "Cache-Control: private, max-age=3600",
+                      "X-Content-Type-Options: nosniff",
+                      "Connection: close",
+                    ),
+                  )
+                  out.write(bytes)
+                  out.flush()
+                  finishMetric(200, total.toLong())
+                }
               } else {
                 val sent = sendUtf8Response(out, code, "Error", "application/json; charset=utf-8", """{"error":{"code":"MEDIA_ERROR","message":"Could not fetch WhatsApp media."}}""")
                 finishMetric(code, sent)
@@ -587,21 +710,40 @@ class FileServerEngine(
             }
           }
           (method == "GET" || method == "POST" || method == "DELETE") && path.startsWith("/api/wa/") -> {
-            val rawBody =
-              if (method == "POST" && contentLength > 0L) {
-                String(readExactBytes(input, contentLength.coerceAtMost(24 * 1024 * 1024)), Charsets.UTF_8)
-              } else {
-                ""
-              }
-            val result = onWhatsAppApi?.invoke(method, path, queryParams, rawBody)
-            if (result != null) {
-              val (code, json) = result
-              val statusText = if (code in 200..299) "OK" else "Error"
-              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
-              finishMetric(code, sent)
+            val maxWaBodyBytes = 28L * 1024L * 1024L
+            if (method == "POST" && contentLength > maxWaBodyBytes) {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  413,
+                  "Payload Too Large",
+                  "application/json; charset=utf-8",
+                  """{"error":{"code":"BODY_TOO_LARGE","message":"Request body is too large (max 28 MB)."}}""",
+                )
+              finishMetric(413, sent)
             } else {
-              val sent = sendUtf8Response(out, 404, "Not Found", "application/json; charset=utf-8", """{"error":{"code":"NOT_FOUND","message":"WhatsApp proxy not configured."}}""")
-              finishMetric(404, sent)
+              val rawBody =
+                if (method == "POST" && contentLength > 0L) {
+                  String(readExactBytes(input, contentLength), Charsets.UTF_8)
+                } else {
+                  ""
+                }
+              val result = onWhatsAppApi?.invoke(method, path, queryParams, rawBody)
+              if (result != null) {
+                val (rawCode, json) = result
+                val code = if (rawCode == 401) 502 else rawCode
+                val statusText =
+                  when {
+                    code in 200..299 -> "OK"
+                    code == 502 -> "Bad Gateway"
+                    else -> "Error"
+                  }
+                val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+                finishMetric(code, sent)
+              } else {
+                val sent = sendUtf8Response(out, 404, "Not Found", "application/json; charset=utf-8", """{"error":{"code":"NOT_FOUND","message":"WhatsApp proxy not configured."}}""")
+                finishMetric(404, sent)
+              }
             }
           }
           method == "GET" && path == "/api/subtitles" -> {
@@ -1355,6 +1497,9 @@ class FileServerEngine(
       }
     } catch (_: IOException) {
       // Client (such as iPad 2 Safari) often closes/aborts media sockets mid-stream when scrubbing or closing player
+    } finally {
+      val remaining = activeConnectionCount.decrementAndGet().coerceAtLeast(0)
+      onActiveConnectionsChanged?.invoke(remaining)
     }
   }
 

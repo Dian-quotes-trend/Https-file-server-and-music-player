@@ -1,9 +1,21 @@
 package com.example.lanfilebox.whatsapp
 
 import android.app.Application
+import android.content.ContentValues
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.QrCodeGenerator
+import java.io.File
+import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,69 +24,98 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-data class WaChatSummary(
-  val id: String,
-  val displayName: String,
-  val phone: String,
-  val lastText: String,
-  val lastTimestamp: Long,
-  val unread: Int,
-)
-
-data class WaMessageItem(
-  val id: String,
-  val fromMe: Boolean,
-  val text: String,
-  val type: String,
-  val timestamp: Long,
-  val status: String,
-  val viewOnce: Boolean,
-)
-
-data class WaContactItem(
-  val jid: String,
-  val name: String,
-  val phone: String,
-  val saved: Boolean,
-)
-
-data class WaStatusItem(
-  val id: String,
-  val poster: String,
-  val posterName: String,
-  val fromMe: Boolean,
-  val type: String,
-  val text: String,
-  val timestamp: Long,
-)
-
-data class WhatsAppUiState(
-  val bridge: WhatsAppBridgeState = WhatsAppBridgeState(),
-  val engine: EngineManagerSnapshot = EngineManagerSnapshot(),
-  val qrText: String = "",
-  val pairingCode: String = "",
-  val statusMessage: String = "",
-  val isBusy: Boolean = false,
-  val chats: List<WaChatSummary> = emptyList(),
-  val activeChatJid: String? = null,
-  val activeChatTitle: String = "",
-  val messages: List<WaMessageItem> = emptyList(),
-  val contacts: List<WaContactItem> = emptyList(),
-  val statuses: List<WaStatusItem> = emptyList(),
-  val storageBytes: Long = 0L,
-  val loopbackPort: Int = WhatsAppKeystoreManager.DEFAULT_PORT,
-)
-
 class WhatsAppViewModel(application: Application) : AndroidViewModel(application) {
+  companion object {
+    const val QR_EXPIRY_MS = 60_000L
+    private const val MAX_MEDIA_SEND_BYTES = 20 * 1024 * 1024
+
+    internal fun extractQrPayload(body: String): String? {
+      val trimmed = body.trim()
+      if (!trimmed.startsWith("{")) return null
+      return runCatching {
+        val obj = JSONObject(trimmed)
+        if (!obj.has("qr") || obj.isNull("qr")) return@runCatching null
+        val raw = obj.opt("qr")
+        if (raw is String && raw.isNotBlank()) raw else null
+      }.getOrNull()
+    }
+
+    internal fun normalizeApiError(body: String, fallback: String): String {
+      val trimmed = body.trim()
+      if (trimmed.isEmpty()) return fallback
+      val parsed =
+        runCatching {
+          val obj = JSONObject(trimmed)
+          val errField = if (obj.has("error") && !obj.isNull("error")) obj.opt("error") else null
+          when (errField) {
+            is JSONObject -> {
+              val msg = errField.opt("message")
+              val code = errField.opt("code")
+              when {
+                msg is String && msg.isNotBlank() -> msg.trim()
+                code is String && code.isNotBlank() -> code.trim()
+                else -> ""
+              }
+            }
+            is String -> errField.trim()
+            else -> ""
+          }.ifBlank {
+            val msgField = if (obj.has("message") && !obj.isNull("message")) obj.opt("message") else null
+            if (msgField is String && msgField.isNotBlank()) msgField.trim() else ""
+          }
+        }.getOrDefault("")
+      val candidate = parsed.ifBlank { fallback }
+      return if (candidate.contains("[object Object]")) fallback else candidate
+    }
+  }
+
   private val appContext = application.applicationContext
   private val _uiState = MutableStateFlow(WhatsAppUiState())
   val uiState: StateFlow<WhatsAppUiState> = _uiState.asStateFlow()
+  private var qrExpiryJob: Job? = null
+  private var statusPollJob: Job? = null
+  private var lastConnState: String = ""
 
   init {
     viewModelScope.launch {
       WhatsAppApiClient.state.collect { b ->
-        _uiState.update { it.copy(bridge = b) }
+        val prevConn = lastConnState
+        lastConnState = b.connectionState
+        _uiState.update { cur ->
+          val shouldClearForOpen = b.connectionState == "open" && (cur.qrText.isNotBlank() || cur.qrBitmap != null || cur.qrState is WaQrState.Ready)
+          val shouldExpireForClose =
+            prevConn != b.connectionState &&
+              (b.connectionState == "closed" || b.connectionState == "logged_out" || b.connectionState == "idle") &&
+              (cur.qrText.isNotBlank() || cur.qrBitmap != null || cur.qrState is WaQrState.Ready)
+          when {
+            shouldClearForOpen -> {
+              cancelQrExpiry()
+              cur.copy(bridge = b, qrText = "", qrBitmap = null, qrState = WaQrState.Idle, pairingCode = "")
+            }
+            shouldExpireForClose -> {
+              cancelQrExpiry()
+              val reason =
+                if (b.connectionState == "logged_out") {
+                  "Session was logged out — recovering for a fresh QR code."
+                } else {
+                  "Connection closed — fetch a fresh QR code when ready."
+                }
+              cur.copy(bridge = b, qrText = "", qrBitmap = null, qrState = WaQrState.Expired(reason), pairingCode = "")
+            }
+            else -> cur.copy(bridge = b)
+          }
+        }
+        if (b.engineState == "running" && !b.sseConnected) {
+          WhatsAppApiClient.startSse(appContext)
+        }
+        if (prevConn != "open" && b.connectionState == "open") {
+          refreshAllData()
+        }
+        updateAutoStatusPolling(b)
       }
+    }
+    viewModelScope.launch {
+      WhatsAppApiClient.liveEvents.collect { ev -> handleLiveEvent(ev) }
     }
     viewModelScope.launch {
       WhatsAppEngineManager.snapshot.collect { snap ->
@@ -82,6 +123,173 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
       }
     }
     refreshRuntimeInfo()
+  }
+
+  internal fun handleLiveEvent(ev: WhatsAppEventItem) {
+    val dataObj = runCatching { JSONObject(ev.dataJson) }.getOrNull() ?: return
+    when (ev.event) {
+      "message" -> {
+        val msg = WhatsAppJsonParser.parseMessageObject(dataObj)
+        if (msg.id.isBlank()) return
+        val activeJid = _uiState.value.activeChatJid
+        val matchesActive = activeJid != null && WhatsAppJsonParser.jidsMatch(msg.chat, activeJid)
+        _uiState.update { cur ->
+          val updatedMessages =
+            if (matchesActive) {
+              val existingIdx = cur.messages.indexOfFirst { it.id == msg.id }
+              if (existingIdx >= 0) {
+                cur.messages.toMutableList().apply { set(existingIdx, msg) }
+              } else {
+                (cur.messages + msg).sortedBy { it.timestamp }
+              }
+            } else {
+              cur.messages
+            }
+          val chats = cur.chats.toMutableList()
+          val chatIdx = chats.indexOfFirst { WhatsAppJsonParser.jidsMatch(it.id, msg.chat) }
+          if (chatIdx >= 0) {
+            val old = chats.removeAt(chatIdx)
+            val unread = if (matchesActive || msg.fromMe) 0 else old.unread + 1
+            chats.add(
+              0,
+              old.copy(
+                lastText = msg.text.ifBlank { msg.fileName.orEmpty() },
+                lastType = msg.type,
+                lastFromMe = msg.fromMe,
+                lastViewOnce = msg.viewOnce,
+                lastDeleted = msg.deleted,
+                lastTimestamp = if (msg.timestamp > 0L) msg.timestamp else old.lastTimestamp,
+                unread = unread,
+              ),
+            )
+          } else if (msg.chat.isNotBlank()) {
+            chats.add(
+              0,
+              WaChatSummary(
+                id = msg.chat,
+                displayName = dataObj.optString("chatName", "").takeIf { it.isNotBlank() && it != "null" }
+                  ?: msg.fromName.takeIf { it.isNotBlank() && it != "me" }
+                  ?: msg.chat.substringBefore("@"),
+                phone = msg.chat.substringBefore("@").filter { it.isDigit() },
+                lastText = msg.text.ifBlank { msg.fileName.orEmpty() },
+                lastType = msg.type,
+                lastFromMe = msg.fromMe,
+                lastViewOnce = msg.viewOnce,
+                lastDeleted = msg.deleted,
+                lastTimestamp = msg.timestamp,
+                unread = if (matchesActive || msg.fromMe) 0 else 1,
+              ),
+            )
+          }
+          cur.copy(messages = updatedMessages, chats = chats)
+        }
+        if (matchesActive && !msg.fromMe) {
+          viewModelScope.launch(Dispatchers.IO) {
+            WhatsAppApiClient.markRead(appContext, activeJid, listOf(msg.id))
+          }
+        }
+      }
+      "message-status" -> {
+        val id = dataObj.optString("id", "")
+        val status = dataObj.optString("status", "")
+        if (id.isBlank() || status.isBlank()) return
+        _uiState.update { cur ->
+          cur.copy(messages = cur.messages.map { if (it.id == id) it.copy(status = status) else it })
+        }
+      }
+      "message-deleted" -> {
+        val id = dataObj.optString("id", "")
+        if (id.isBlank()) return
+        _uiState.update { cur ->
+          cur.copy(messages = cur.messages.map { if (it.id == id) it.copy(deleted = true) else it })
+        }
+        viewModelScope.launch(Dispatchers.IO) { loadChatsInternal() }
+      }
+      "message-edited" -> {
+        val edited = WhatsAppJsonParser.parseMessageObject(dataObj)
+        if (edited.id.isBlank()) return
+        _uiState.update { cur ->
+          cur.copy(messages = cur.messages.map { if (it.id == edited.id) edited.copy(edited = true) else it })
+        }
+      }
+      "reaction" -> {
+        val messageId = dataObj.optString("messageId", "")
+        val emoji = dataObj.optString("emoji", "")
+        val from = dataObj.optString("from", "")
+        val fromMe = dataObj.optBoolean("fromMe", false)
+        val removed = dataObj.optBoolean("removed", emoji.isBlank())
+        if (messageId.isBlank()) return
+        _uiState.update { cur ->
+          cur.copy(
+            messages = cur.messages.map { m ->
+              if (m.id != messageId) m
+              else {
+                val filtered = m.reactions.filterNot { it.from == from || (fromMe && it.fromMe) }
+                val updated = if (removed || emoji.isBlank()) filtered else filtered + WaReactionItem(emoji, from, fromMe)
+                m.copy(reactions = updated)
+              }
+            }
+          )
+        }
+      }
+      "status", "status-deleted" -> {
+        viewModelScope.launch(Dispatchers.IO) { loadStatusesInternal() }
+      }
+      "contacts-synced", "contacts-updated", "history" -> {
+        viewModelScope.launch(Dispatchers.IO) {
+          loadChatsInternal()
+          loadContactsInternal("")
+        }
+      }
+    }
+  }
+
+  private fun updateAutoStatusPolling(b: WhatsAppBridgeState) {
+    val shouldPoll =
+      b.runtimeAvailable &&
+        (b.engineState == "starting" ||
+          (b.engineState == "running" && (b.connectionState == "idle" || b.connectionState == "connecting" || b.connectionState == "qr")))
+    if (shouldPoll && statusPollJob == null) {
+      statusPollJob =
+        viewModelScope.launch {
+          while (true) {
+            delay(3_000L)
+            val snap = WhatsAppApiClient.state.value
+            if (!snap.runtimeAvailable || snap.engineState == "stopped" || snap.engineState == "runtime_missing") break
+            withContext(Dispatchers.IO) { WhatsAppApiClient.fetchStatus(appContext) }
+            if (WhatsAppApiClient.state.value.connectionState == "open") break
+          }
+          statusPollJob = null
+        }
+    } else if (!shouldPoll && statusPollJob != null) {
+      statusPollJob?.cancel()
+      statusPollJob = null
+    }
+  }
+
+  private fun cancelQrExpiry() {
+    qrExpiryJob?.cancel()
+    qrExpiryJob = null
+  }
+
+  private fun scheduleQrExpiry(updatedAtMs: Long) {
+    cancelQrExpiry()
+    qrExpiryJob =
+      viewModelScope.launch {
+        delay(QR_EXPIRY_MS)
+        _uiState.update { cur ->
+          val ready = cur.qrState as? WaQrState.Ready
+          if (ready != null && ready.updatedAtMs == updatedAtMs) {
+            cur.copy(
+              qrText = "",
+              qrBitmap = null,
+              qrState = WaQrState.Expired("QR code expired. Tap below to fetch a fresh one."),
+            )
+          } else {
+            cur
+          }
+        }
+      }
   }
 
   fun refreshRuntimeInfo() {
@@ -98,16 +306,15 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
     }
     _uiState.update { it.copy(engine = engineSnap, storageBytes = storage, loopbackPort = port) }
     if (check.available && WhatsAppApiClient.state.value.engineState == "running") {
+      WhatsAppApiClient.startSse(appContext)
       refreshAllData()
     }
   }
 
   fun installAndStart() {
     val started = WhatsAppEngineManager.startInstallOrRepair(appContext, autoStart = true)
-    if (!started) {
-      _uiState.update { it.copy(statusMessage = "Installation is already in progress.") }
-    } else {
-      _uiState.update { it.copy(statusMessage = "Starting WhatsApp engine setup…") }
+    _uiState.update {
+      it.copy(statusMessage = if (started) "Starting WhatsApp engine setup…" else "Installation is already in progress.")
     }
   }
 
@@ -151,9 +358,7 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
     }
   }
 
-  fun dismissUpdate() {
-    WhatsAppEngineManager.dismissUpdate()
-  }
+  fun dismissUpdate() = WhatsAppEngineManager.dismissUpdate()
 
   fun dismissCrashReport() {
     WhatsAppEngineManager.dismissCrashReport(appContext)
@@ -167,8 +372,19 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun stopEngine() {
+    cancelQrExpiry()
+    statusPollJob?.cancel()
+    statusPollJob = null
     WhatsAppEngineManager.stopEngine(appContext)
-    _uiState.update { it.copy(statusMessage = "Local WhatsApp engine stopped.", qrText = "", pairingCode = "") }
+    _uiState.update {
+      it.copy(
+        statusMessage = "Local WhatsApp engine stopped.",
+        qrText = "",
+        qrBitmap = null,
+        qrState = WaQrState.Idle,
+        pairingCode = "",
+      )
+    }
   }
 
   fun restartEngine() {
@@ -194,19 +410,71 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
         loadChatsInternal()
         loadContactsInternal("")
         loadStatusesInternal()
+        _uiState.value.activeChatJid?.let { jid ->
+          val (code, body) = WhatsAppApiClient.listMessages(appContext, jid)
+          if (code in 200..299) {
+            _uiState.update { it.copy(messages = WhatsAppJsonParser.parseMessages(body)) }
+          }
+        }
       }
       _uiState.update { it.copy(isBusy = false) }
     }
   }
 
+  fun ensureQrAutoLoaded() {
+    val st = _uiState.value
+    if (st.bridge.connectionState == "qr" && (st.qrState is WaQrState.Idle || st.qrState is WaQrState.Expired)) {
+      fetchQr()
+    }
+  }
+
   fun fetchQr() {
+    cancelQrExpiry()
+    _uiState.update { it.copy(qrState = WaQrState.Loading, qrBitmap = null, qrText = "") }
     viewModelScope.launch {
       val (code, body) = withContext(Dispatchers.IO) { WhatsAppApiClient.fetchQr(appContext) }
       if (code in 200..299) {
-        val qr = runCatching { JSONObject(body).optString("qr", "") }.getOrDefault("")
-        _uiState.update { it.copy(qrText = qr, statusMessage = if (qr.isNotBlank()) "QR updated — scan in WhatsApp Linked Devices." else "No QR waiting.") }
+        val qr = extractQrPayload(body)
+        if (qr == null) {
+          _uiState.update {
+            it.copy(
+              qrText = "",
+              qrBitmap = null,
+              qrState = WaQrState.Error("No valid QR code string was returned."),
+              statusMessage = "No valid QR code is waiting right now.",
+            )
+          }
+          return@launch
+        }
+        val renderRes = withContext(Dispatchers.Default) {
+          runCatching { QrCodeGenerator.renderBitmap(qr, targetPixelSize = 720) }
+        }
+        renderRes.fold(
+          onSuccess = { bmp ->
+            val ts = System.currentTimeMillis()
+            _uiState.update {
+              it.copy(
+                qrText = qr,
+                qrBitmap = bmp,
+                qrState = WaQrState.Ready(ts),
+                statusMessage = "QR code ready — scan in WhatsApp > Linked Devices.",
+              )
+            }
+            scheduleQrExpiry(ts)
+          },
+          onFailure = { err ->
+            val msg = err.message?.takeIf { it.isNotBlank() } ?: "Could not render QR image."
+            _uiState.update { it.copy(qrText = "", qrBitmap = null, qrState = WaQrState.Error(msg), statusMessage = msg) }
+          },
+        )
       } else {
-        _uiState.update { it.copy(qrText = "", statusMessage = extractErr(body, "No QR available right now.")) }
+        val errMsg =
+          extractErr(
+            body,
+            if (code == 404) "No QR code is waiting yet. Wait a moment and retry."
+            else "QR unavailable (HTTP $code).",
+          )
+        _uiState.update { it.copy(qrText = "", qrBitmap = null, qrState = WaQrState.Error(errMsg), statusMessage = errMsg) }
       }
     }
   }
@@ -226,9 +494,10 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
           it.copy(
             isBusy = false,
             pairingCode = pc,
-            statusMessage = if (pc.isNotBlank()) "Pairing code generated — enter it on your phone to finish linking." else "WhatsApp did not return a pairing code.",
+            statusMessage = if (pc.isNotBlank()) "Pairing code ready — enter it on your phone to finish linking." else "WhatsApp did not return a pairing code.",
           )
         }
+        withContext(Dispatchers.IO) { WhatsAppApiClient.fetchStatus(appContext) }
       } else {
         _uiState.update { it.copy(isBusy = false, pairingCode = "", statusMessage = extractErr(body, "Could not request pairing code.")) }
       }
@@ -240,11 +509,14 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
       _uiState.update { it.copy(isBusy = true) }
       val (code, body) = withContext(Dispatchers.IO) { WhatsAppApiClient.logout(appContext) }
       if (code in 200..299) {
+        cancelQrExpiry()
         WhatsAppForegroundService.stopService(appContext)
         _uiState.update {
           it.copy(
             isBusy = false,
             qrText = "",
+            qrBitmap = null,
+            qrState = WaQrState.Idle,
             pairingCode = "",
             chats = emptyList(),
             messages = emptyList(),
@@ -280,32 +552,313 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun openChat(jid: String, title: String) {
-    _uiState.update { it.copy(activeChatJid = jid, activeChatTitle = title, messages = emptyList()) }
+    _uiState.update { cur ->
+      cur.copy(
+        activeChatJid = jid,
+        activeChatTitle = title,
+        messages = emptyList(),
+        replyingTo = null,
+        chats = cur.chats.map { if (WhatsAppJsonParser.jidsMatch(it.id, jid)) it.copy(unread = 0) else it },
+      )
+    }
     viewModelScope.launch {
       withContext(Dispatchers.IO) {
-        val (code, body) = WhatsAppApiClient.listMessages(appContext, jid)
+        val (code, body) = WhatsAppApiClient.listMessages(appContext, jid, limit = 80)
         if (code in 200..299) {
-          val parsed = parseMessages(body)
-          _uiState.update { it.copy(messages = parsed) }
+          val parsed = WhatsAppJsonParser.parseMessages(body)
+          _uiState.update { cur ->
+            if (cur.activeChatJid == jid) cur.copy(messages = parsed) else cur
+          }
+          if (parsed.any { !it.fromMe }) {
+            WhatsAppApiClient.markRead(appContext, jid)
+          }
         }
       }
     }
   }
 
-  fun closeChat() {
-    _uiState.update { it.copy(activeChatJid = null, activeChatTitle = "", messages = emptyList()) }
+  fun refreshActiveChat() {
+    val jid = _uiState.value.activeChatJid ?: return
+    val title = _uiState.value.activeChatTitle
+    viewModelScope.launch(Dispatchers.IO) {
+      val (code, body) = WhatsAppApiClient.listMessages(appContext, jid, limit = 80)
+      if (code in 200..299) {
+        val parsed = WhatsAppJsonParser.parseMessages(body)
+        _uiState.update { cur ->
+          if (cur.activeChatJid == jid) cur.copy(messages = parsed, activeChatTitle = title) else cur
+        }
+      }
+      loadChatsInternal()
+    }
   }
 
-  fun sendTextMessage(toJid: String, text: String) {
+  fun closeChat() {
+    _uiState.update { it.copy(activeChatJid = null, activeChatTitle = "", messages = emptyList(), replyingTo = null) }
+  }
+
+  fun setReplyingTo(msg: WaMessageItem?) {
+    _uiState.update { it.copy(replyingTo = msg) }
+  }
+
+  fun sendTextMessage(toJid: String, text: String, quotedId: String? = _uiState.value.replyingTo?.id) {
     val clean = text.trim()
     if (clean.isEmpty()) return
     viewModelScope.launch {
-      val payload = JSONObject().put("to", toJid).put("type", "text").put("text", clean).toString()
-      val (code, body) = withContext(Dispatchers.IO) { WhatsAppApiClient.sendMessage(appContext, payload) }
+      val json = JSONObject().put("to", toJid).put("type", "text").put("text", clean)
+      if (!quotedId.isNullOrBlank()) {
+        json.put("quoted", quotedId)
+      }
+      val (code, body) = withContext(Dispatchers.IO) { WhatsAppApiClient.sendMessage(appContext, json.toString()) }
       if (code in 200..299) {
-        openChat(toJid, _uiState.value.activeChatTitle.ifBlank { toJid })
+        _uiState.update { it.copy(replyingTo = null) }
+        runCatching {
+          val sentMsg = WhatsAppJsonParser.parseMessageObject(JSONObject(body))
+          if (sentMsg.id.isNotBlank()) {
+            _uiState.update { cur ->
+              val msgs = if (cur.messages.any { it.id == sentMsg.id }) cur.messages else cur.messages + sentMsg
+              cur.copy(messages = msgs)
+            }
+          }
+        }
+        withContext(Dispatchers.IO) { loadChatsInternal() }
       } else {
         _uiState.update { it.copy(statusMessage = extractErr(body, "Failed to send message.")) }
+      }
+    }
+  }
+
+  fun sendImageFromUri(toJid: String, uri: Uri, caption: String = "") {
+    sendMediaFromUri(toJid = toJid, uri = uri, caption = caption, forcedType = "image")
+  }
+
+  fun sendMediaFromUri(
+    toJid: String,
+    uri: Uri,
+    caption: String = "",
+    forcedType: String? = null,
+    quotedId: String? = _uiState.value.replyingTo?.id,
+  ) {
+    viewModelScope.launch {
+      _uiState.update { it.copy(isBusy = true, statusMessage = "Sending attachment…") }
+      val res =
+        withContext(Dispatchers.IO) {
+          runCatching {
+            val cr = appContext.contentResolver
+            var fileName = "attachment"
+            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+              if (c.moveToFirst()) {
+                c.getString(0)?.takeIf { it.isNotBlank() }?.let { fileName = it }
+              }
+            }
+            val rawMime = cr.getType(uri)?.takeIf { it.isNotBlank() } ?: guessMimeFromName(fileName)
+            val resolvedType = forcedType ?: inferWaMediaType(rawMime, fileName)
+            val effectiveMime =
+              when {
+                rawMime.isNotBlank() && rawMime != "application/octet-stream" -> rawMime
+                resolvedType == "image" -> "image/jpeg"
+                resolvedType == "video" -> "video/mp4"
+                resolvedType == "audio" -> "audio/mpeg"
+                else -> "application/octet-stream"
+              }
+            if (fileName == "attachment") {
+              fileName =
+                when (resolvedType) {
+                  "image" -> "photo.jpg"
+                  "video" -> "video.mp4"
+                  "audio" -> "audio.mp3"
+                  else -> "document"
+                }
+            }
+            val bytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: error("Could not read selected file.")
+            if (bytes.size > MAX_MEDIA_SEND_BYTES) error("File is larger than 20 MB.")
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val payload =
+              JSONObject()
+                .put("to", toJid)
+                .put("type", resolvedType)
+                .put("fileName", fileName)
+                .put("media", JSONObject().put("base64", b64).put("mimetype", effectiveMime).put("fileName", fileName))
+            if (caption.trim().isNotEmpty()) {
+              payload.put("caption", caption.trim())
+            }
+            if (!quotedId.isNullOrBlank()) {
+              payload.put("quoted", quotedId)
+            }
+            resolvedType to WhatsAppApiClient.sendMessage(appContext, payload.toString())
+          }
+        }
+      res.fold(
+        onSuccess = { (typeLabel, resp) ->
+          val (code, body) = resp
+          if (code in 200..299) {
+            _uiState.update { it.copy(isBusy = false, replyingTo = null, statusMessage = "") }
+            refreshActiveChat()
+          } else {
+            _uiState.update { it.copy(isBusy = false, statusMessage = extractErr(body, "Failed to send $typeLabel.")) }
+          }
+        },
+        onFailure = { err ->
+          _uiState.update { it.copy(isBusy = false, statusMessage = err.message ?: "Failed to send attachment.") }
+        },
+      )
+    }
+  }
+
+  private fun guessMimeFromName(name: String): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+      "jpg", "jpeg" -> "image/jpeg"
+      "png" -> "image/png"
+      "webp" -> "image/webp"
+      "gif" -> "image/gif"
+      "mp4" -> "video/mp4"
+      "3gp" -> "video/3gpp"
+      "mov" -> "video/quicktime"
+      "mp3" -> "audio/mpeg"
+      "m4a" -> "audio/mp4"
+      "aac" -> "audio/aac"
+      "ogg", "opus" -> "audio/ogg"
+      "amr" -> "audio/amr"
+      "pdf" -> "application/pdf"
+      else -> "application/octet-stream"
+    }
+  }
+
+  private fun inferWaMediaType(mime: String, fileName: String): String {
+    val m = mime.lowercase()
+    if (m.startsWith("image/") && m != "image/webp") return "image"
+    if (m.startsWith("video/")) return "video"
+    if (m.startsWith("audio/")) return "audio"
+    val ext = fileName.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+      "jpg", "jpeg", "png", "gif" -> "image"
+      "mp4", "3gp", "mov" -> "video"
+      "mp3", "m4a", "aac", "ogg", "opus", "amr" -> "audio"
+      else -> "document"
+    }
+  }
+
+  fun downloadMessageMedia(chatJid: String, messageId: String) {
+    _uiState.update { cur ->
+      cur.copy(messages = cur.messages.map { if (it.id == messageId) it.copy(isDownloadingMedia = true) else it })
+    }
+    viewModelScope.launch {
+      val (code, body) = withContext(Dispatchers.IO) { WhatsAppApiClient.downloadMessageMedia(appContext, messageId, chatJid) }
+      if (code in 200..299) {
+        val obj = runCatching { JSONObject(body) }.getOrNull()
+        val relPath = obj?.optString("path", "")?.takeIf { it.isNotBlank() && it != "null" }
+        val url = obj?.optString("url", "")?.takeIf { it.isNotBlank() && it != "null" }
+        val mime = obj?.optString("mimetype", "")?.takeIf { it.isNotBlank() && it != "null" }
+        _uiState.update { cur ->
+          cur.copy(
+            messages = cur.messages.map { m ->
+              if (m.id == messageId) {
+                m.copy(
+                  isDownloadingMedia = false,
+                  mediaPath = relPath ?: m.mediaPath,
+                  mediaUrl = url ?: m.mediaUrl,
+                  mimetype = mime ?: m.mimetype,
+                )
+              } else m
+            }
+          )
+        }
+      } else {
+        _uiState.update { cur ->
+          cur.copy(
+            statusMessage = extractErr(body, "Media download failed."),
+            messages = cur.messages.map { if (it.id == messageId) it.copy(isDownloadingMedia = false) else it },
+          )
+        }
+      }
+    }
+  }
+
+  suspend fun fetchCachedMediaFile(mediaRelPath: String): File? =
+    withContext(Dispatchers.IO) {
+      val cleanRel = mediaRelPath.trimStart('/')
+      if (cleanRel.isBlank() || cleanRel.contains("..")) return@withContext null
+      val cacheDir = File(appContext.cacheDir, "wa_media").apply { mkdirs() }
+      val safeName = cleanRel.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+      val outFile = File(cacheDir, safeName)
+      if (outFile.exists() && outFile.length() > 0L) return@withContext outFile
+      val tmpFile = File(cacheDir, "$safeName.tmp")
+      val (code, _) =
+        FileOutputStream(tmpFile).use { fos ->
+          WhatsAppApiClient.streamMediaTo(appContext, cleanRel, fos)
+        }
+      if (code in 200..299 && tmpFile.length() > 0L) {
+        tmpFile.renameTo(outFile)
+        outFile
+      } else {
+        tmpFile.delete()
+        null
+      }
+    }
+
+  fun saveMediaToDownloads(mediaRelPath: String, displayName: String, mimetype: String?) {
+    viewModelScope.launch {
+      val file = fetchCachedMediaFile(mediaRelPath)
+      if (file == null) {
+        _uiState.update { it.copy(statusMessage = "Could not download media file.") }
+        return@launch
+      }
+      val savedName = displayName.ifBlank { file.name }
+      val res =
+        withContext(Dispatchers.IO) {
+          runCatching {
+            val safeMime = mimetype?.substringBefore(";")?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+              val values =
+                ContentValues().apply {
+                  put(MediaStore.Downloads.DISPLAY_NAME, savedName)
+                  put(MediaStore.Downloads.MIME_TYPE, safeMime)
+                  put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/LANFileBox")
+                  put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+              val uri = appContext.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("Could not create Downloads entry.")
+              appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { inp -> inp.copyTo(out) }
+              } ?: error("Could not write file.")
+              values.clear()
+              values.put(MediaStore.Downloads.IS_PENDING, 0)
+              appContext.contentResolver.update(uri, values, null, null)
+            } else {
+              val dir = File(appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "LANFileBox").apply { mkdirs() }
+              file.copyTo(File(dir, savedName), overwrite = true)
+            }
+          }
+        }
+      _uiState.update {
+        it.copy(
+          statusMessage = res.fold(
+            onSuccess = { "Saved $savedName to Downloads." },
+            onFailure = { e -> e.message ?: "Failed to save file." },
+          )
+        )
+      }
+    }
+  }
+
+  fun reactToMessage(chatJid: String, messageId: String, emoji: String) {
+    viewModelScope.launch(Dispatchers.IO) {
+      val (code, body) = WhatsAppApiClient.reactMessage(appContext, messageId, chatJid, emoji)
+      if (code !in 200..299) {
+        _uiState.update { it.copy(statusMessage = extractErr(body, "Could not send reaction.")) }
+      }
+    }
+  }
+
+  fun deleteMessage(chatJid: String, messageId: String) {
+    viewModelScope.launch(Dispatchers.IO) {
+      val (code, body) = WhatsAppApiClient.deleteMessage(appContext, messageId, chatJid)
+      if (code in 200..299) {
+        _uiState.update { cur ->
+          cur.copy(messages = cur.messages.map { if (it.id == messageId) it.copy(deleted = true) else it })
+        }
+      } else {
+        _uiState.update { it.copy(statusMessage = extractErr(body, "Could not delete message.")) }
       }
     }
   }
@@ -344,26 +897,7 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
   private fun loadChatsInternal() {
     val (code, body) = WhatsAppApiClient.listChats(appContext)
     if (code !in 200..299) return
-    val arr = runCatching { JSONObject(body).optJSONArray("chats") }.getOrNull() ?: return
-    val out = ArrayList<WaChatSummary>(arr.length())
-    for (i in 0 until arr.length()) {
-      val o = arr.optJSONObject(i) ?: continue
-      val contact = o.optJSONObject("contact")
-      val id = o.optString("id", "")
-      val name = contact?.optString("name", "").orEmpty().ifBlank { o.optString("name", id) }
-      val phone = contact?.optString("phone", "").orEmpty()
-      val last = o.optJSONObject("lastMessage")
-      out.add(
-        WaChatSummary(
-          id = id,
-          displayName = name,
-          phone = phone,
-          lastText = last?.optString("text", last.optString("type", "")).orEmpty(),
-          lastTimestamp = last?.optLong("timestamp", o.optLong("timestamp", 0L)) ?: 0L,
-          unread = o.optInt("unreadCount", 0),
-        )
-      )
-    }
+    val out = WhatsAppJsonParser.parseChats(body)
     _uiState.update { it.copy(chats = out) }
   }
 
@@ -389,50 +923,9 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
   private fun loadStatusesInternal() {
     val (code, body) = WhatsAppApiClient.listStatuses(appContext)
     if (code !in 200..299) return
-    val arr = runCatching { JSONObject(body).optJSONArray("statuses") }.getOrNull() ?: return
-    val out = ArrayList<WaStatusItem>(arr.length())
-    for (i in 0 until arr.length()) {
-      val o = arr.optJSONObject(i) ?: continue
-      out.add(
-        WaStatusItem(
-          id = o.optString("id", ""),
-          poster = o.optString("poster", ""),
-          posterName = o.optString("fromName", o.optString("posterName", o.optString("poster", ""))),
-          fromMe = o.optBoolean("fromMe", false),
-          type = o.optString("type", "text"),
-          text = o.optString("text", ""),
-          timestamp = o.optLong("timestamp", 0L),
-        )
-      )
-    }
+    val out = WhatsAppJsonParser.parseStatuses(body)
     _uiState.update { it.copy(statuses = out) }
   }
 
-  private fun parseMessages(body: String): List<WaMessageItem> {
-    val arr = runCatching { JSONObject(body).optJSONArray("messages") }.getOrNull() ?: return emptyList()
-    val out = ArrayList<WaMessageItem>(arr.length())
-    for (i in 0 until arr.length()) {
-      val o = arr.optJSONObject(i) ?: continue
-      out.add(
-        WaMessageItem(
-          id = o.optString("id", ""),
-          fromMe = o.optBoolean("fromMe", false),
-          text = o.optString("text", ""),
-          type = o.optString("type", "text"),
-          timestamp = o.optLong("timestamp", 0L),
-          status = o.optString("status", ""),
-          viewOnce = o.optBoolean("viewOnce", false),
-        )
-      )
-    }
-    return out
-  }
-
-  private fun extractErr(body: String, fallback: String): String {
-    return runCatching {
-      val obj = JSONObject(body)
-      obj.optJSONObject("error")?.optString("message").orEmpty()
-        .ifBlank { obj.optString("message", fallback) }
-    }.getOrDefault(fallback)
-  }
+  private fun extractErr(body: String, fallback: String): String = normalizeApiError(body, fallback)
 }

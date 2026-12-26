@@ -29,6 +29,9 @@ import com.example.lanfilebox.StorageVolumeInfo
 import com.example.lanfilebox.StorageVolumeRegistry
 import com.example.lanfilebox.TelemetryAndReportManager
 import com.example.lanfilebox.TelemetrySnapshot
+import com.example.lanfilebox.TlsCertificateInfo
+import com.example.lanfilebox.TlsCertificateManager
+import com.example.lanfilebox.TlsOperationResult
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -76,7 +79,28 @@ data class MainUiState(
   val bugReportIncludeCrash: Boolean = false,
   val isSubmittingReport: Boolean = false,
   val lastReportResult: ReportDispatchResult? = null,
+  val tlsInfo: TlsCertificateInfo = TlsCertificateInfo(),
+  val httpsPortInput: String = ServerPreferences.DEFAULT_HTTPS_PORT.toString(),
+  val httpsPortError: String? = null,
+  val tlsBusy: Boolean = false,
+  val tlsRestartRequired: Boolean = false,
 ) {
+  val isHttpsDisplayed: Boolean
+    get() =
+      if (runtime.status == ServerStatus.RUNNING) runtime.httpsActive
+      else settings.httpsEnabled
+
+  val activeDisplayScheme: String
+    get() = if (isHttpsDisplayed) "https" else "http"
+
+  val activeDisplayPort: Int
+    get() =
+      when {
+        runtime.status == ServerStatus.RUNNING -> runtime.port
+        settings.httpsEnabled -> settings.httpsPort
+        else -> settings.port
+      }
+
   val activeDisplayUrl: String
     get() {
       val ip =
@@ -86,9 +110,7 @@ data class MainUiState(
           settings.bindIp != ServerPreferences.BIND_ALL_INTERFACES -> settings.bindIp
           else -> discoveredIps.firstOrNull() ?: "127.0.0.1"
         }
-      val activePort =
-        if (runtime.status == ServerStatus.RUNNING) runtime.port else settings.port
-      return "http://$ip:$activePort"
+      return "$activeDisplayScheme://$ip:$activeDisplayPort"
     }
 }
 
@@ -104,7 +126,11 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
   init {
     viewModelScope.launch {
       ServerRuntimeBus.state.collect { runtime ->
-        _uiState.update { it.copy(runtime = runtime) }
+        _uiState.update { prev ->
+          val stillNeedsRestart =
+            if (runtime.status == ServerStatus.RUNNING) prev.tlsRestartRequired else false
+          prev.copy(runtime = runtime, tlsRestartRequired = stillNeedsRestart)
+        }
       }
     }
     viewModelScope.launch {
@@ -189,6 +215,8 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
       deviceStats = statsProvider.getStats(File(settings.rootPath)),
       discoveredIps = NetworkUtils.getLocalIpv4Addresses(appContext),
       portInput = settings.port.toString(),
+      httpsPortInput = settings.httpsPort.toString(),
+      tlsInfo = TlsCertificateManager.inspect(appContext, settings.tlsMode),
       storagePermissionGranted = checkStoragePermission(),
       notificationPermissionGranted = checkNotificationPermission(),
       notificationListenerGranted = HostNotificationManager.isAccessGranted(appContext),
@@ -209,6 +237,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     val currentSettings = prefs.load()
     val ips = NetworkUtils.getLocalIpv4Addresses(appContext)
     val stats = statsProvider.getStats(File(currentSettings.rootPath))
+    val tlsInfo = TlsCertificateManager.inspect(appContext, currentSettings.tlsMode)
     HostUtilitiesManager.refreshStatus(appContext)
     HostPhoneManager.refreshStatus(appContext)
     HostBluetoothManager.refreshStatus(appContext)
@@ -219,6 +248,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         settings = currentSettings,
         deviceStats = stats,
         discoveredIps = ips,
+        tlsInfo = tlsInfo,
         storagePermissionGranted = checkStoragePermission(),
         notificationPermissionGranted = checkNotificationPermission(),
         notificationListenerGranted = notifSnap.accessGranted,
@@ -252,6 +282,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
   }
 
   fun restartServer() {
+    _uiState.update { it.copy(tlsRestartRequired = false) }
     ServerRuntimeBus.update { it.copy(stoppedByUser = false) }
     HttpFileServerService.restartService(appContext)
   }
@@ -517,6 +548,227 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
   fun setLowBatteryAction(action: String) {
     prefs.setLowBatteryAction(action)
     _uiState.update { it.copy(settings = prefs.load()) }
+  }
+
+  fun onHttpsPortInputChanged(raw: String) {
+    val filtered = raw.filter { it.isDigit() }.take(5)
+    _uiState.update { it.copy(httpsPortInput = filtered, httpsPortError = null) }
+  }
+
+  fun applyHttpsPort(onResult: (String) -> Unit) {
+    val parsed = _uiState.value.httpsPortInput.toIntOrNull()
+    if (parsed == null || parsed !in ServerPreferences.MIN_PORT..ServerPreferences.MAX_PORT) {
+      _uiState.update {
+        it.copy(
+          httpsPortError =
+            "Port must be between ${ServerPreferences.MIN_PORT} and ${ServerPreferences.MAX_PORT}"
+        )
+      }
+      return
+    }
+    prefs.setHttpsPort(parsed)
+    val updated = prefs.load()
+    val runningHttps = _uiState.value.runtime.status == ServerStatus.RUNNING && _uiState.value.runtime.httpsActive
+    _uiState.update {
+      it.copy(
+        settings = updated,
+        httpsPortInput = parsed.toString(),
+        httpsPortError = null,
+        tlsRestartRequired = it.tlsRestartRequired || runningHttps,
+      )
+    }
+    onResult(
+      if (runningHttps) "HTTPS port saved ($parsed). Restart server to apply."
+      else "HTTPS port saved ($parsed)."
+    )
+  }
+
+  fun setHttpsEnabled(enabled: Boolean, onResult: (String) -> Unit) {
+    prefs.setHttpsEnabled(enabled)
+    val updated = prefs.load()
+    val isRunning = _uiState.value.runtime.status == ServerStatus.RUNNING
+    val matchesActive = _uiState.value.runtime.httpsActive == enabled
+    _uiState.update {
+      it.copy(
+        settings = updated,
+        tlsRestartRequired = isRunning && !matchesActive,
+      )
+    }
+    if (enabled && updated.tlsMode == ServerPreferences.TLS_MODE_AUTO && !_uiState.value.tlsInfo.isUsable) {
+      regenerateAutoCertificate(onResult = { msg ->
+        onResult(if (isRunning) "$msg Restart server to enable HTTPS." else msg)
+      })
+    } else {
+      onResult(
+        when {
+          isRunning && !matchesActive ->
+            if (enabled) "HTTPS enabled. Tap Restart Server to switch from HTTP."
+            else "HTTPS disabled. Tap Restart Server to switch back to HTTP."
+          enabled -> "HTTPS enabled for next server start."
+          else -> "HTTPS disabled. Server will use HTTP."
+        }
+      )
+    }
+  }
+
+  fun setTlsMode(mode: String, onResult: (String) -> Unit) {
+    val normalized =
+      if (mode == ServerPreferences.TLS_MODE_CUSTOM) ServerPreferences.TLS_MODE_CUSTOM
+      else ServerPreferences.TLS_MODE_AUTO
+    prefs.setTlsMode(normalized)
+    val updated = prefs.load()
+    val info = TlsCertificateManager.inspect(appContext, normalized)
+    val runningHttps = _uiState.value.runtime.status == ServerStatus.RUNNING && _uiState.value.runtime.httpsActive
+    _uiState.update {
+      it.copy(
+        settings = updated,
+        tlsInfo = info,
+        tlsRestartRequired = it.tlsRestartRequired || runningHttps,
+      )
+    }
+    onResult(
+      if (normalized == ServerPreferences.TLS_MODE_CUSTOM) {
+        if (runningHttps) "Switched to custom certificate mode. Restart server to apply."
+        else "Switched to custom certificate mode."
+      } else {
+        if (runningHttps) "Switched to auto-generated certificate. Restart server to apply."
+        else "Switched to auto-generated certificate."
+      }
+    )
+  }
+
+  fun setTlsValidityDays(days: Int, onResult: (String) -> Unit) {
+    prefs.setTlsValidityDays(days)
+    val updated = prefs.load()
+    _uiState.update { it.copy(settings = updated) }
+    onResult("Auto-certificate validity set to $days days for future renewals.")
+  }
+
+  fun regenerateAutoCertificate(onResult: (String) -> Unit) {
+    if (_uiState.value.tlsBusy) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(tlsBusy = true) }
+      val result =
+        withContext(Dispatchers.IO) {
+          val ips = NetworkUtils.getLocalIpv4Addresses(appContext)
+          TlsCertificateManager.generateSelfSignedCertificate(
+            context = appContext,
+            validityDays = prefs.getTlsValidityDays(),
+            sanHosts = ips,
+          )
+        }
+      val info = TlsCertificateManager.inspect(appContext, prefs.getTlsMode())
+      val runningHttps =
+        _uiState.value.runtime.status == ServerStatus.RUNNING &&
+          _uiState.value.runtime.httpsActive &&
+          prefs.getTlsMode() == ServerPreferences.TLS_MODE_AUTO
+      _uiState.update {
+        it.copy(
+          tlsBusy = false,
+          tlsInfo = info,
+          tlsRestartRequired = it.tlsRestartRequired || (runningHttps && result is TlsOperationResult.Success),
+        )
+      }
+      val msg =
+        when (result) {
+          is TlsOperationResult.Success ->
+            if (runningHttps) "${result.message} Restart server to apply." else result.message
+          is TlsOperationResult.Error -> result.message
+        }
+      onResult(msg)
+    }
+  }
+
+  fun clearAutoCertificate(onResult: (String) -> Unit) {
+    viewModelScope.launch {
+      _uiState.update { it.copy(tlsBusy = true) }
+      val result = withContext(Dispatchers.IO) { TlsCertificateManager.clearAutoCertificate(appContext) }
+      val info = TlsCertificateManager.inspect(appContext, prefs.getTlsMode())
+      val runningAutoHttps =
+        _uiState.value.runtime.status == ServerStatus.RUNNING &&
+          _uiState.value.runtime.httpsActive &&
+          prefs.getTlsMode() == ServerPreferences.TLS_MODE_AUTO
+      _uiState.update {
+        it.copy(
+          tlsBusy = false,
+          tlsInfo = info,
+          tlsRestartRequired = it.tlsRestartRequired || runningAutoHttps,
+        )
+      }
+      onResult((result as TlsOperationResult.Success).message)
+    }
+  }
+
+  fun importCustomCertificate(uri: Uri, onResult: (String) -> Unit) {
+    viewModelScope.launch {
+      _uiState.update { it.copy(tlsBusy = true) }
+      val result = withContext(Dispatchers.IO) { TlsCertificateManager.importCustomCertificateFromUri(appContext, uri) }
+      val info = TlsCertificateManager.inspect(appContext, prefs.getTlsMode())
+      val runningCustomHttps =
+        _uiState.value.runtime.status == ServerStatus.RUNNING &&
+          _uiState.value.runtime.httpsActive &&
+          prefs.getTlsMode() == ServerPreferences.TLS_MODE_CUSTOM
+      _uiState.update {
+        it.copy(
+          tlsBusy = false,
+          tlsInfo = info,
+          tlsRestartRequired = it.tlsRestartRequired || (runningCustomHttps && result is TlsOperationResult.Success),
+        )
+      }
+      onResult(
+        when (result) {
+          is TlsOperationResult.Success ->
+            if (runningCustomHttps) "${result.message} Restart server to apply." else result.message
+          is TlsOperationResult.Error -> result.message
+        }
+      )
+    }
+  }
+
+  fun importCustomPrivateKey(uri: Uri, onResult: (String) -> Unit) {
+    viewModelScope.launch {
+      _uiState.update { it.copy(tlsBusy = true) }
+      val result = withContext(Dispatchers.IO) { TlsCertificateManager.importCustomPrivateKeyFromUri(appContext, uri) }
+      val info = TlsCertificateManager.inspect(appContext, prefs.getTlsMode())
+      val runningCustomHttps =
+        _uiState.value.runtime.status == ServerStatus.RUNNING &&
+          _uiState.value.runtime.httpsActive &&
+          prefs.getTlsMode() == ServerPreferences.TLS_MODE_CUSTOM
+      _uiState.update {
+        it.copy(
+          tlsBusy = false,
+          tlsInfo = info,
+          tlsRestartRequired = it.tlsRestartRequired || (runningCustomHttps && result is TlsOperationResult.Success),
+        )
+      }
+      onResult(
+        when (result) {
+          is TlsOperationResult.Success ->
+            if (runningCustomHttps) "${result.message} Restart server to apply." else result.message
+          is TlsOperationResult.Error -> result.message
+        }
+      )
+    }
+  }
+
+  fun clearCustomCertificates(onResult: (String) -> Unit) {
+    viewModelScope.launch {
+      _uiState.update { it.copy(tlsBusy = true) }
+      val result = withContext(Dispatchers.IO) { TlsCertificateManager.clearCustomCertificates(appContext) }
+      val info = TlsCertificateManager.inspect(appContext, prefs.getTlsMode())
+      val runningCustomHttps =
+        _uiState.value.runtime.status == ServerStatus.RUNNING &&
+          _uiState.value.runtime.httpsActive &&
+          prefs.getTlsMode() == ServerPreferences.TLS_MODE_CUSTOM
+      _uiState.update {
+        it.copy(
+          tlsBusy = false,
+          tlsInfo = info,
+          tlsRestartRequired = it.tlsRestartRequired || runningCustomHttps,
+        )
+      }
+      onResult((result as TlsOperationResult.Success).message)
+    }
   }
 
   fun clearRecentCalls() {

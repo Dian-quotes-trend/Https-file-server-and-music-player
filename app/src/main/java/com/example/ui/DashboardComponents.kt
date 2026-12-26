@@ -249,7 +249,7 @@ fun ServerHeroCard(
                   text =
                     "Other interfaces: " +
                       uiState.discoveredIps.drop(1).joinToString(", ") {
-                        "http://$it:${uiState.settings.port}"
+                        "${uiState.activeDisplayScheme}://$it:${uiState.activeDisplayPort}"
                       },
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -345,7 +345,7 @@ fun ServerHeroCard(
 
             if (isRunning) {
               OutlinedButton(
-                onClick = { onOpenLocalBrowser("http://127.0.0.1:${runtime.port}") },
+                onClick = { onOpenLocalBrowser("${runtime.urlScheme}://127.0.0.1:${runtime.port}") },
                 modifier = Modifier.testTag("open_local_button"),
               ) {
                 Icon(
@@ -1090,8 +1090,11 @@ fun BootDiagnosticsCard(
       DiagnosticRow(
         label = "Start on Boot",
         value =
-          if (uiState.settings.startOnBoot) "Enabled (Port ${uiState.settings.port})"
-          else "Disabled",
+          if (uiState.settings.startOnBoot) {
+            "Enabled (${if (uiState.settings.httpsEnabled) "HTTPS ${uiState.settings.httpsPort}" else "HTTP ${uiState.settings.port}"})"
+          } else {
+            "Disabled"
+          },
         ok = uiState.settings.startOnBoot,
       )
       DiagnosticRow(
@@ -1103,7 +1106,7 @@ fun BootDiagnosticsCard(
       )
       DiagnosticRow(
         label = "Bound Socket",
-        value = "${uiState.settings.bindIp}:${uiState.settings.port}",
+        value = "${uiState.settings.bindIp}:${uiState.activeDisplayPort} (${uiState.activeDisplayScheme.uppercase()})",
         ok = isRunning,
       )
       DiagnosticRow(

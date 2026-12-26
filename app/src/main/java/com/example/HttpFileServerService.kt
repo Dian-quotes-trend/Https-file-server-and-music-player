@@ -47,6 +47,7 @@ import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.StorageVolumeRegistry
 import com.example.lanfilebox.TelemetryAndReportManager
 import com.example.lanfilebox.ThumbnailManager
+import com.example.lanfilebox.TlsCertificateManager
 import com.example.lanfilebox.WebUiTemplate
 import com.example.lanfilebox.whatsapp.WhatsAppProxyHandler
 import java.io.File
@@ -80,6 +81,16 @@ class HttpFileServerService : Service() {
         Intent(context, HttpFileServerService::class.java).apply {
           action = ACTION_START
           putExtra(EXTRA_STARTED_FROM_BOOT, true)
+        }
+      ContextCompat.startForegroundService(context, intent)
+    }
+
+    fun startFromHub(context: Context) {
+      val intent =
+        Intent(context, HttpFileServerService::class.java).apply {
+          action = ACTION_START
+          putExtra(EXTRA_STARTED_FROM_BOOT, false)
+          putExtra(FsiScheduler.EXTRA_STARTED_FROM_HUB, true)
         }
       ContextCompat.startForegroundService(context, intent)
     }
@@ -167,6 +178,7 @@ class HttpFileServerService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val fromBoot = intent?.getBooleanExtra(EXTRA_STARTED_FROM_BOOT, false) == true
+    val fromHub = intent?.getBooleanExtra(FsiScheduler.EXTRA_STARTED_FROM_HUB, false) == true
     when (intent?.action) {
       ACTION_STOP -> {
         stopServerAndSelf(userStopped = true)
@@ -175,7 +187,7 @@ class HttpFileServerService : Service() {
       ACTION_RESTART -> {
         startForegroundWithNotice(buildNotification("Restarting HTTP server…"))
         stopEngine()
-        startEngine("Restarted", fallbackToAllOnBindFailure = false)
+        startEngine("Restarted", fallbackToAllOnBindFailure = false, fromBoot = false, fromHub = fromHub)
       }
       ACTION_UPDATE_LOCKS -> {
         if (engine?.isActive() == true) {
@@ -191,9 +203,15 @@ class HttpFileServerService : Service() {
           }
         startForegroundWithNotice(buildNotification("Starting HTTP server…"))
         if (engine?.isActive() != true) {
-          startEngine(trigger, fallbackToAllOnBindFailure = fromBoot || intent?.action == null)
+          startEngine(
+            trigger,
+            fallbackToAllOnBindFailure = fromBoot || intent?.action == null,
+            fromBoot = fromBoot,
+            fromHub = fromHub,
+          )
         } else {
           refreshNetworkAndNotification()
+          FsiScheduler.onServerStarted(applicationContext, fromBoot = fromBoot, fromHub = fromHub)
         }
       }
     }
@@ -221,6 +239,7 @@ class HttpFileServerService : Service() {
         wakeLockHeld = false,
         wifiLockHeld = false,
         screenWakeLockHeld = false,
+        activeConnections = 0,
       )
     }
     super.onDestroy()
@@ -234,12 +253,19 @@ class HttpFileServerService : Service() {
     engine = null
   }
 
-  private fun startEngine(triggerLabel: String, fallbackToAllOnBindFailure: Boolean) {
+  private fun startEngine(
+    triggerLabel: String,
+    fallbackToAllOnBindFailure: Boolean,
+    fromBoot: Boolean = false,
+    fromHub: Boolean = false,
+  ) {
     stopEngine()
     val rootDir = prefs.getRootDirectory()
     StorageVolumeRegistry.init(applicationContext)
     StorageVolumeRegistry.refresh(applicationContext, rootDir)
-    val port = prefs.getPort()
+    val useHttps = prefs.isHttpsEnabled()
+    val port = if (useHttps) prefs.getHttpsPort() else prefs.getPort()
+    val scheme = if (useHttps) "https" else "http"
     val configuredBindIp = prefs.getBindIp()
     val ips = NetworkUtils.getLocalIpv4Addresses(this)
     val initialPrimaryIp = resolveDisplayIp(configuredBindIp, ips)
@@ -254,8 +280,37 @@ class HttpFileServerService : Service() {
         lastStartTrigger = triggerLabel,
         errorMessage = null,
         stoppedByUser = false,
+        httpsActive = useHttps,
       )
     }
+
+    val sslContext =
+      if (useHttps) {
+        try {
+          TlsCertificateManager.prepareServerSslContext(
+            context = applicationContext,
+            mode = prefs.getTlsMode(),
+            validityDays = prefs.getTlsValidityDays(),
+            sanHosts = ips,
+          ).sslContext
+        } catch (tlsEx: Exception) {
+          // Never log private key material or silently downgrade HTTPS to HTTP.
+          handleStartFailure(
+            bindIp = configuredBindIp,
+            port = port,
+            ips = ips,
+            primaryIp = initialPrimaryIp,
+            triggerLabel = triggerLabel,
+            e = tlsEx,
+            httpsActive = true,
+            customMessage =
+              "HTTPS could not start: ${tlsEx.message ?: "TLS certificate error"}. Fix TLS settings or turn HTTPS off.",
+          )
+          return
+        }
+      } else {
+        null
+      }
 
     fun createEngineForBindIp(targetBindIp: String): FileServerEngine {
       return FileServerEngine(
@@ -319,8 +374,19 @@ class HttpFileServerService : Service() {
           }
         },
         bindAddress = targetBindIp,
-        onRequestCompleted = { method, path, statusCode, bytesSent ->
-          ServerRuntimeBus.recordRequest(method, path, statusCode, bytesSent)
+        onRequestCompleted = { _, _, _, _ -> },
+        onActiveConnectionsChanged = { activeCount ->
+          ServerRuntimeBus.setActiveConnections(activeCount)
+        },
+        onClientRequestCompleted = { clientIp, userAgent, method, path, statusCode, bytesSent ->
+          ServerRuntimeBus.recordRequest(
+            method = method,
+            path = path,
+            statusCode = statusCode,
+            bytesSent = bytesSent,
+            clientIp = clientIp,
+            userAgent = userAgent,
+          )
         },
         onThumbnailGet = { relPath ->
           val target = resolveSafeTarget(rootDir, relPath)
@@ -643,6 +709,7 @@ class HttpFileServerService : Service() {
           WhatsAppProxyHandler.streamMedia(applicationContext, relPath, out)
         },
         pinAuthenticator = pinAuthenticator,
+        sslContext = sslContext,
       )
     }
 
@@ -660,11 +727,11 @@ class HttpFileServerService : Service() {
           candidateEngine.start()
         } catch (secondEx: Exception) {
           candidateEngine.stop()
-          handleStartFailure(effectiveBindIp, port, ips, initialPrimaryIp, triggerLabel, secondEx)
+          handleStartFailure(effectiveBindIp, port, ips, initialPrimaryIp, triggerLabel, secondEx, httpsActive = useHttps)
           return
         }
       } else {
-        handleStartFailure(configuredBindIp, port, ips, initialPrimaryIp, triggerLabel, firstEx)
+        handleStartFailure(configuredBindIp, port, ips, initialPrimaryIp, triggerLabel, firstEx, httpsActive = useHttps)
         return
       }
     }
@@ -674,7 +741,7 @@ class HttpFileServerService : Service() {
     applyPowerAndWifiLocks()
     registerNetworkWatcher()
     registerBatteryWatcher()
-    val url = "http://$activePrimaryIp:$port"
+    val url = "$scheme://$activePrimaryIp:$port"
     updateNotification("Serving at $url")
     ServerRuntimeBus.update {
       it.copy(
@@ -687,10 +754,12 @@ class HttpFileServerService : Service() {
         lastStartTrigger = triggerLabel,
         errorMessage = null,
         stoppedByUser = false,
+        httpsActive = useHttps,
       )
     }
     addressAnnouncer.start { ServerRuntimeBus.state.value.primaryUrl }
     runCatching { TelemetryAndReportManager.recordServerStart(applicationContext) }
+    FsiScheduler.onServerStarted(applicationContext, fromBoot = fromBoot, fromHub = fromHub)
   }
 
   private fun handleStartFailure(
@@ -700,13 +769,16 @@ class HttpFileServerService : Service() {
     primaryIp: String,
     triggerLabel: String,
     e: Exception,
+    httpsActive: Boolean = false,
+    customMessage: String? = null,
   ) {
     engine = null
     addressAnnouncer.stop()
     unregisterNetworkWatcher()
-    Log.e(TAG, "Failed to bind $bindIp:$port", e)
+    Log.e(TAG, "Failed to start ${if (httpsActive) "HTTPS" else "HTTP"} on $bindIp:$port", e)
     releaseLocks()
-    val message = "Cannot bind $bindIp:$port (${e.message ?: "address or port unavailable"})"
+    val message =
+      customMessage ?: "Cannot bind $bindIp:$port (${e.message ?: "address or port unavailable"})"
     ServerRuntimeBus.update {
       it.copy(
         status = ServerStatus.ERROR,
@@ -720,6 +792,7 @@ class HttpFileServerService : Service() {
         wakeLockHeld = false,
         wifiLockHeld = false,
         screenWakeLockHeld = false,
+        httpsActive = httpsActive,
       )
     }
     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1141,6 +1214,11 @@ class HttpFileServerService : Service() {
     obj.put("releaseChannel", if (BuildConfig.DEBUG) "debug" else "production")
     obj.put("status", runtime.status.name)
     obj.put("port", runtime.port)
+    obj.put("scheme", runtime.urlScheme)
+    obj.put("httpsActive", runtime.httpsActive)
+    obj.put("httpsEnabled", prefs.isHttpsEnabled())
+    obj.put("httpsPort", prefs.getHttpsPort())
+    obj.put("tlsMode", prefs.getTlsMode())
     obj.put("primaryUrl", runtime.primaryUrl)
     obj.put("requestsHandled", runtime.requestsHandled)
     obj.put("bytesServed", runtime.bytesServed)
@@ -1561,19 +1639,26 @@ class HttpFileServerService : Service() {
   }
 
   private fun refreshNetworkAndNotification() {
-    val port = prefs.getPort()
-    val bindIp = ServerRuntimeBus.state.value.bindIp
+    val current = ServerRuntimeBus.state.value
+    val useHttps = current.httpsActive
+    val activePort =
+      if (current.status == ServerStatus.RUNNING) current.port
+      else if (useHttps) prefs.getHttpsPort()
+      else prefs.getPort()
+    val scheme = if (useHttps) "https" else "http"
+    val bindIp = current.bindIp
     val ips = NetworkUtils.getLocalIpv4Addresses(this)
     val primaryIp = resolveDisplayIp(bindIp, ips)
     applyPowerAndWifiLocks()
-    updateNotification("Serving at http://$primaryIp:$port")
+    updateNotification("Serving at $scheme://$primaryIp:$activePort")
     ServerRuntimeBus.update {
       it.copy(
         status = ServerStatus.RUNNING,
-        port = port,
+        port = activePort,
         bindIp = bindIp,
         ipAddresses = ips,
         primaryIp = primaryIp,
+        httpsActive = useHttps,
       )
     }
   }
@@ -1597,6 +1682,7 @@ class HttpFileServerService : Service() {
         wakeLockHeld = false,
         wifiLockHeld = false,
         screenWakeLockHeld = false,
+        activeConnections = 0,
         errorMessage = null,
         stoppedByUser = userStopped,
       )

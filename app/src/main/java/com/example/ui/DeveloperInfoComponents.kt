@@ -18,10 +18,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.BugReport
-import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
@@ -114,7 +114,7 @@ fun DeveloperContactCard(
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
       ContactActionRow(
-        icon = Icons.Outlined.Chat,
+        icon = Icons.AutoMirrored.Outlined.Chat,
         label = stringResource(R.string.label_whatsapp),
         value = DeveloperInfo.WHATSAPP_DISPLAY,
         rowTestTag = "contact_whatsapp_row",
@@ -725,7 +725,7 @@ fun BugReportDialog(
               Modifier.weight(1f).heightIn(min = 48.dp).testTag("bug_report_whatsapp_btn"),
           ) {
             Icon(
-              imageVector = Icons.Outlined.Chat,
+              imageVector = Icons.AutoMirrored.Outlined.Chat,
               contentDescription = stringResource(R.string.action_send_whatsapp),
               modifier = Modifier.size(16.dp),
             )

@@ -1,0 +1,1819 @@
+package com.example
+
+import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.net.http.SslError
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.AccessAlarm
+import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.BatteryStd
+import androidx.compose.material.icons.outlined.BrightnessHigh
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.FlashlightOff
+import androidx.compose.material.icons.outlined.FlashlightOn
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.ScreenLockPortrait
+import androidx.compose.material.icons.outlined.SportsEsports
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Vibration
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.lanfilebox.HostAudioManager
+import com.example.lanfilebox.HostDisplayManager
+import com.example.lanfilebox.HostPlaybackState
+import com.example.lanfilebox.HostUtilitiesManager
+import com.example.ui.hub.HubClientsHistoryDialog
+import com.example.ui.hub.HubFsiRulesDialog
+import com.example.ui.hub.HubPinPromptDialog
+import com.example.ui.hub.HubQrCodeDialog
+import com.example.ui.hub.ServerHubChessScreen
+import com.example.ui.theme.ServerHubTheme
+import java.net.NetworkInterface
+import java.util.Locale
+import kotlinx.coroutines.delay
+
+/**
+ * Standalone full-screen lock-screen Server Hub.
+ * Renders a lightweight native Jetpack Compose status/control screen first with zero
+ * WebView allocation, and lazily creates the embedded ES5 Web UI WebView only when tapped.
+ */
+class ServerHubActivity : ComponentActivity() {
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    configureLockScreenWindow()
+    enableEdgeToEdge()
+    setContent {
+      ServerHubTheme {
+        ServerHubScreen(
+          onDismissAndClose = {
+            FsiScheduler.dismissCurrent(this)
+            finish()
+          },
+          onSnoozeAndClose = {
+            FsiScheduler.snooze(this)
+            finish()
+          },
+          onOpenMainDestination = { tab ->
+            openMainActivityWithUnlock(tab)
+          },
+        )
+      }
+    }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    FsiScheduler.isHubVisible = true
+  }
+
+  override fun onPause() {
+    FsiScheduler.isHubVisible = false
+    super.onPause()
+  }
+
+  @Suppress("DEPRECATION")
+  private fun configureLockScreenWindow() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+      setShowWhenLocked(true)
+      setTurnScreenOn(true)
+    } else {
+      window.addFlags(
+        WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+          WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+      )
+    }
+  }
+
+  private fun openMainActivityWithUnlock(tab: String) {
+    val launchMain = {
+      val intent =
+        Intent(this, MainActivity::class.java).apply {
+          flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+          putExtra(FsiScheduler.EXTRA_SKIP_HUB, true)
+          putExtra(FsiScheduler.EXTRA_OPEN_TAB, tab)
+        }
+      startActivity(intent)
+      finish()
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+      if (km?.isKeyguardLocked == true) {
+        km.requestDismissKeyguard(
+          this,
+          object : KeyguardManager.KeyguardDismissCallback() {
+            override fun onDismissSucceeded() {
+              launchMain()
+            }
+
+            override fun onDismissCancelled() {
+              // Stay on hub if user cancels unlock
+            }
+
+            override fun onDismissError() {
+              launchMain()
+            }
+          },
+        )
+        return
+      }
+    }
+    launchMain()
+  }
+}
+
+private data class NetworkDisplayInfo(
+  val title: String,
+  val subtitle: String,
+)
+
+private data class PendingProtectedAction(
+  val label: String,
+  val onAuthorized: () -> Unit,
+)
+
+@Composable
+private fun ServerHubScreen(
+  onDismissAndClose: () -> Unit,
+  onSnoozeAndClose: () -> Unit,
+  onOpenMainDestination: (String) -> Unit,
+) {
+  val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val prefs = remember(context) { ServerPreferences(context) }
+  val statsProvider = remember(context) { DeviceStatsProvider(context) }
+
+  val runtime by ServerRuntimeBus.state.collectAsStateWithLifecycle()
+  val audioState by HostAudioManager.statusState.collectAsStateWithLifecycle()
+  val utilityState by HostUtilitiesManager.statusState.collectAsStateWithLifecycle()
+
+  var stats by remember { mutableStateOf(statsProvider.getStats(prefs.getRootDirectory())) }
+  var networkInfo by remember { mutableStateOf(readNetworkDisplayInfo(context, stats)) }
+  var displayStatus by remember { mutableStateOf(HostDisplayManager.getStatus(context)) }
+  var fsiRules by remember { mutableStateOf(FsiScheduler.getRules(context)) }
+  var pauseReason by remember { mutableStateOf(FsiScheduler.getCurrentPauseReason(context)) }
+  var selectedInterval by remember { mutableIntStateOf(fsiRules.intervalMinutes) }
+  var nextTriggerMs by remember { mutableLongStateOf(FsiScheduler.getNextTriggerTimeMs(context)) }
+  var canFullScreenIntent by remember { mutableStateOf(FsiScheduler.canUseFullScreenIntent(context)) }
+  var canExactAlarm by remember { mutableStateOf(FsiScheduler.canScheduleExactAlarms(context)) }
+  var copiedFeedback by remember { mutableStateOf(false) }
+  var quickControlNotice by remember { mutableStateOf<String?>(null) }
+  var showWebUi by remember { mutableStateOf(false) }
+  var showChess by remember { mutableStateOf(false) }
+  var showQrDialog by remember { mutableStateOf(false) }
+  var showClientsDialog by remember { mutableStateOf(false) }
+  var showRulesDialog by remember { mutableStateOf(false) }
+  var pendingPinAction by remember { mutableStateOf<PendingProtectedAction?>(null) }
+  var failedPinAttempts by remember { mutableIntStateOf(0) }
+  var pinLockoutUntilMs by remember { mutableLongStateOf(0L) }
+  var pinError by remember { mutableStateOf<String?>(null) }
+
+  fun refreshSnapshot() {
+    val latestStats = statsProvider.getStats(prefs.getRootDirectory())
+    stats = latestStats
+    networkInfo = readNetworkDisplayInfo(context, latestStats)
+    displayStatus = HostDisplayManager.getStatus(context)
+    val latestRules = FsiScheduler.getRules(context)
+    fsiRules = latestRules
+    selectedInterval = latestRules.intervalMinutes
+    pauseReason = FsiScheduler.getCurrentPauseReason(context)
+    nextTriggerMs = FsiScheduler.getNextTriggerTimeMs(context)
+    canFullScreenIntent = FsiScheduler.canUseFullScreenIntent(context)
+    canExactAlarm = FsiScheduler.canScheduleExactAlarms(context)
+    HostUtilitiesManager.refreshStatus(context)
+  }
+
+  DisposableEffect(lifecycleOwner) {
+    HostUtilitiesManager.init(context)
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        refreshSnapshot()
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  // Live lightweight polling only while hub is open and showing native view
+  LaunchedEffect(showWebUi, showChess) {
+    while (!showWebUi && !showChess) {
+      refreshSnapshot()
+      delay(3_000L)
+    }
+  }
+
+  LaunchedEffect(copiedFeedback) {
+    if (copiedFeedback) {
+      delay(2_000L)
+      copiedFeedback = false
+    }
+  }
+
+  LaunchedEffect(quickControlNotice) {
+    if (quickControlNotice != null) {
+      delay(3_500L)
+      quickControlNotice = null
+    }
+  }
+
+  BackHandler(enabled = showWebUi || showChess) {
+    if (showWebUi) showWebUi = false
+    if (showChess) showChess = false
+  }
+
+  val isRunning = runtime.status == ServerStatus.RUNNING
+  val isStarting = runtime.status == ServerStatus.STARTING
+  val isHttps = if (isRunning) runtime.httpsActive else prefs.isHttpsEnabled()
+  val activeScheme = if (isHttps) "https" else "http"
+  val activePort =
+    when {
+      isRunning -> runtime.port
+      prefs.isHttpsEnabled() -> prefs.getHttpsPort()
+      else -> prefs.getPort()
+    }
+  val displayIp =
+    remember(runtime.primaryIp, runtime.status, stats.wifiConnected) {
+      when {
+        isRunning && runtime.primaryIp != "0.0.0.0" && runtime.primaryIp.isNotBlank() ->
+          runtime.primaryIp
+        else -> NetworkUtils.getPrimaryIpv4(context)
+      }
+    }
+  val activeLanUrl = "$activeScheme://$displayIp:$activePort/"
+  val loopbackWebUrl = "$activeScheme://127.0.0.1:$activePort/"
+
+  fun copyActiveAddress() {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    cm.setPrimaryClip(ClipData.newPlainText("LAN FileBox URL", activeLanUrl))
+    copiedFeedback = true
+  }
+
+  fun toggleServer() {
+    if (isRunning || isStarting) {
+      ServerRuntimeBus.update { it.copy(stoppedByUser = true) }
+      HttpFileServerService.stopService(context)
+    } else {
+      ServerRuntimeBus.update { it.copy(stoppedByUser = false) }
+      HttpFileServerService.startFromHub(context)
+    }
+  }
+
+  fun runSensitiveAction(label: String, action: () -> Unit) {
+    if (!prefs.isPinLockActive()) {
+      action()
+      return
+    }
+    pinError = null
+    pendingPinAction = PendingProtectedAction(label = label, onAuthorized = action)
+  }
+
+  fun openAuthorizedWebUi() {
+    if (prefs.isPinLockActive()) {
+      runCatching {
+        val token = prefs.createSessionToken()
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        val secureAttr = if (isHttps) "; Secure" else ""
+        cm.setCookie(loopbackWebUrl, "lanbox_auth=$token; Path=/; HttpOnly; SameSite=Lax$secureAttr")
+        cm.flush()
+      }
+    }
+    showWebUi = true
+  }
+
+  if (showChess) {
+    ServerHubChessScreen(onBackToHub = { showChess = false })
+    return
+  }
+
+  if (showWebUi) {
+    LazyEmbeddedWebUiPane(
+      isServerRunning = isRunning,
+      loopbackUrl = loopbackWebUrl,
+      onStartServer = ::toggleServer,
+      onBackToHub = { showWebUi = false },
+    )
+    return
+  }
+
+  Surface(
+    modifier = Modifier.fillMaxSize(),
+    color = MaterialTheme.colorScheme.background,
+  ) {
+    Box(
+      modifier =
+        Modifier.fillMaxSize()
+          .windowInsetsPadding(WindowInsets.safeDrawing),
+      contentAlignment = Alignment.TopCenter,
+    ) {
+      Column(
+        modifier =
+          Modifier.widthIn(max = 600.dp)
+            .fillMaxSize(),
+      ) {
+        // Scrollable body
+        Column(
+          modifier =
+            Modifier.weight(1f)
+              .verticalScroll(rememberScrollState())
+              .padding(horizontal = 16.dp, vertical = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+          HubTopHeader(
+            status = runtime.status,
+            onClose = onDismissAndClose,
+          )
+
+          ServerAddressCard(
+            url = activeLanUrl,
+            isRunning = isRunning,
+            isStarting = isStarting,
+            isHttps = isHttps,
+            copied = copiedFeedback,
+            onCopy = ::copyActiveAddress,
+            onShowQr = { runSensitiveAction("Show QR Code") { showQrDialog = true } },
+          )
+
+          // Android 14+ Permissions prompt banner (only when missing)
+          AnimatedVisibility(visible = !canFullScreenIntent || !canExactAlarm) {
+            PermissionWarningCard(
+              missingFullScreen = !canFullScreenIntent,
+              missingExactAlarm = !canExactAlarm,
+              onOpenFullScreenSettings = { FsiScheduler.openFullScreenIntentSettings(context) },
+              onOpenExactAlarmSettings = { FsiScheduler.openExactAlarmSettings(context) },
+            )
+          }
+
+          // Phone State 2x2 Grid (all real live telemetry)
+          Text(
+            text = "DEVICE & SERVER STATUS",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            letterSpacing = 1.2.sp,
+          )
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            HubStatCard(
+              modifier = Modifier.weight(1f).testTag("hub_stat_battery"),
+              icon =
+                if (stats.isCharging) Icons.Outlined.BatteryChargingFull
+                else Icons.Outlined.BatteryStd,
+              iconTint =
+                if (stats.isCharging) MaterialTheme.colorScheme.tertiary
+                else MaterialTheme.colorScheme.primary,
+              label = "Battery",
+              value = "${stats.batteryPercent}%",
+              sublabel =
+                buildString {
+                  append(if (stats.isCharging) "Charging" else "On battery")
+                  if (stats.batteryTempC > 0f) {
+                    append(" • ${String.format(Locale.US, "%.1f", stats.batteryTempC)}°C")
+                  }
+                },
+            )
+            HubStatCard(
+              modifier = Modifier.weight(1f).testTag("hub_stat_storage"),
+              icon = Icons.Outlined.Storage,
+              iconTint = MaterialTheme.colorScheme.primary,
+              label = "Storage Free",
+              value = DeviceStats.formatBytes(stats.freeBytes),
+              sublabel = "of ${DeviceStats.formatBytes(stats.totalBytes)} (${stats.usedPercent}% used)",
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            HubStatCard(
+              modifier = Modifier.weight(1f).testTag("hub_stat_network"),
+              icon = Icons.Outlined.Wifi,
+              iconTint =
+                if (stats.wifiConnected || networkInfo.title.contains("Hotspot"))
+                  MaterialTheme.colorScheme.tertiary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+              label = "Wi-Fi / Hotspot",
+              value = networkInfo.title,
+              sublabel = networkInfo.subtitle,
+            )
+            val activeClients = runtime.activeLanClientCount()
+            val totalSeenLan = runtime.clientHistory.count { !it.isLoopback }
+            val clientsValue = "$activeClients active"
+            val clientsSub =
+              if (isRunning) {
+                "${runtime.activeConnections} in-flight • ${runtime.requestsHandled} reqs"
+              } else {
+                "$totalSeenLan seen • Port $activePort"
+              }
+            HubStatCard(
+              modifier = Modifier.weight(1f).testTag("hub_stat_clients"),
+              icon = Icons.Outlined.Devices,
+              iconTint =
+                if (activeClients > 0) MaterialTheme.colorScheme.tertiary
+                else MaterialTheme.colorScheme.secondary,
+              label = stringResource(R.string.fsi_hub_clients),
+              value = clientsValue,
+              sublabel = clientsSub,
+              onClick = { runSensitiveAction("View LAN Clients") { showClientsDialog = true } },
+            )
+          }
+
+          // Quick Hardware Controls Row
+          Text(
+            text = "QUICK CONTROLS",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            letterSpacing = 1.2.sp,
+          )
+
+          QuickHardwareControlsRow(
+            torchOn = utilityState.torchOn,
+            torchSupported = utilityState.torchSupported,
+            ringerMode = utilityState.ringerMode,
+            keepAwake = utilityState.keepScreenAwake,
+            brightnessPercent = displayStatus.brightnessPercent,
+            autoBrightness = displayStatus.autoBrightness,
+            notice = quickControlNotice,
+            onToggleTorch = {
+              val (code, _) = HostUtilitiesManager.toggleTorch(context)
+              if (code != 200) {
+                quickControlNotice =
+                  HostUtilitiesManager.statusState.value.lastError.ifBlank {
+                    "Flashlight unavailable on this device."
+                  }
+              }
+            },
+            onCycleRinger = {
+              val nextMode =
+                when (utilityState.ringerMode) {
+                  "normal" -> "vibrate"
+                  "vibrate" -> "silent"
+                  else -> "normal"
+                }
+              val (code, _) = HostUtilitiesManager.setRingerMode(context, nextMode)
+              if (code == 403) {
+                quickControlNotice = "Grant Do Not Disturb access to switch to Silent."
+                runCatching {
+                  context.startActivity(
+                    Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+                  )
+                }
+              } else if (code != 200) {
+                quickControlNotice =
+                  HostUtilitiesManager.statusState.value.lastError.ifBlank {
+                    "Could not change ringer mode."
+                  }
+              } else {
+                quickControlNotice = "Ringer: ${nextMode.replaceFirstChar { it.uppercaseChar() }}"
+              }
+            },
+            onToggleKeepAwake = {
+              val next = !utilityState.keepScreenAwake
+              HostUtilitiesManager.setKeepScreenAwake(context, next)
+              quickControlNotice = if (next) "Screen awake lock ON" else "Screen awake lock OFF"
+            },
+            onCycleBrightness = {
+              if (!HostDisplayManager.canWriteSettings(context)) {
+                quickControlNotice = "Allow Modify System Settings to adjust brightness."
+                runCatching {
+                  context.startActivity(
+                    Intent(
+                      Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                      Uri.parse("package:${context.packageName}"),
+                    )
+                  )
+                }
+              } else {
+                val nextPct =
+                  when {
+                    displayStatus.brightnessPercent < 35 -> 50
+                    displayStatus.brightnessPercent < 80 -> 90
+                    else -> 20
+                  }
+                val (code, _) = HostDisplayManager.setBrightness(context, nextPct, auto = false)
+                displayStatus = HostDisplayManager.getStatus(context)
+                quickControlNotice =
+                  if (code == 200) "Brightness set to $nextPct%" else "Failed to update brightness."
+              }
+            },
+          )
+
+          // Quick Actions
+          Text(
+            text = "QUICK ACTIONS",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            letterSpacing = 1.2.sp,
+          )
+
+          val isPlayingMusic = audioState.state == HostPlaybackState.PLAYING
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            HubActionTile(
+              modifier = Modifier.weight(1f).testTag("hub_action_play_chess"),
+              icon = Icons.Outlined.SportsEsports,
+              accentColor = MaterialTheme.colorScheme.primary,
+              title = stringResource(R.string.fsi_hub_play_chess),
+              subtitle = "Offline • AI or 2P",
+              contentDescription = stringResource(R.string.cd_hub_play_chess),
+              onClick = { showChess = true },
+            )
+            HubActionTile(
+              modifier = Modifier.weight(1f).testTag("hub_action_play_music"),
+              icon = if (isPlayingMusic) Icons.Outlined.Pause else Icons.Outlined.MusicNote,
+              accentColor = MaterialTheme.colorScheme.secondary,
+              title = stringResource(R.string.fsi_hub_play_music),
+              subtitle =
+                when {
+                  isPlayingMusic && audioState.trackName.isNotBlank() -> audioState.trackName
+                  isPlayingMusic -> "Playing • Tap to pause"
+                  audioState.state == HostPlaybackState.PAUSED -> "Paused • Tap to resume"
+                  else -> "Toggle host audio"
+                },
+              contentDescription = stringResource(R.string.cd_hub_play_music),
+              onClick = {
+                val rootDir = prefs.getRootDirectory()
+                HostAudioManager.toggle(context, rootDir, rootDir)
+              },
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            HubActionTile(
+              modifier = Modifier.weight(1f).testTag("hub_action_browse_files"),
+              icon = Icons.Outlined.FolderOpen,
+              accentColor = MaterialTheme.colorScheme.primary,
+              title = stringResource(R.string.fsi_hub_browse_files),
+              subtitle = "Open LAN FileBox app",
+              contentDescription = stringResource(R.string.cd_hub_browse_files),
+              onClick = {
+                runSensitiveAction("Browse Files") {
+                  onOpenMainDestination(FsiScheduler.TAB_OVERVIEW)
+                }
+              },
+            )
+            HubActionTile(
+              modifier = Modifier.weight(1f).testTag("hub_action_toggle_server"),
+              icon = Icons.Outlined.PowerSettingsNew,
+              accentColor =
+                if (isRunning || isStarting) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.tertiary,
+              title =
+                when {
+                  isRunning -> "Stop Server"
+                  isStarting -> "Starting…"
+                  else -> "Start Server"
+                },
+              subtitle =
+                if (isRunning) "Stop foreground service" else "Serve local files now",
+              contentDescription = stringResource(R.string.cd_hub_toggle_server),
+              onClick = {
+                val label = if (isRunning || isStarting) "Stop Server" else "Start Server"
+                runSensitiveAction(label) { toggleServer() }
+              },
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            HubActionTile(
+              modifier = Modifier.weight(1f).testTag("hub_action_audio_controls"),
+              icon = Icons.Outlined.Tune,
+              accentColor = MaterialTheme.colorScheme.secondary,
+              title = stringResource(R.string.fsi_hub_audio_controls),
+              subtitle = "Queue, seek & volume",
+              contentDescription = stringResource(R.string.cd_hub_audio_controls),
+              onClick = {
+                runSensitiveAction("Audio Controls") {
+                  onOpenMainDestination(FsiScheduler.TAB_CONTROLS_AUDIO)
+                }
+              },
+            )
+            HubActionTile(
+              modifier = Modifier.weight(1f).testTag("hub_action_whatsapp"),
+              icon = Icons.AutoMirrored.Outlined.Chat,
+              accentColor = MaterialTheme.colorScheme.tertiary,
+              title = stringResource(R.string.fsi_hub_whatsapp),
+              subtitle = "Local bridge controls",
+              contentDescription = stringResource(R.string.cd_hub_whatsapp),
+              onClick = {
+                runSensitiveAction("WhatsApp") {
+                  onOpenMainDestination(FsiScheduler.TAB_WHATSAPP)
+                }
+              },
+            )
+          }
+
+          HubActionTile(
+            modifier = Modifier.fillMaxWidth().testTag("hub_action_open_web_ui"),
+            icon = Icons.Outlined.Language,
+            accentColor = MaterialTheme.colorScheme.primary,
+            title = stringResource(R.string.fsi_hub_open_web_ui),
+            subtitle = "Lazy embedded browser at $loopbackWebUrl",
+            contentDescription = stringResource(R.string.cd_hub_open_web_ui),
+            highlighted = true,
+            onClick = { runSensitiveAction("Open ES5 Web UI") { openAuthorizedWebUi() } },
+          )
+        }
+
+        // Fixed Bottom FSI Controls Bar
+        FsiControlsBar(
+          selectedIntervalMinutes = selectedInterval,
+          nextTriggerMs = nextTriggerMs,
+          exactAlarmGranted = canExactAlarm,
+          pauseReason = pauseReason,
+          onSelectInterval = { minutes ->
+            selectedInterval = minutes
+            nextTriggerMs = FsiScheduler.setIntervalMinutes(context, minutes)
+            fsiRules = FsiScheduler.getRules(context)
+            pauseReason = FsiScheduler.getCurrentPauseReason(context)
+          },
+          onOpenRules = { runSensitiveAction("FSI Reminder Rules") { showRulesDialog = true } },
+          onDismiss = onDismissAndClose,
+          onSnooze = onSnoozeAndClose,
+        )
+      }
+    }
+  }
+
+  if (showQrDialog) {
+    HubQrCodeDialog(
+      url = activeLanUrl,
+      isHttps = isHttps,
+      copied = copiedFeedback,
+      onCopy = ::copyActiveAddress,
+      onDismiss = { showQrDialog = false },
+    )
+  }
+
+  if (showClientsDialog) {
+    HubClientsHistoryDialog(
+      activeConnections = runtime.activeConnections,
+      clients = runtime.clientHistory,
+      onClearHistory = { ServerRuntimeBus.clearClientHistory() },
+      onDismiss = { showClientsDialog = false },
+    )
+  }
+
+  if (showRulesDialog) {
+    HubFsiRulesDialog(
+      rules = fsiRules,
+      pauseReason = pauseReason,
+      onSaveQuietHours = { enabled, sh, sm, eh, em ->
+        FsiScheduler.setQuietHours(context, enabled, sh, sm, eh, em)
+        fsiRules = FsiScheduler.getRules(context)
+        pauseReason = FsiScheduler.getCurrentPauseReason(context)
+      },
+      onSaveBatteryPause = { enabled, threshold ->
+        FsiScheduler.setBatteryPause(context, enabled, threshold)
+        fsiRules = FsiScheduler.getRules(context)
+        pauseReason = FsiScheduler.getCurrentPauseReason(context)
+      },
+      onDismiss = { showRulesDialog = false },
+    )
+  }
+
+  val pending = pendingPinAction
+  if (pending != null) {
+    HubPinPromptDialog(
+      actionLabel = pending.label,
+      errorMessage = pinError,
+      onVerify = { candidate ->
+        val now = System.currentTimeMillis()
+        if (now < pinLockoutUntilMs) {
+          val remainSec = ((pinLockoutUntilMs - now + 999L) / 1000L).toInt().coerceAtLeast(1)
+          pinError = "Too many failed attempts. Try again in ${remainSec}s."
+          return@HubPinPromptDialog
+        }
+        if (prefs.verifyPinCode(candidate)) {
+          failedPinAttempts = 0
+          pinLockoutUntilMs = 0L
+          pinError = null
+          pendingPinAction = null
+          pending.onAuthorized()
+        } else {
+          failedPinAttempts += 1
+          if (failedPinAttempts >= 5) {
+            pinLockoutUntilMs = now + 30_000L
+            failedPinAttempts = 0
+            pinError = "Too many failed attempts. Locked for 30s."
+          } else {
+            val left = 5 - failedPinAttempts
+            pinError = "Incorrect PIN. $left attempt${if (left == 1) "" else "s"} remaining."
+          }
+        }
+      },
+      onDismiss = {
+        pinError = null
+        pendingPinAction = null
+      },
+    )
+  }
+}
+
+@Composable
+private fun HubTopHeader(
+  status: ServerStatus,
+  onClose: () -> Unit,
+) {
+  val infiniteTransition = rememberInfiniteTransition(label = "hubStatusPulse")
+  val pulseAlpha by
+    infiniteTransition.animateFloat(
+      initialValue = 1f,
+      targetValue = 0.35f,
+      animationSpec =
+        infiniteRepeatable(
+          animation = tween(durationMillis = 1000, easing = FastOutSlowInEasing),
+          repeatMode = RepeatMode.Reverse,
+        ),
+      label = "pulseAlpha",
+    )
+
+  val (badgeText, badgeColor) =
+    when (status) {
+      ServerStatus.RUNNING -> stringResource(R.string.fsi_hub_running) to MaterialTheme.colorScheme.primary
+      ServerStatus.STARTING -> stringResource(R.string.fsi_hub_starting) to MaterialTheme.colorScheme.secondary
+      ServerStatus.ERROR -> stringResource(R.string.fsi_hub_error) to MaterialTheme.colorScheme.error
+      ServerStatus.STOPPED -> stringResource(R.string.fsi_hub_stopped) to MaterialTheme.colorScheme.error
+    }
+
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.SpaceBetween,
+  ) {
+    Row(
+      modifier = Modifier.weight(1f),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.size(44.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Outlined.AccessAlarm,
+            contentDescription = stringResource(R.string.cd_hub_alarm_icon),
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(24.dp),
+          )
+        }
+      }
+      Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = stringResource(R.string.fsi_hub_title),
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onBackground,
+          letterSpacing = 0.8.sp,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.testTag("hub_status_badge"),
+        ) {
+          Box(
+            modifier =
+              Modifier.size(8.dp)
+                .alpha(if (status == ServerStatus.RUNNING || status == ServerStatus.STARTING) pulseAlpha else 1f)
+                .clip(CircleShape)
+                .background(badgeColor),
+          )
+          Text(
+            text = badgeText,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = badgeColor,
+          )
+        }
+      }
+    }
+
+    IconButton(
+      onClick = onClose,
+      modifier = Modifier.testTag("hub_header_close_button"),
+    ) {
+      Icon(
+        imageVector = Icons.Outlined.Close,
+        contentDescription = stringResource(R.string.cd_hub_close),
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+  }
+}
+
+@Composable
+private fun ServerAddressCard(
+  url: String,
+  isRunning: Boolean,
+  isStarting: Boolean,
+  isHttps: Boolean,
+  copied: Boolean,
+  onCopy: () -> Unit,
+  onShowQr: () -> Unit,
+) {
+  Surface(
+    modifier =
+      Modifier.fillMaxWidth()
+        .heightIn(min = 48.dp)
+        .clip(RoundedCornerShape(18.dp))
+        .clickable(onClick = onCopy)
+        .testTag("hub_server_address_card"),
+    shape = RoundedCornerShape(18.dp),
+    color = MaterialTheme.colorScheme.surface,
+    border =
+      BorderStroke(
+        width = 1.dp,
+        color =
+          if (isRunning) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+          else MaterialTheme.colorScheme.outline,
+      ),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+      Column(
+        modifier = Modifier.weight(1f),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text(
+            text = "ACTIVE SERVER ADDRESS",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            letterSpacing = 0.9.sp,
+          )
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color =
+              if (isHttps) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)
+              else MaterialTheme.colorScheme.surfaceVariant,
+          ) {
+            Text(
+              text = if (isHttps) "HTTPS TLS" else "HTTP",
+              style = MaterialTheme.typography.labelSmall,
+              color =
+                if (isHttps) MaterialTheme.colorScheme.tertiary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+          }
+        }
+        Text(
+          text = url,
+          style = MaterialTheme.typography.titleMedium,
+          fontFamily = FontFamily.Monospace,
+          fontWeight = FontWeight.Bold,
+          color =
+            if (isRunning) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.testTag("hub_server_address_text"),
+        )
+        Text(
+          text =
+            when {
+              copied -> "Copied to clipboard"
+              isRunning -> "Tap card to copy LAN URL"
+              isStarting -> "Server is starting…"
+              else -> "Server stopped — tap Start Server"
+            },
+          style = MaterialTheme.typography.bodySmall,
+          color =
+            if (copied) MaterialTheme.colorScheme.tertiary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Spacer(modifier = Modifier.width(6.dp))
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.surfaceContainerHigh,
+          modifier =
+            Modifier.size(48.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .clickable(onClick = onShowQr)
+              .testTag("hub_qr_button"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = Icons.Outlined.QrCode2,
+              contentDescription = stringResource(R.string.cd_hub_qr_code),
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(22.dp),
+            )
+          }
+        }
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color =
+            if (copied) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.18f)
+            else MaterialTheme.colorScheme.primaryContainer,
+          modifier =
+            Modifier.size(48.dp)
+              .clip(RoundedCornerShape(12.dp))
+              .clickable(onClick = onCopy)
+              .testTag("hub_copy_button"),
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(
+              imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+              contentDescription = stringResource(R.string.cd_hub_copy_address),
+              tint =
+                if (copied) MaterialTheme.colorScheme.tertiary
+                else MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(20.dp),
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun PermissionWarningCard(
+  missingFullScreen: Boolean,
+  missingExactAlarm: Boolean,
+  onOpenFullScreenSettings: () -> Unit,
+  onOpenExactAlarmSettings: () -> Unit,
+) {
+  Surface(
+    modifier = Modifier.fillMaxWidth().testTag("hub_permission_warning_card"),
+    shape = RoundedCornerShape(14.dp),
+    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.WarningAmber,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.error,
+          modifier = Modifier.size(20.dp),
+        )
+        Text(
+          text = "Android 14+ Reminder Permissions Needed",
+          style = MaterialTheme.typography.labelLarge,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+      Text(
+        text = "Fallback heads-up notifications and inexact alarms are active until granted.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if (missingFullScreen) {
+          OutlinedButton(
+            onClick = onOpenFullScreenSettings,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_perm_fsi_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.NotificationsActive,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Full-Screen", maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+        }
+        if (missingExactAlarm) {
+          OutlinedButton(
+            onClick = onOpenExactAlarmSettings,
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_perm_alarm_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Schedule,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Exact Alarm", maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun HubStatCard(
+  modifier: Modifier = Modifier,
+  icon: ImageVector,
+  iconTint: Color,
+  label: String,
+  value: String,
+  sublabel: String,
+  onClick: (() -> Unit)? = null,
+) {
+  Surface(
+    modifier =
+      modifier.let { base ->
+        if (onClick != null) {
+          base.heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)
+        } else {
+          base
+        }
+      },
+    shape = RoundedCornerShape(16.dp),
+    color = MaterialTheme.colorScheme.surface,
+    border =
+      BorderStroke(
+        width = 1.dp,
+        color =
+          if (onClick != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+          else MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+      ),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Icon(
+          imageVector = icon,
+          contentDescription = if (onClick != null) stringResource(R.string.cd_hub_clients) else null,
+          tint = iconTint,
+          modifier = Modifier.size(18.dp),
+        )
+        Text(
+          text = label,
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Text(
+        text = value,
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Text(
+        text = sublabel,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@Composable
+private fun QuickHardwareControlsRow(
+  torchOn: Boolean,
+  torchSupported: Boolean,
+  ringerMode: String,
+  keepAwake: Boolean,
+  brightnessPercent: Int,
+  autoBrightness: Boolean,
+  notice: String?,
+  onToggleTorch: () -> Unit,
+  onCycleRinger: () -> Unit,
+  onToggleKeepAwake: () -> Unit,
+  onCycleBrightness: () -> Unit,
+) {
+  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      QuickControlChip(
+        modifier = Modifier.weight(1f).testTag("hub_quick_torch"),
+        icon = if (torchOn) Icons.Outlined.FlashlightOn else Icons.Outlined.FlashlightOff,
+        label = if (!torchSupported) "No Torch" else if (torchOn) "Torch On" else "Torch",
+        active = torchOn,
+        onClick = onToggleTorch,
+      )
+      val ringerIcon =
+        when (ringerMode) {
+          "silent" -> Icons.Outlined.NotificationsOff
+          "vibrate" -> Icons.Outlined.Vibration
+          else -> Icons.AutoMirrored.Outlined.VolumeUp
+        }
+      val ringerLabel =
+        when (ringerMode) {
+          "silent" -> "Silent"
+          "vibrate" -> "Vibrate"
+          else -> "Ring"
+        }
+      QuickControlChip(
+        modifier = Modifier.weight(1f).testTag("hub_quick_ringer"),
+        icon = ringerIcon,
+        label = ringerLabel,
+        active = ringerMode != "normal",
+        onClick = onCycleRinger,
+      )
+      QuickControlChip(
+        modifier = Modifier.weight(1f).testTag("hub_quick_awake"),
+        icon = Icons.Outlined.ScreenLockPortrait,
+        label = if (keepAwake) "Awake On" else "Awake",
+        active = keepAwake,
+        onClick = onToggleKeepAwake,
+      )
+      QuickControlChip(
+        modifier = Modifier.weight(1f).testTag("hub_quick_brightness"),
+        icon = Icons.Outlined.BrightnessHigh,
+        label = if (autoBrightness) "Auto" else "$brightnessPercent%",
+        active = brightnessPercent >= 80,
+        onClick = onCycleBrightness,
+      )
+    }
+    AnimatedVisibility(visible = !notice.isNullOrBlank()) {
+      Text(
+        text = notice.orEmpty(),
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(horizontal = 4.dp).testTag("hub_quick_control_notice"),
+      )
+    }
+  }
+}
+
+@Composable
+private fun QuickControlChip(
+  modifier: Modifier = Modifier,
+  icon: ImageVector,
+  label: String,
+  active: Boolean,
+  onClick: () -> Unit,
+) {
+  Surface(
+    modifier =
+      modifier
+        .heightIn(min = 52.dp)
+        .clip(RoundedCornerShape(14.dp))
+        .clickable(onClick = onClick),
+    shape = RoundedCornerShape(14.dp),
+    color =
+      if (active) MaterialTheme.colorScheme.primaryContainer
+      else MaterialTheme.colorScheme.surface,
+    border =
+      BorderStroke(
+        width = 1.dp,
+        color =
+          if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+          else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
+      ),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = label,
+        tint =
+          if (active) MaterialTheme.colorScheme.primary
+          else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(18.dp),
+      )
+      Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+        color =
+          if (active) MaterialTheme.colorScheme.onPrimaryContainer
+          else MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@Composable
+private fun HubActionTile(
+  modifier: Modifier = Modifier,
+  icon: ImageVector,
+  accentColor: Color,
+  title: String,
+  subtitle: String,
+  contentDescription: String,
+  highlighted: Boolean = false,
+  onClick: () -> Unit,
+) {
+  Surface(
+    modifier =
+      modifier
+        .heightIn(min = 84.dp)
+        .clip(RoundedCornerShape(16.dp))
+        .clickable(onClick = onClick),
+    shape = RoundedCornerShape(16.dp),
+    color =
+      if (highlighted) MaterialTheme.colorScheme.primaryContainer
+      else MaterialTheme.colorScheme.surface,
+    border =
+      BorderStroke(
+        width = 1.dp,
+        color =
+          if (highlighted) accentColor.copy(alpha = 0.7f)
+          else MaterialTheme.colorScheme.outline.copy(alpha = 0.8f),
+      ),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = contentDescription,
+        tint = accentColor,
+        modifier = Modifier.size(22.dp),
+      )
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+        color =
+          if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer
+          else MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.bodySmall,
+        color =
+          if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
+          else MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@Composable
+private fun FsiControlsBar(
+  selectedIntervalMinutes: Int,
+  nextTriggerMs: Long,
+  exactAlarmGranted: Boolean,
+  pauseReason: FsiScheduler.PauseReason,
+  onSelectInterval: (Int) -> Unit,
+  onOpenRules: () -> Unit,
+  onDismiss: () -> Unit,
+  onSnooze: () -> Unit,
+) {
+  val statusHint =
+    remember(selectedIntervalMinutes, nextTriggerMs, exactAlarmGranted, pauseReason) {
+      when (pauseReason) {
+        FsiScheduler.PauseReason.OFF -> "Reminders off"
+        FsiScheduler.PauseReason.QUIET_HOURS -> "Paused: Quiet Hours"
+        FsiScheduler.PauseReason.LOW_BATTERY -> "Paused: Low Battery"
+        FsiScheduler.PauseReason.NONE -> {
+          val mode = if (exactAlarmGranted) "exact" else "fallback"
+          if (nextTriggerMs > System.currentTimeMillis()) {
+            val remainMin =
+              ((nextTriggerMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+            "Active • next in ~${remainMin}m ($mode)"
+          } else {
+            "Active • ${selectedIntervalMinutes}m ($mode)"
+          }
+        }
+      }
+    }
+
+  val statusColor =
+    when (pauseReason) {
+      FsiScheduler.PauseReason.NONE -> MaterialTheme.colorScheme.tertiary
+      FsiScheduler.PauseReason.QUIET_HOURS,
+      FsiScheduler.PauseReason.LOW_BATTERY -> MaterialTheme.colorScheme.secondary
+      FsiScheduler.PauseReason.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+  Surface(
+    modifier = Modifier.fillMaxWidth().testTag("hub_fsi_controls_bar"),
+    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(
+          modifier = Modifier.weight(1f),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = statusColor.copy(alpha = 0.16f),
+            modifier = Modifier.testTag("hub_pause_status_pill"),
+          ) {
+            Text(
+              text = statusHint,
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = statusColor,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+          }
+        }
+        TextButton(
+          onClick = onOpenRules,
+          modifier = Modifier.heightIn(min = 48.dp).testTag("hub_rules_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Tune,
+            contentDescription = stringResource(R.string.cd_hub_rules),
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(stringResource(R.string.fsi_hub_rules), maxLines = 1)
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        FsiScheduler.VALID_INTERVALS_MINUTES.forEach { minutes ->
+          val selected = selectedIntervalMinutes == minutes
+          val label = FsiScheduler.formatIntervalLabel(minutes)
+          FilterChip(
+            selected = selected,
+            onClick = { onSelectInterval(minutes) },
+            label = { Text(label) },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("hub_interval_chip_$label"),
+            colors =
+              FilterChipDefaults.filterChipColors(
+                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                selectedLabelColor = MaterialTheme.colorScheme.primary,
+              ),
+          )
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        OutlinedButton(
+          onClick = onDismiss,
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_dismiss_button"),
+          shape = RoundedCornerShape(12.dp),
+        ) {
+          Text(stringResource(R.string.fsi_hub_dismiss), fontWeight = FontWeight.SemiBold)
+        }
+        Button(
+          onClick = onSnooze,
+          enabled = selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF,
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_snooze_button"),
+          shape = RoundedCornerShape(12.dp),
+          colors =
+            ButtonDefaults.buttonColors(
+              containerColor = MaterialTheme.colorScheme.primary,
+              contentColor = MaterialTheme.colorScheme.onPrimary,
+            ),
+        ) {
+          Text(
+            text =
+              if (selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF) {
+                "${stringResource(R.string.fsi_hub_snooze)} (${selectedIntervalMinutes}m)"
+              } else {
+                stringResource(R.string.fsi_hub_snooze)
+              },
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+    }
+  }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun LazyEmbeddedWebUiPane(
+  isServerRunning: Boolean,
+  loopbackUrl: String,
+  onStartServer: () -> Unit,
+  onBackToHub: () -> Unit,
+) {
+  var loadProgress by remember { mutableIntStateOf(0) }
+  var webViewRef by remember { mutableStateOf<WebView?>(null) }
+  var pendingFileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+
+  val fileChooserLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+      val callback = pendingFileChooserCallback
+      pendingFileChooserCallback = null
+      if (callback == null) return@rememberLauncherForActivityResult
+      val data = result.data
+      val uris =
+        if (result.resultCode == android.app.Activity.RESULT_OK && data != null) {
+          val clip = data.clipData
+          if (clip != null && clip.itemCount > 0) {
+            Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+          } else {
+            WebChromeClient.FileChooserParams.parseResult(result.resultCode, data)
+          }
+        } else {
+          null
+        }
+      callback.onReceiveValue(uris)
+    }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      pendingFileChooserCallback?.onReceiveValue(null)
+      pendingFileChooserCallback = null
+      webViewRef?.apply {
+        stopLoading()
+        destroy()
+      }
+      webViewRef = null
+    }
+  }
+
+  Surface(
+    modifier = Modifier.fillMaxSize(),
+    color = MaterialTheme.colorScheme.background,
+  ) {
+    Box(
+      modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+    ) {
+      if (!isServerRunning) {
+        Column(
+          modifier = Modifier.align(Alignment.Center).padding(24.dp).testTag("hub_webui_stopped_state"),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Language,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(44.dp),
+          )
+          Text(
+            text = "Local server is stopped",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground,
+          )
+          Text(
+            text = "Start the server to load the ES5 Web UI at $loopbackUrl",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Button(
+            onClick = onStartServer,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("hub_webui_start_server_button"),
+          ) {
+            Icon(imageVector = Icons.Outlined.PlayArrow, contentDescription = null)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(stringResource(R.string.action_start_server))
+          }
+          TextButton(
+            onClick = onBackToHub,
+            modifier = Modifier.heightIn(min = 48.dp),
+          ) {
+            Text(stringResource(R.string.fsi_hub_back_to_hub))
+          }
+        }
+      } else {
+        AndroidView(
+          modifier = Modifier.fillMaxSize().testTag("hub_embedded_webview"),
+          factory = { ctx ->
+            WebView(ctx).apply {
+              settings.javaScriptEnabled = true
+              settings.domStorageEnabled = true
+              settings.allowFileAccess = true
+              settings.allowContentAccess = true
+              settings.cacheMode = WebSettings.LOAD_DEFAULT
+              settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+              webChromeClient =
+                object : WebChromeClient() {
+                  override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    loadProgress = newProgress
+                  }
+
+                  override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?,
+                  ): Boolean {
+                    pendingFileChooserCallback?.onReceiveValue(null)
+                    pendingFileChooserCallback = filePathCallback
+                    val intent =
+                      runCatching { fileChooserParams?.createIntent() }.getOrNull()
+                        ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                          addCategory(Intent.CATEGORY_OPENABLE)
+                          type = "*/*"
+                        }
+                    return runCatching {
+                      fileChooserLauncher.launch(intent)
+                      true
+                    }.getOrElse {
+                      pendingFileChooserCallback = null
+                      filePathCallback?.onReceiveValue(null)
+                      false
+                    }
+                  }
+                }
+              webViewClient =
+                object : WebViewClient() {
+                  @SuppressLint("WebViewClientOnReceivedSslError")
+                  override fun onReceivedSslError(
+                    view: WebView?,
+                    handler: SslErrorHandler?,
+                    error: SslError?,
+                  ) {
+                    // Allow self-signed TLS for local loopback inside the embedded hub WebView.
+                    val host = runCatching { Uri.parse(error?.url).host?.lowercase() }.getOrNull()
+                    if (host == "127.0.0.1" || host == "localhost") {
+                      handler?.proceed()
+                    } else {
+                      handler?.cancel()
+                    }
+                  }
+                }
+              loadUrl(loopbackUrl)
+              webViewRef = this
+            }
+          },
+          update = { wv ->
+            if (wv.url.isNullOrBlank()) {
+              wv.loadUrl(loopbackUrl)
+            }
+          },
+        )
+
+        if (loadProgress in 1..99) {
+          LinearProgressIndicator(
+            progress = { loadProgress / 100f },
+            modifier = Modifier.fillMaxWidth().height(3.dp).align(Alignment.TopCenter),
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+      }
+
+      // Floating Back to Hub pill button
+      Surface(
+        modifier =
+          Modifier.align(Alignment.BottomEnd)
+            .padding(16.dp)
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .clickable(onClick = onBackToHub)
+            .testTag("hub_back_to_native_button"),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+        shadowElevation = 6.dp,
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+            contentDescription = stringResource(R.string.cd_hub_back_to_hub),
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = stringResource(R.string.fsi_hub_back_to_hub),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
+      }
+    }
+  }
+}
+
+@Suppress("DEPRECATION")
+private fun readNetworkDisplayInfo(context: Context, stats: DeviceStats): NetworkDisplayInfo {
+  val hotspotActive =
+    runCatching {
+      val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching false
+      ifaces.toList().any { iface ->
+        iface.isUp &&
+          !iface.isLoopback &&
+          (iface.name.startsWith("ap", ignoreCase = true) ||
+            iface.name.startsWith("softap", ignoreCase = true) ||
+            iface.name.startsWith("rndis", ignoreCase = true))
+      }
+    }.getOrDefault(false)
+
+  if (hotspotActive && !stats.wifiConnected) {
+    return NetworkDisplayInfo(
+      title = "Hotspot Active",
+      subtitle = "Serving on local AP",
+    )
+  }
+
+  if (!stats.wifiConnected) {
+    return NetworkDisplayInfo(
+      title = "Offline / Cellular",
+      subtitle = "Connect Wi-Fi or Hotspot",
+    )
+  }
+
+  var rawSsid: String? = null
+  runCatching {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && cm != null) {
+      val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+      if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+        rawSsid = (caps.transportInfo as? WifiInfo)?.ssid
+      }
+    }
+    val unknownSsid =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) WifiManager.UNKNOWN_SSID
+      else "<unknown ssid>"
+    if (rawSsid.isNullOrBlank() || rawSsid == unknownSsid || rawSsid == "<unknown ssid>") {
+      val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+      rawSsid = wm?.connectionInfo?.ssid
+    }
+  }
+
+  val unknownSsid =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) WifiManager.UNKNOWN_SSID
+    else "<unknown ssid>"
+  val cleanSsid =
+    rawSsid
+      ?.trim()
+      ?.removePrefix("\"")
+      ?.removeSuffix("\"")
+      ?.takeIf { it.isNotBlank() && it != "<unknown ssid>" && it != unknownSsid }
+
+  return if (cleanSsid != null) {
+    NetworkDisplayInfo(
+      title = cleanSsid,
+      subtitle = stats.formattedWifiSummary(),
+    )
+  } else {
+    NetworkDisplayInfo(
+      title = if (hotspotActive) "Wi-Fi + Hotspot" else "Wi-Fi Connected",
+      subtitle = stats.formattedWifiSummary(),
+    )
+  }
+}

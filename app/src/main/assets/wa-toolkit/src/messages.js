@@ -40,7 +40,8 @@ function classify(content, viewOnce) {
       media: {
         mimetype: x.mimetype || null, size: num(x.fileLength) || null, seconds: x.seconds || null,
         width: x.width || null, height: x.height || null, fileName: x.fileName || null,
-        animated: !!x.isAnimated || undefined, viewOnce: viewOnce || undefined, path: null,
+        animated: !!x.isAnimated || undefined, ptt: !!x.ptt || undefined, gif: !!x.gifPlayback || undefined,
+        viewOnce: viewOnce || undefined, path: null, url: null,
       },
     };
   }
@@ -62,6 +63,9 @@ function contextOf(content) {
   return null;
 }
 
+const STATUS_NAMES = { 0: 'error', 1: 'pending', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'played', ERROR: 'error', PENDING: 'pending', SERVER_ACK: 'sent', DELIVERY_ACK: 'delivered', READ: 'read', PLAYED: 'played' };
+const toMediaUrl = (rel) => (rel ? '/v1/media/' + String(rel).split('/').map(encodeURIComponent).join('/') : null);
+
 /** Who sent it. In a personal chat that is the other person, or us. */
 function senderOf(raw, own) {
   if (raw.key.fromMe) return own || null;
@@ -74,6 +78,7 @@ function normalize(raw, store, own) {
   const chat = store.canonical(raw.key.remoteJid);
   const fromJid = raw.key.fromMe ? (own || null) : chat;
   const ctx = contextOf(content);
+  const statusVal = raw.status != null ? (STATUS_NAMES[raw.status] || String(raw.status).toLowerCase()) : '';
   const out = {
     id: raw.key.id,
     chat,
@@ -84,6 +89,7 @@ function normalize(raw, store, own) {
     timestamp: tsOf(raw),
     type: c.type,
     text: c.text ?? '',
+    status: statusVal,
     viewOnce,
     deleted: !!raw._deleted,
     edited: !!raw._edited,
@@ -94,7 +100,11 @@ function normalize(raw, store, own) {
   if (c.options) out.options = c.options;
   if (c.type === 'reaction') { out.emoji = c.emoji; out.target = c.target; }
   if (c.type === 'unknown') out.kind = c.kind;
-  if (raw._mediaPath) out.media = { ...(out.media || {}), path: raw._mediaPath };
+  if (raw._mediaPath) out.media = { ...(out.media || {}), path: raw._mediaPath, url: toMediaUrl(raw._mediaPath) };
+  if (raw._reactions && typeof raw._reactions === 'object') {
+    const rx = Object.values(raw._reactions).filter((v) => v && v.emoji);
+    if (rx.length) out.reactions = rx;
+  }
   if (ctx?.stanzaId) out.quoted = { id: ctx.stanzaId, from: ctx.participant ? store.canonical(ctx.participant) : null };
   return out;
 }

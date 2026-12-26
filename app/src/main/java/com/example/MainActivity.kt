@@ -41,13 +41,13 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.Call
-import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Call
-import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Settings
@@ -99,6 +99,7 @@ import com.example.lanfilebox.StorageVolumeType
 import com.example.lanfilebox.TelemetryAndReportManager
 import com.example.lanfilebox.whatsapp.WhatsAppViewModel
 import com.example.ui.AboutReleaseCard
+import com.example.ui.BackupRestoreCard
 import com.example.ui.WhatsAppTabScreen
 import com.example.ui.BootDiagnosticsCard
 import com.example.ui.BrandFooter
@@ -130,6 +131,7 @@ import com.example.ui.ServicesStackSection
 import com.example.ui.SetupInstructionsCard
 import com.example.ui.StorageAccessBanner
 import com.example.ui.SubTabOption
+import com.example.ui.TlsSettingsCard
 import com.example.ui.UsageDiagnosticsConsentCard
 import com.example.ui.VersionProductionPill
 import com.example.ui.VitalsGridSection
@@ -168,8 +170,8 @@ private enum class AppTab(
   WHATSAPP(
     titleRes = R.string.nav_whatsapp,
     labelRes = R.string.nav_whatsapp,
-    selectedIcon = Icons.Filled.Chat,
-    unselectedIcon = Icons.Outlined.Chat,
+    selectedIcon = Icons.AutoMirrored.Filled.Chat,
+    unselectedIcon = Icons.AutoMirrored.Outlined.Chat,
     testTag = "nav_tab_whatsapp",
   ),
   SETTINGS(
@@ -210,16 +212,45 @@ class MainActivity : ComponentActivity() {
     ViewModelProvider.AndroidViewModelFactory(application)
   }
 
+  private val requestedHubTabState = mutableStateOf<String?>(null)
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     TelemetryAndReportManager.installCrashHandler(applicationContext)
     // Configure Firebase App Check with launch intent before any UI or Firebase calls.
     configureAppCheck(this, intent)
+    applyHubRouteIntent(intent)
     enableEdgeToEdge()
     setContent {
       LanFileBoxTheme {
-        LanFileBoxScreen(viewModel = viewModel, waViewModel = waViewModel)
+        LanFileBoxScreen(
+          viewModel = viewModel,
+          waViewModel = waViewModel,
+          requestedTabKey = requestedHubTabState.value,
+          onRequestedTabHandled = { requestedHubTabState.value = null },
+        )
       }
+    }
+    if (
+      savedInstanceState == null &&
+        intent?.getBooleanExtra(FsiScheduler.EXTRA_SKIP_HUB, false) != true &&
+        !intent.hasExtra(FsiScheduler.EXTRA_OPEN_TAB) &&
+        ServerPreferences(applicationContext).isOnboardingCompleted()
+    ) {
+      FsiScheduler.onMainActivityOpened(this)
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    applyHubRouteIntent(intent)
+  }
+
+  private fun applyHubRouteIntent(intent: Intent?) {
+    val tab = intent?.getStringExtra(FsiScheduler.EXTRA_OPEN_TAB)
+    if (!tab.isNullOrBlank()) {
+      requestedHubTabState.value = tab
     }
   }
 }
@@ -229,6 +260,8 @@ class MainActivity : ComponentActivity() {
 fun LanFileBoxScreen(
   viewModel: ServerViewModel,
   waViewModel: WhatsAppViewModel? = null,
+  requestedTabKey: String? = null,
+  onRequestedTabHandled: () -> Unit = {},
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val resolvedWaVm = waViewModel ?: run {
@@ -246,6 +279,28 @@ fun LanFileBoxScreen(
   var settingsSubTab by rememberSaveable { mutableStateOf(SettingsSubTab.SERVER) }
   var pendingSafVolume by remember { mutableStateOf<StorageVolumeInfo?>(null) }
   var dismissedSafPromptIds by remember { mutableStateOf(setOf<String>()) }
+
+  LaunchedEffect(requestedTabKey) {
+    if (!requestedTabKey.isNullOrBlank()) {
+      when (requestedTabKey) {
+        FsiScheduler.TAB_CONTROLS_AUDIO -> {
+          controlsSubTab = ControlsSubTab.AUDIO
+          currentTab = AppTab.CONTROLS
+        }
+        FsiScheduler.TAB_WHATSAPP -> {
+          currentTab = AppTab.WHATSAPP
+        }
+        FsiScheduler.TAB_SETTINGS_SERVER -> {
+          settingsSubTab = SettingsSubTab.SERVER
+          currentTab = AppTab.SETTINGS
+        }
+        else -> {
+          currentTab = AppTab.OVERVIEW
+        }
+      }
+      onRequestedTabHandled()
+    }
+  }
 
   val driveNeedingSaf =
     remember(uiState.storageVolumes) {
@@ -832,7 +887,7 @@ fun LanFileBoxScreen(
                     onOpenLocalBrowser = {
                       openLocalBrowser(
                         if (uiState.runtime.status == ServerStatus.RUNNING) {
-                          "http://127.0.0.1:${uiState.runtime.port}"
+                          "${uiState.runtime.urlScheme}://127.0.0.1:${uiState.runtime.port}"
                         } else {
                           uiState.activeDisplayUrl
                         }
@@ -1043,6 +1098,10 @@ fun LanFileBoxScreen(
               WhatsAppTabScreen(
                 uiState = waUiState,
                 viewModel = resolvedWaVm,
+                onOpenBackupSettings = {
+                  settingsSubTab = SettingsSubTab.SECURITY
+                  currentTab = AppTab.SETTINGS
+                },
               )
             }
 
@@ -1142,6 +1201,43 @@ fun LanFileBoxScreen(
                       }
                       SettingsSubTab.SECURITY -> {
                         item {
+                          TlsSettingsCard(
+                            uiState = uiState,
+                            onHttpsToggle = { enabled ->
+                              viewModel.setHttpsEnabled(enabled) { msg -> showToastMessage(msg) }
+                            },
+                            onHttpsPortChange = viewModel::onHttpsPortInputChanged,
+                            onApplyHttpsPort = {
+                              viewModel.applyHttpsPort { msg -> showToastMessage(msg) }
+                            },
+                            onSelectMode = { mode ->
+                              viewModel.setTlsMode(mode) { msg -> showToastMessage(msg) }
+                            },
+                            onSelectValidityDays = { days ->
+                              viewModel.setTlsValidityDays(days) { msg -> showToastMessage(msg) }
+                            },
+                            onRegenerateAutoCert = {
+                              viewModel.regenerateAutoCertificate { msg -> showToastMessage(msg) }
+                            },
+                            onClearAutoCert = {
+                              viewModel.clearAutoCertificate { msg -> showToastMessage(msg) }
+                            },
+                            onImportCertUri = { uri ->
+                              viewModel.importCustomCertificate(uri) { msg -> showToastMessage(msg) }
+                            },
+                            onImportKeyUri = { uri ->
+                              viewModel.importCustomPrivateKey(uri) { msg -> showToastMessage(msg) }
+                            },
+                            onClearCustomCerts = {
+                              viewModel.clearCustomCertificates { msg -> showToastMessage(msg) }
+                            },
+                            onRestartServer = {
+                              viewModel.restartServer()
+                              showToastMessage("Restarting server with updated TLS settings…")
+                            },
+                          )
+                        }
+                        item {
                           LanSecurityAndBatteryCard(
                             uiState = uiState,
                             onPinLockToggle = { enabled ->
@@ -1171,6 +1267,20 @@ fun LanFileBoxScreen(
                             onSelectBatteryAction = { action ->
                               viewModel.setLowBatteryAction(action)
                             },
+                          )
+                        }
+                        item {
+                          BackupRestoreCard(
+                            onBeforeWhatsAppRestore = {
+                              resolvedWaVm.stopEngine()
+                            },
+                            onRestoreComplete = { result ->
+                              viewModel.refreshEnvironment()
+                              if (result.summary.authFileCount > 0 || result.summary.storeFileCount > 0) {
+                                resolvedWaVm.refreshRuntimeInfo()
+                              }
+                            },
+                            onToast = { msg -> showToastMessage(msg) },
                           )
                         }
                       }

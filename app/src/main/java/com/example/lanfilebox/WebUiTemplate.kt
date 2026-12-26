@@ -5397,15 +5397,29 @@ ${WhatsAppWebUiModule.HTML}
     xhr.send(bodyData || null);
   }
   function extractErrorText(respText, fallback) {
+    var fb = (typeof fallback === "string" && fallback) ? fallback : "Request failed.";
     try {
       if (respText) {
         var parsed = JSON.parse(respText);
         if (parsed && parsed.error) {
-          return parsed.error;
+          if (typeof parsed.error === "string" && parsed.error) {
+            return parsed.error;
+          }
+          if (typeof parsed.error === "object") {
+            if (typeof parsed.error.message === "string" && parsed.error.message) {
+              return parsed.error.message;
+            }
+            if (typeof parsed.error.code === "string" && parsed.error.code) {
+              return parsed.error.code;
+            }
+          }
+        }
+        if (parsed && typeof parsed.message === "string" && parsed.message) {
+          return parsed.message;
         }
       }
     } catch (e) {}
-    return fallback;
+    return fb;
   }
   function renderDrivesBar() {
     var box = el("drivePillsContainer");

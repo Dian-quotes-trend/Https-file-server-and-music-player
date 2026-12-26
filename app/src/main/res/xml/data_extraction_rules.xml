@@ -2,10 +2,12 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="whatsapp/" />
+        <exclude domain="file" path="tls/" />
         <exclude domain="sharedpref" path="lan_filebox_wa_prefs.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="whatsapp/" />
+        <exclude domain="file" path="tls/" />
         <exclude domain="sharedpref" path="lan_filebox_wa_prefs.xml" />
     </device-transfer>
 </data-extraction-rules>
