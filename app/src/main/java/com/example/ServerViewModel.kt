@@ -62,6 +62,9 @@ data class MainUiState(
   val writeSettingsGranted: Boolean = false,
   val accessibilityEnabled: Boolean = false,
   val batteryOptimizationIgnored: Boolean = false,
+  val overlayPermissionGranted: Boolean = false,
+  val fullScreenIntentGranted: Boolean = true,
+  val exactAlarmGranted: Boolean = true,
   val showQrCode: Boolean = true,
   val showSetupGuide: Boolean = false,
   val showLaunchSplash: Boolean = true,
@@ -226,6 +229,9 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
       writeSettingsGranted = HostDisplayManager.canWriteSettings(appContext),
       accessibilityEnabled = HostAccessibilityManager.isServiceEnabledInSettings(appContext),
       batteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
+      overlayPermissionGranted = FsiScheduler.canDrawOverlays(appContext),
+      fullScreenIntentGranted = FsiScheduler.canUseFullScreenIntent(appContext),
+      exactAlarmGranted = FsiScheduler.canScheduleExactAlarms(appContext),
       showLaunchSplash = true,
       showWalkthrough = !settings.onboardingCompleted,
       isWalkthroughReplay = false,
@@ -259,6 +265,9 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         writeSettingsGranted = HostDisplayManager.canWriteSettings(appContext),
         accessibilityEnabled = HostAccessibilityManager.isServiceEnabledInSettings(appContext),
         batteryOptimizationIgnored = checkBatteryOptimizationIgnored(),
+        overlayPermissionGranted = FsiScheduler.canDrawOverlays(appContext),
+        fullScreenIntentGranted = FsiScheduler.canUseFullScreenIntent(appContext),
+        exactAlarmGranted = FsiScheduler.canScheduleExactAlarms(appContext),
         storageVolumes = vols,
       )
     }
@@ -355,6 +364,23 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
   fun setShakeToOpenHub(enabled: Boolean) {
     prefs.setShakeToOpenHubEnabled(enabled)
     _uiState.update { it.copy(settings = prefs.load()) }
+    HttpFileServerService.syncLocks(appContext)
+  }
+
+  fun setShakeSensitivity(sensitivity: Int) {
+    prefs.setShakeSensitivity(sensitivity)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    HttpFileServerService.syncLocks(appContext)
+  }
+
+  fun setWakeHubOnScreenOn(enabled: Boolean) {
+    prefs.setWakeHubOnScreenOnEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    HttpFileServerService.syncLocks(appContext)
+  }
+
+  fun clearHubSnooze() {
+    FsiScheduler.clearSnooze(appContext)
     HttpFileServerService.syncLocks(appContext)
   }
 

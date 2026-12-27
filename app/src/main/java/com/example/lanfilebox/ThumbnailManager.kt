@@ -36,8 +36,8 @@ object ThumbnailManager {
   fun classifyMediaType(fileName: String): MediaThumbType {
     val ext = fileName.substringAfterLast('.', "").lowercase(Locale.US)
     return when (ext) {
-      "jpg", "jpeg", "png", "gif", "bmp", "webp" -> MediaThumbType.IMAGE
-      "mp4", "m4v", "mov", "mkv", "webm", "3gp" -> MediaThumbType.VIDEO
+      "jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "avif" -> MediaThumbType.IMAGE
+      "mp4", "m4v", "mov", "mkv", "webm", "3gp", "avi" -> MediaThumbType.VIDEO
       "mp3", "m4a", "aac", "flac", "ogg", "wav", "opus" -> MediaThumbType.AUDIO
       else -> MediaThumbType.NONE
     }

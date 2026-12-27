@@ -393,4 +393,54 @@ class FsiSchedulerAndHubTest {
     assertNotNull("Expected forceImmediate boot FSI to bypass duplicate window", second)
     assertEquals(android.app.Notification.CATEGORY_ALARM, second!!.category)
   }
+
+  @Test
+  fun manifestDeclaresOverlayPermission_andShakeThresholdsAreMonotonic() {
+    val pkgInfo =
+      context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
+    val permissions = pkgInfo.requestedPermissions?.toSet().orEmpty()
+    assertTrue(permissions.contains(Manifest.permission.SYSTEM_ALERT_WINDOW))
+
+    val firm = ServerPreferences.computeShakeThresholds(0)
+    val mid = ServerPreferences.computeShakeThresholds(50)
+    val light = ServerPreferences.computeShakeThresholds(100)
+    assertTrue("Higher sensitivity should lower spikeGForce", firm.spikeGForce > mid.spikeGForce && mid.spikeGForce > light.spikeGForce)
+    assertTrue("Higher sensitivity should lower strongSingleSpikeGForce", firm.strongSingleSpikeGForce > mid.strongSingleSpikeGForce && mid.strongSingleSpikeGForce > light.strongSingleSpikeGForce)
+    assertTrue("Higher sensitivity should lower minSpikeDelta", firm.minSpikeDelta > mid.minSpikeDelta && mid.minSpikeDelta > light.minSpikeDelta)
+
+    // Tracker respects updated thresholds dynamically
+    val tracker = HttpFileServerService.ShakeTriggerTracker()
+    tracker.updateThresholds(
+      spikeGForce = light.spikeGForce,
+      strongSingleSpikeGForce = light.strongSingleSpikeGForce,
+      minSpikeDelta = light.minSpikeDelta,
+    )
+    assertFalse(tracker.onAccelerationSample(0f, 9.81f, 0f, nowMs = 1_000L, hubAlreadyVisible = false))
+    // Moderate spike (~1.75g, delta ~10) triggers under high sensitivity (100%)
+    assertFalse(tracker.onAccelerationSample(14f, 9.81f, 0f, nowMs = 1_200L, hubAlreadyVisible = false))
+    assertTrue(tracker.onAccelerationSample(-14f, 9.81f, 0f, nowMs = 1_400L, hubAlreadyVisible = false))
+  }
+
+  @Test
+  fun onScreenWake_respectsSnoozeDeadlineAndToggle_withoutClearingRecurringInterval() {
+    val prefs = ServerPreferences(context)
+    val recurring = FsiScheduler.setIntervalMinutes(context, 30)
+    assertTrue(recurring > 0L)
+
+    val now = 1_800_000_000_000L
+    // Snooze for 10m -> suppressed during snooze, recurring interval untouched
+    val snoozedUntil = FsiScheduler.snoozeForMinutes(context, 10, nowMs = now)
+    assertEquals(now + 10 * 60_000L, snoozedUntil)
+    assertTrue(FsiScheduler.isSnoozed(context, nowMs = now + 1_000L))
+    assertEquals(recurring, FsiScheduler.getNextTriggerTimeMs(context))
+    assertFalse(FsiScheduler.onScreenWake(context, nowMs = now + 5 * 60_000L))
+
+    // Once snooze expires, screen wake triggers Hub immediately
+    assertFalse(FsiScheduler.isSnoozed(context, nowMs = snoozedUntil + 1_000L))
+    assertTrue(FsiScheduler.onScreenWake(context, nowMs = snoozedUntil + 1_000L))
+
+    // Disabled toggle suppresses wake trigger
+    prefs.setWakeHubOnScreenOnEnabled(false)
+    assertFalse(FsiScheduler.onScreenWake(context, nowMs = snoozedUntil + 10_000L))
+  }
 }

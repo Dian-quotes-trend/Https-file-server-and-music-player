@@ -90,6 +90,7 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.ScreenLockPortrait
@@ -119,6 +120,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -144,10 +146,12 @@ import com.example.lanfilebox.HostAudioManager
 import com.example.lanfilebox.HostDisplayManager
 import com.example.lanfilebox.HostPlaybackState
 import com.example.lanfilebox.HostUtilitiesManager
+import com.example.lanfilebox.hub.HubLocalMediaInterceptor
 import com.example.ui.hub.HubClientsHistoryDialog
 import com.example.ui.hub.HubFsiRulesDialog
 import com.example.ui.hub.HubPinPromptDialog
 import com.example.ui.hub.HubQrCodeDialog
+import com.example.ui.hub.ServerHubBrowserScreen
 import com.example.ui.hub.ServerHubChessScreen
 import com.example.ui.theme.ServerHubTheme
 import java.net.NetworkInterface
@@ -290,6 +294,8 @@ private fun ServerHubScreen(
   var webRouteNonce by remember { mutableIntStateOf(0) }
   var lastRequestedWebRoute by remember { mutableStateOf<String?>(null) }
   var showChess by remember { mutableStateOf(false) }
+  var showWebBrowser by remember { mutableStateOf(false) }
+  var pinSessionAuthorized by remember { mutableStateOf(false) }
   var showQrDialog by remember { mutableStateOf(false) }
   var showClientsDialog by remember { mutableStateOf(false) }
   var showRulesDialog by remember { mutableStateOf(false) }
@@ -325,8 +331,8 @@ private fun ServerHubScreen(
   }
 
   // Live lightweight polling only while hub is open and showing native view
-  LaunchedEffect(showWebUi, showChess) {
-    while (!showWebUi && !showChess) {
+  LaunchedEffect(showWebUi, showChess, showWebBrowser) {
+    while (!showWebUi && !showChess && !showWebBrowser) {
       refreshSnapshot()
       delay(3_000L)
     }
@@ -398,6 +404,7 @@ private fun ServerHubScreen(
 
   fun openAuthorizedWebRoute(targetUrl: String) {
     if (prefs.isPinLockActive()) {
+      pinSessionAuthorized = true
       runCatching {
         val token = prefs.createSessionToken()
         val cm = CookieManager.getInstance()
@@ -421,6 +428,15 @@ private fun ServerHubScreen(
 
   if (showChess) {
     ServerHubChessScreen(onBackToHub = { showChess = false })
+    return
+  }
+
+  if (showWebBrowser) {
+    ServerHubBrowserScreen(
+      localServerUrl = loopbackWebUrl,
+      isServerRunning = isRunning,
+      onBackToHub = { showWebBrowser = false },
+    )
     return
   }
 
@@ -752,6 +768,16 @@ private fun ServerHubScreen(
             highlighted = true,
             onClick = { runSensitiveAction("Open ES5 Web UI") { openAuthorizedWebRoute(loopbackWebUrl) } },
           )
+
+          HubActionTile(
+            modifier = Modifier.fillMaxWidth().testTag("hub_action_web_browser"),
+            icon = Icons.Outlined.Public,
+            accentColor = MaterialTheme.colorScheme.secondary,
+            title = stringResource(R.string.fsi_hub_web_browser),
+            subtitle = stringResource(R.string.fsi_hub_web_browser_subtitle),
+            contentDescription = stringResource(R.string.cd_hub_web_browser),
+            onClick = { runSensitiveAction("Web Browser") { showWebBrowser = true } },
+          )
         }
 
         // Fixed Bottom FSI Controls Bar
@@ -781,6 +807,8 @@ private fun ServerHubScreen(
         targetUrl = webRouteUrl.ifBlank { loopbackWebUrl },
         routeNonce = webRouteNonce,
         allowedLanIp = displayIp,
+        allowedPort = activePort,
+        pinSessionAuthorized = pinSessionAuthorized,
         onStartServer = ::toggleServer,
         onBackToHub = { showWebUi = false },
       )
@@ -1582,12 +1610,21 @@ private fun LazyEmbeddedWebUiPane(
   targetUrl: String,
   routeNonce: Int,
   allowedLanIp: String,
+  allowedPort: Int,
+  pinSessionAuthorized: Boolean,
   onStartServer: () -> Unit,
   onBackToHub: () -> Unit,
 ) {
+  val resolvedPort =
+    remember(targetUrl, allowedPort) {
+      runCatching { Uri.parse(targetUrl).port }.getOrNull()?.takeIf { it > 0 } ?: allowedPort
+    }
+  val currentAllowedPort by rememberUpdatedState(resolvedPort)
+  val currentPinAuthorized by rememberUpdatedState(pinSessionAuthorized)
   var loadProgress by remember { mutableIntStateOf(0) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var lastAppliedNonce by remember { mutableIntStateOf(0) }
+  var lastVisibility by remember { mutableStateOf(visible) }
   var pendingFileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
   var customFullscreenView by remember { mutableStateOf<View?>(null) }
   var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
@@ -1702,8 +1739,12 @@ private fun LazyEmbeddedWebUiPane(
               settings.javaScriptEnabled = true
               settings.domStorageEnabled = true
               settings.mediaPlaybackRequiresUserGesture = false
-              settings.allowFileAccess = true
+              settings.allowFileAccess = false
               settings.allowContentAccess = true
+              @Suppress("DEPRECATION")
+              settings.allowFileAccessFromFileURLs = false
+              @Suppress("DEPRECATION")
+              settings.allowUniversalAccessFromFileURLs = false
               settings.useWideViewPort = true
               settings.loadWithOverviewMode = true
               settings.builtInZoomControls = true
@@ -1766,6 +1807,19 @@ private fun LazyEmbeddedWebUiPane(
                 }
               webViewClient =
                 object : WebViewClient() {
+                  override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                  ): WebResourceResponse? {
+                    val req = request ?: return null
+                    return HubLocalMediaInterceptor.intercept(
+                      context = view?.context ?: ctx,
+                      request = req,
+                      allowedPort = currentAllowedPort,
+                      pinSessionAuthorized = currentPinAuthorized,
+                    )
+                  }
+
                   override fun shouldOverrideUrlLoading(
                     view: WebView?,
                     request: WebResourceRequest?,
@@ -1841,6 +1895,15 @@ private fun LazyEmbeddedWebUiPane(
           },
           update = { wv ->
             wv.visibility = if (visible) View.VISIBLE else View.GONE
+            if (visible != lastVisibility) {
+              lastVisibility = visible
+              if (visible) {
+                wv.onResume()
+                wv.resumeTimers()
+              } else {
+                wv.onPause()
+              }
+            }
             if (wv.url.isNullOrBlank() || lastAppliedNonce != routeNonce) {
               lastAppliedNonce = routeNonce
               wv.loadUrl(targetUrl)

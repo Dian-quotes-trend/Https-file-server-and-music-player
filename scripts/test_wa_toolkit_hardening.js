@@ -171,7 +171,7 @@ test('falls back to undefined (Baileys default) when both version lookups fail',
   }
 });
 
-test('HTTP 405 retries once with fallback version source and then stops (no endless loop)', async () => {
+test('HTTP 405 retries twice through fallback version chain and then stops (no endless loop)', async () => {
   const cfg = makeTmpCfg();
   const closeEvents = [];
   const fake = makeFakeBaileys({
@@ -185,7 +185,7 @@ test('HTTP 405 retries once with fallback version source and then stops (no endl
     assert.strictEqual(fake.sockets.length, 1);
     assert.deepStrictEqual(fake.sockets[0].opts.version, [2, 3000, 999]);
 
-    // First 405 triggers ONE fallback reconnect skipping waWeb.
+    // First 405 triggers fallback 1/2 skipping waWeb -> uses baileys version.
     fake.sockets[0].sock.ev.emit('connection.update', {
       connection: 'close',
       lastDisconnect: { error: { output: { statusCode: 405 } } },
@@ -196,17 +196,28 @@ test('HTTP 405 retries once with fallback version source and then stops (no endl
     assert.strictEqual(fake.sockets.length, 2);
     assert.deepStrictEqual(fake.sockets[1].opts.version, [2, 3000, 222]);
 
-    // Second 405 stops reconnecting completely.
+    // Second 405 triggers fallback 2/2 skipping both -> uses Baileys built-in default (undefined).
     fake.sockets[1].sock.ev.emit('connection.update', {
       connection: 'close',
       lastDisconnect: { error: { output: { statusCode: 405 } } },
     });
-    assert.strictEqual(closeEvents[1].fatal, true);
-    assert.strictEqual(closeEvents[1].reason, 'VERSION_OUTDATED');
+    assert.strictEqual(closeEvents[1].fatal, false);
+    assert.strictEqual(closeEvents[1].retryingFallback, true);
+    await wait(700);
+    assert.strictEqual(fake.sockets.length, 3);
+    assert.strictEqual(fake.sockets[2].opts.version, undefined);
+
+    // Third 405 stops reconnecting completely.
+    fake.sockets[2].sock.ev.emit('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: { output: { statusCode: 405 } } },
+    });
+    assert.strictEqual(closeEvents[2].fatal, true);
+    assert.strictEqual(closeEvents[2].reason, 'VERSION_OUTDATED');
     assert.strictEqual(wa._reconnectTimer, null);
     assert.ok(wa.status().lastError.includes('405'));
     await wait(700);
-    assert.strictEqual(fake.sockets.length, 2);
+    assert.strictEqual(fake.sockets.length, 3);
   } finally {
     await wa.stop();
     fs.rmSync(cfg.root, { recursive: true, force: true });

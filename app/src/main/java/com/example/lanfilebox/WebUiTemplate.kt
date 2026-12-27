@@ -4844,14 +4844,14 @@ ${WhatsAppWebUiModule.HTML}
   function getMediaKind(name, itemKind) {
     if (itemKind === "folder") { return "folder"; }
     var ext = getExt(name);
-    if (ext === "mp4" || ext === "m4v" || ext === "mov" || ext === "mkv" || ext === "webm" || ext === "3gp") {
+    if (ext === "mp4" || ext === "m4v" || ext === "mov" || ext === "mkv" || ext === "webm" || ext === "3gp" || ext === "avi") {
       return "video";
     }
     if (ext === "mp3" || ext === "m4a" || ext === "aac" || ext === "wav" ||
         ext === "ogg" || ext === "flac" || ext === "opus") {
       return "audio";
     }
-    if (ext === "jpg" || ext === "jpeg" || ext === "png" || ext === "gif" || ext === "bmp" || ext === "webp") {
+    if (ext === "jpg" || ext === "jpeg" || ext === "png" || ext === "gif" || ext === "bmp" || ext === "webp" || ext === "svg" || ext === "avif" || ext === "heic" || ext === "heif") {
       return "image";
     }
     if (ext === "pdf") {
@@ -4952,23 +4952,59 @@ ${WhatsAppWebUiModule.HTML}
   function zipUrl(dirPath) {
     return "/download-zip?path=" + encodeURIComponent(dirPath) + driveQuerySuffix();
   }
+  function getVideoMime(fileName) {
+    var ext = getExt(fileName);
+    if (ext === "mp4" || ext === "m4v") { return "video/mp4"; }
+    if (ext === "mov") { return "video/quicktime"; }
+    if (ext === "webm") { return "video/webm"; }
+    if (ext === "mkv") { return "video/x-matroska"; }
+    if (ext === "3gp") { return "video/3gpp"; }
+    if (ext === "avi") { return "video/x-msvideo"; }
+    return "video/mp4";
+  }
   function bindThumbImages(container) {
     if (!container) { return; }
     var imgs = container.getElementsByTagName("img");
     var i;
+    function showOne(imgEl) {
+      imgEl.style.display = "block";
+      if (imgEl.previousSibling && imgEl.previousSibling.style) {
+        imgEl.previousSibling.style.display = "none";
+      }
+    }
+    function hideOne(imgEl) {
+      imgEl.style.display = "none";
+      if (imgEl.previousSibling && imgEl.previousSibling.style) {
+        imgEl.previousSibling.style.display = "block";
+      }
+    }
+    function handleErr(imgEl) {
+      var fallbackSrc = imgEl.getAttribute("data-preview-src");
+      if (fallbackSrc && imgEl.getAttribute("data-tried-preview") !== "1") {
+        imgEl.setAttribute("data-tried-preview", "1");
+        imgEl.src = fallbackSrc;
+        return;
+      }
+      hideOne(imgEl);
+    }
     function wireOne(imgEl) {
       imgEl.onload = function() {
-        imgEl.style.display = "block";
-        if (imgEl.previousSibling && imgEl.previousSibling.style) {
-          imgEl.previousSibling.style.display = "none";
+        if (imgEl.naturalWidth > 0) {
+          showOne(imgEl);
+        } else {
+          handleErr(imgEl);
         }
       };
       imgEl.onerror = function() {
-        imgEl.style.display = "none";
-        if (imgEl.previousSibling && imgEl.previousSibling.style) {
-          imgEl.previousSibling.style.display = "block";
-        }
+        handleErr(imgEl);
       };
+      if (imgEl.complete) {
+        if (imgEl.naturalWidth > 0) {
+          showOne(imgEl);
+        } else {
+          handleErr(imgEl);
+        }
+      }
     }
     for (i = 0; i < imgs.length; i++) {
       wireOne(imgs[i]);
@@ -5303,7 +5339,8 @@ ${WhatsAppWebUiModule.HTML}
       showThumb = !isDir && (item.hasThumb || kind === "image" || kind === "video" || kind === "audio");
       thumbCell = '<div class="thumb-box-sm"><span class="thumb-svg-sm">' + getFileSvgHtml(kind, 22) + '</span>';
       if (showThumb) {
-        thumbCell += '<img class="thumb-img-sm" src="' + escapeHtml(thumbUrl(itemPath)) + '" alt="">';
+        var rowImgFb = (kind === "image") ? (' data-preview-src="' + escapeHtml(previewUrl(itemPath)) + '"') : "";
+        thumbCell += '<img class="thumb-img-sm" src="' + escapeHtml(thumbUrl(itemPath)) + '"' + rowImgFb + ' alt="">';
       }
       thumbCell += '</div>';
       actions = "";
@@ -5383,7 +5420,8 @@ ${WhatsAppWebUiModule.HTML}
       mediaInner = '<label class="grid-chk-wrap" data-batch-wrap="1"><input type="checkbox" class="batch-chk" data-batch-path="' + escapeHtml(itemPath) + '"' + (isSel ? ' checked="checked"' : '') + '></label>';
       mediaInner += '<span class="grid-svg-box">' + getFileSvgHtml(kind, 52) + '</span>';
       if (showThumb) {
-        mediaInner += '<img class="grid-thumb-img" src="' + escapeHtml(thumbUrl(itemPath)) + '" alt="">';
+        var gridImgFb = (kind === "image") ? (' data-preview-src="' + escapeHtml(previewUrl(itemPath)) + '"') : "";
+        mediaInner += '<img class="grid-thumb-img" src="' + escapeHtml(thumbUrl(itemPath)) + '"' + gridImgFb + ' alt="">';
       }
       mediaInner += '<span class="grid-kind-tag">' + getKindTagText(kind, isDir) + '</span>';
       actions = "";
@@ -6946,11 +6984,19 @@ ${WhatsAppWebUiModule.HTML}
       if (startOverBtn && vidResume) {
         startOverBtn.style.display = "inline-block";
       }
+      var vUrl = streamUrl(filePath);
+      var vMime = getVideoMime(fileName);
       stage.innerHTML =
         '<div class="now-playing">Streaming Video: ' + escapeHtml(fileName) + (vidResume ? (' (Resuming at ' + formatTimeMs(vidResume.posSec * 1000) + ')') : '') + '</div>' +
         '<div class="video-stage-wrap">' +
-          '<video id="activeVideoEl" class="viewer-video" controls="controls" playsinline="playsinline" webkit-playsinline="webkit-playsinline" preload="metadata" src="' + escapeHtml(streamUrl(filePath)) + '"></video>' +
+          '<video id="activeVideoEl" class="viewer-video" controls="controls" playsinline="playsinline" webkit-playsinline="webkit-playsinline" preload="metadata" src="' + escapeHtml(vUrl) + '">' +
+            '<source src="' + escapeHtml(vUrl) + '" type="' + escapeHtml(vMime) + '">' +
+          '</video>' +
           '<div class="sub-overlay" id="subOverlay"><span class="sub-cue-pill sub-sz-' + subSize + '" id="subCueText"></span></div>' +
+        '</div>' +
+        '<div id="viewerMediaError" style="display:none;margin-top:8px;padding:10px;border-radius:8px;background-color:#2a191c;border:1px solid #6b2a34;color:#fecdd3;font-size:13px;">' +
+          'Unable to play this video in the embedded viewer. Try downloading it or reopening.' +
+          ' <a class="btn btn-sm" style="margin-left:8px;" href="' + escapeHtml(downloadUrl(filePath)) + '">Download</a>' +
         '</div>' +
         '<div class="sub-bar" id="subControlsBar">' +
           '<button type="button" class="btn btn-sm btn-active" id="subToggleBtn">CC: ON</button>' +
@@ -6963,7 +7009,11 @@ ${WhatsAppWebUiModule.HTML}
       wireVideoSubtitleEvents();
       discoverSubtitlesForVideo(filePath);
       var vid = el("activeVideoEl");
+      var vErr = el("viewerMediaError");
       if (vid) {
+        vid.onerror = function() {
+          if (vErr) { vErr.style.display = "block"; }
+        };
         if (vidResume && vidResume.posSec >= 3) {
           vid.onloadedmetadata = function() {
             try {
@@ -6973,14 +7023,36 @@ ${WhatsAppWebUiModule.HTML}
             } catch (e) {}
           };
         }
+        if (vid.load) {
+          try { vid.load(); } catch (e) {}
+        }
         if (vid.play) {
-          try { vid.play(); } catch (e) {}
+          try {
+            var p = vid.play();
+            if (p && p["catch"]) { p["catch"](function() {}); }
+          } catch (e) {}
         }
       }
     } else if (kind === "image") {
       zoomBtn.style.display = "inline-block";
       zoomBtn.innerHTML = "Full Size";
-      stage.innerHTML = '<img id="activeImgEl" class="viewer-img" src="' + escapeHtml(previewUrl(filePath)) + '" alt="' + escapeHtml(fileName) + '">';
+      var imgUrl = previewUrl(filePath);
+      stage.innerHTML =
+        '<img id="activeImgEl" class="viewer-img" src="' + escapeHtml(imgUrl) + '" alt="' + escapeHtml(fileName) + '">' +
+        '<div id="viewerMediaError" style="display:none;margin-top:10px;padding:10px;border-radius:8px;background-color:#2a191c;border:1px solid #6b2a34;color:#fecdd3;font-size:13px;">' +
+          'Unable to display this image inline.' +
+          ' <a class="btn btn-sm" style="margin-left:8px;" href="' + escapeHtml(downloadUrl(filePath)) + '">Download</a>' +
+        '</div>';
+      var activeImg = el("activeImgEl");
+      var imgErr = el("viewerMediaError");
+      if (activeImg) {
+        activeImg.onerror = function() {
+          if (imgErr) { imgErr.style.display = "block"; }
+        };
+        activeImg.onload = function() {
+          if (imgErr) { imgErr.style.display = "none"; }
+        };
+      }
       if (slideshowActive) { scheduleNextSlide(); }
     } else if (kind === "pdf") {
       stage.innerHTML = '<iframe class="viewer-frame" src="' + escapeHtml(previewUrl(filePath)) + '"></iframe>';

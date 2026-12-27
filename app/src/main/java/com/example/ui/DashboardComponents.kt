@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccessibilityNew
+import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.BrightnessHigh
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.outlined.FlashlightOff
 import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.MusicNote
@@ -55,6 +57,7 @@ import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.RepeatOne
+import androidx.compose.material.icons.outlined.ScreenLockPortrait
 import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material.icons.outlined.SettingsEthernet
 import androidx.compose.material.icons.outlined.Shuffle
@@ -80,11 +83,13 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -101,8 +106,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.HttpFileServerService
+import com.example.ServerPreferences
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -687,7 +697,23 @@ fun ReliabilityTogglesCard(
   onWifiLockToggle: (Boolean) -> Unit,
   onScreenAwakeToggle: (Boolean) -> Unit = {},
   onShakeToOpenToggle: (Boolean) -> Unit = {},
+  onShakeSensitivityChange: (Int) -> Unit = {},
+  onWakeHubOnScreenOnToggle: (Boolean) -> Unit = {},
+  onTestHubLaunch: () -> Unit = {},
+  onRequestNotifications: () -> Unit = {},
+  onOpenOverlaySettings: () -> Unit = {},
+  onOpenFullScreenIntentSettings: () -> Unit = {},
+  onOpenExactAlarmSettings: () -> Unit = {},
+  onOpenBatterySettings: () -> Unit = {},
 ) {
+  val peakG by HttpFileServerService.latestPeakGForce.collectAsStateWithLifecycle()
+  var sliderValue by remember(uiState.settings.shakeSensitivity) {
+    mutableFloatStateOf(uiState.settings.shakeSensitivity.toFloat())
+  }
+  val thresholds = remember(sliderValue) {
+    ServerPreferences.computeShakeThresholds(sliderValue.roundToInt())
+  }
+
   ElevatedCard(
     modifier = Modifier.fillMaxWidth(),
     shape = RoundedCornerShape(18.dp),
@@ -697,7 +723,7 @@ fun ReliabilityTogglesCard(
       modifier = Modifier.fillMaxWidth().padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      Text("Boot & Power Locks", style = MaterialTheme.typography.titleMedium)
+      Text("Boot, Power & Hub Triggers", style = MaterialTheme.typography.titleMedium)
 
       ToggleSettingRow(
         icon = Icons.Outlined.PowerSettingsNew,
@@ -744,12 +770,134 @@ fun ReliabilityTogglesCard(
       HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
 
       ToggleSettingRow(
+        icon = Icons.Outlined.ScreenLockPortrait,
+        title = stringResource(R.string.label_wake_hub_on_screen_on),
+        subtitle = stringResource(R.string.desc_wake_hub_on_screen_on),
+        checked = uiState.settings.wakeHubOnScreenOn,
+        onCheckedChange = onWakeHubOnScreenOnToggle,
+        testTag = "wake_hub_screen_on_switch",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      ToggleSettingRow(
         icon = Icons.Outlined.Vibration,
         title = stringResource(R.string.label_shake_to_open),
         subtitle = stringResource(R.string.desc_shake_to_open),
         checked = uiState.settings.shakeToOpenHub,
         onCheckedChange = onShakeToOpenToggle,
         testTag = "shake_to_open_switch",
+      )
+
+      AnimatedVisibility(visible = uiState.settings.shakeToOpenHub) {
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = RoundedCornerShape(14.dp),
+          color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        ) {
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = stringResource(R.string.label_shake_sensitivity),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+              )
+              Text(
+                text =
+                  "${sliderValue.roundToInt()}% • ${String.format(java.util.Locale.US, "%.2fg", thresholds.spikeGForce)}",
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+            Slider(
+              value = sliderValue,
+              onValueChange = { sliderValue = it },
+              onValueChangeFinished = { onShakeSensitivityChange(sliderValue.roundToInt()) },
+              valueRange = 0f..100f,
+              modifier = Modifier.fillMaxWidth().testTag("shake_sensitivity_slider"),
+            )
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Peak: ${String.format(java.util.Locale.US, "%.2fg", peakG)}",
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              OutlinedButton(
+                onClick = onTestHubLaunch,
+                modifier = Modifier.testTag("test_shake_hub_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Vibration,
+                  contentDescription = null,
+                  modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.action_test_shake_hub))
+              }
+            }
+          }
+        }
+      }
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      Text(
+        text = "Cross-App & Lock-Screen Readiness",
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      PermissionActionRow(
+        icon = Icons.Outlined.NotificationsActive,
+        title = "Persistent Service Notification",
+        granted = uiState.notificationPermissionGranted,
+        actionLabel = if (uiState.notificationPermissionGranted) "Allowed" else "Allow",
+        onClick = onRequestNotifications,
+        testTag = "hub_notif_readiness_button",
+      )
+      PermissionActionRow(
+        icon = Icons.Outlined.ScreenLockPortrait,
+        title = stringResource(R.string.label_fsi_permission),
+        granted = uiState.fullScreenIntentGranted,
+        actionLabel = if (uiState.fullScreenIntentGranted) "Ready" else "Enable",
+        onClick = onOpenFullScreenIntentSettings,
+        testTag = "hub_fsi_readiness_button",
+      )
+      PermissionActionRow(
+        icon = Icons.Outlined.Layers,
+        title = stringResource(R.string.label_overlay_permission),
+        granted = uiState.overlayPermissionGranted,
+        actionLabel = if (uiState.overlayPermissionGranted) "Ready" else "Enable",
+        onClick = onOpenOverlaySettings,
+        testTag = "hub_overlay_readiness_button",
+      )
+      PermissionActionRow(
+        icon = Icons.Outlined.Alarm,
+        title = stringResource(R.string.label_exact_alarm_permission),
+        granted = uiState.exactAlarmGranted,
+        actionLabel = if (uiState.exactAlarmGranted) "Ready" else "Allow",
+        onClick = onOpenExactAlarmSettings,
+        testTag = "hub_exact_alarm_readiness_button",
+      )
+      PermissionActionRow(
+        icon = Icons.Outlined.BatteryChargingFull,
+        title = "Unrestricted Battery",
+        granted = uiState.batteryOptimizationIgnored,
+        actionLabel = if (uiState.batteryOptimizationIgnored) "Ready" else "Configure",
+        onClick = onOpenBatterySettings,
+        testTag = "hub_battery_readiness_button",
       )
     }
   }
@@ -803,6 +951,9 @@ fun PermissionsAndBatteryCard(
   onRequestLocation: () -> Unit = {},
   onOpenWriteSettings: () -> Unit = {},
   onOpenAccessibilitySettings: () -> Unit = {},
+  onOpenOverlaySettings: () -> Unit = {},
+  onOpenFullScreenIntentSettings: () -> Unit = {},
+  onOpenExactAlarmSettings: () -> Unit = {},
 ) {
   ElevatedCard(
     modifier = Modifier.fillMaxWidth(),
@@ -836,6 +987,39 @@ fun PermissionsAndBatteryCard(
         actionLabel = if (uiState.notificationPermissionGranted) "Allowed" else "Allow",
         onClick = onRequestNotifications,
         testTag = "notification_permission_button",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      PermissionActionRow(
+        icon = Icons.Outlined.ScreenLockPortrait,
+        title = stringResource(R.string.label_fsi_permission),
+        granted = uiState.fullScreenIntentGranted,
+        actionLabel = if (uiState.fullScreenIntentGranted) "Ready" else "Enable",
+        onClick = onOpenFullScreenIntentSettings,
+        testTag = "fsi_permission_button",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      PermissionActionRow(
+        icon = Icons.Outlined.Layers,
+        title = stringResource(R.string.label_overlay_permission),
+        granted = uiState.overlayPermissionGranted,
+        actionLabel = if (uiState.overlayPermissionGranted) "Ready" else "Enable",
+        onClick = onOpenOverlaySettings,
+        testTag = "overlay_permission_button",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      PermissionActionRow(
+        icon = Icons.Outlined.Alarm,
+        title = stringResource(R.string.label_exact_alarm_permission),
+        granted = uiState.exactAlarmGranted,
+        actionLabel = if (uiState.exactAlarmGranted) "Ready" else "Allow",
+        onClick = onOpenExactAlarmSettings,
+        testTag = "exact_alarm_permission_button",
       )
 
       HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)

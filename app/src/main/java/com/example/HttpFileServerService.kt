@@ -70,7 +70,16 @@ class HttpFileServerService : Service() {
     const val ACTION_STOP = "com.example.action.STOP_SERVER"
     const val ACTION_RESTART = "com.example.action.RESTART_SERVER"
     const val ACTION_UPDATE_LOCKS = "com.example.action.UPDATE_LOCKS"
+    const val ACTION_TOGGLE_SHAKE = "com.example.action.TOGGLE_SHAKE"
+    const val ACTION_SNOOZE_HUB_10M = "com.example.action.SNOOZE_HUB_10M"
     const val EXTRA_STARTED_FROM_BOOT = "extra_started_from_boot"
+
+    private val _latestPeakGForce = kotlinx.coroutines.flow.MutableStateFlow(1.0f)
+    val latestPeakGForce: kotlinx.coroutines.flow.StateFlow<Float> = _latestPeakGForce
+
+    fun resetPeakGForce() {
+      _latestPeakGForce.value = 1.0f
+    }
 
     fun startService(context: Context) {
       val intent =
@@ -144,9 +153,9 @@ class HttpFileServerService : Service() {
 
   class ShakeTriggerTracker(
     private val cooldownMs: Long = 4_000L,
-    private val spikeGForce: Float = 2.25f,
-    private val strongSingleSpikeGForce: Float = 3.10f,
-    private val minSpikeDelta: Float = 10.0f,
+    @Volatile private var spikeGForce: Float = 2.25f,
+    @Volatile private var strongSingleSpikeGForce: Float = 3.10f,
+    @Volatile private var minSpikeDelta: Float = 10.0f,
     private val minSpikeGapMs: Long = 100L,
     private val spikeWindowMs: Long = 900L,
   ) {
@@ -156,6 +165,18 @@ class HttpFileServerService : Service() {
     private var lastZ = 0f
     private var lastSpikeAtMs = 0L
     private var lastTriggerAtMs = Long.MIN_VALUE
+    @Volatile var lastGForce: Float = 1.0f
+      private set
+
+    fun updateThresholds(
+      spikeGForce: Float,
+      strongSingleSpikeGForce: Float,
+      minSpikeDelta: Float,
+    ) {
+      this.spikeGForce = spikeGForce.coerceAtLeast(1.1f)
+      this.strongSingleSpikeGForce = strongSingleSpikeGForce.coerceAtLeast(this.spikeGForce + 0.3f)
+      this.minSpikeDelta = minSpikeDelta.coerceAtLeast(3.0f)
+    }
 
     fun reset() {
       hasLastSample = false
@@ -163,6 +184,7 @@ class HttpFileServerService : Service() {
       lastY = 0f
       lastZ = 0f
       lastSpikeAtMs = 0L
+      lastGForce = 1.0f
     }
 
     fun onAccelerationSample(
@@ -200,6 +222,7 @@ class HttpFileServerService : Service() {
       val gy = y / SensorManager.GRAVITY_EARTH
       val gz = z / SensorManager.GRAVITY_EARTH
       val gForce = sqrt(gx * gx + gy * gy + gz * gz)
+      lastGForce = gForce
 
       if (gForce < spikeGForce || delta < minSpikeDelta) {
         if (lastSpikeAtMs > 0L && nowMs - lastSpikeAtMs > spikeWindowMs) {
@@ -245,6 +268,9 @@ class HttpFileServerService : Service() {
   private var shakeListener: SensorEventListener? = null
   private var screenStateReceiver: BroadcastReceiver? = null
   private val shakeTracker = ShakeTriggerTracker()
+  private var lastPeakPublishMs: Long = 0L
+  private var windowPeakG: Float = 1.0f
+  private var currentNotifText: String = "Starting HTTP server…"
 
   private val pinAuthenticator =
     object : LanPinAuthenticator {
@@ -290,6 +316,22 @@ class HttpFileServerService : Service() {
         if (engine?.isActive() == true) {
           applyPowerAndWifiLocks()
           syncShakeDetector()
+          updateNotification(currentNotifText)
+        }
+      }
+      ACTION_TOGGLE_SHAKE -> {
+        val nextEnabled = !prefs.isShakeToOpenHubEnabled()
+        prefs.setShakeToOpenHubEnabled(nextEnabled)
+        if (engine?.isActive() == true) {
+          applyPowerAndWifiLocks()
+          syncShakeDetector()
+          updateNotification(currentNotifText)
+        }
+      }
+      ACTION_SNOOZE_HUB_10M -> {
+        FsiScheduler.snoozeForMinutes(applicationContext, 10)
+        if (engine?.isActive() == true) {
+          updateNotification(currentNotifText)
         }
       }
       ACTION_START, null -> {
@@ -1691,11 +1733,21 @@ class HttpFileServerService : Service() {
   }
 
   private fun syncShakeDetector() {
-    if (engine?.isActive() == true && prefs.isShakeToOpenHubEnabled()) {
+    val active = engine?.isActive() == true
+    if (active) {
       registerScreenStateWatcher()
-      registerShakeDetector()
     } else {
       unregisterScreenStateWatcher()
+    }
+    val thresholds = ServerPreferences.computeShakeThresholds(prefs.getShakeSensitivity())
+    shakeTracker.updateThresholds(
+      spikeGForce = thresholds.spikeGForce,
+      strongSingleSpikeGForce = thresholds.strongSingleSpikeGForce,
+      minSpikeDelta = thresholds.minSpikeDelta,
+    )
+    if (active && prefs.isShakeToOpenHubEnabled()) {
+      registerShakeDetector()
+    } else {
       unregisterShakeDetector()
     }
   }
@@ -1705,16 +1757,29 @@ class HttpFileServerService : Service() {
     val receiver =
       object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-          if (engine?.isActive() != true || !prefs.isShakeToOpenHubEnabled()) return
+          if (engine?.isActive() != true) return
           when (intent?.action) {
             Intent.ACTION_SCREEN_OFF -> {
               // Defeat OEM sensor muting/throttling when the display turns off.
-              applyPowerAndWifiLocks()
-              registerShakeDetector(forceReregister = true)
+              if (prefs.isShakeToOpenHubEnabled()) {
+                applyPowerAndWifiLocks()
+                registerShakeDetector(forceReregister = true)
+              }
             }
-            Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
-              applyPowerAndWifiLocks()
-              registerShakeDetector(forceReregister = false)
+            Intent.ACTION_SCREEN_ON -> {
+              if (prefs.isShakeToOpenHubEnabled()) {
+                applyPowerAndWifiLocks()
+                registerShakeDetector(forceReregister = false)
+              }
+              if (prefs.isWakeHubOnScreenOnEnabled()) {
+                FsiScheduler.onScreenWake(applicationContext)
+              }
+            }
+            Intent.ACTION_USER_PRESENT -> {
+              if (prefs.isShakeToOpenHubEnabled()) {
+                applyPowerAndWifiLocks()
+                registerShakeDetector(forceReregister = false)
+              }
             }
           }
         }
@@ -1729,7 +1794,7 @@ class HttpFileServerService : Service() {
       ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
       screenStateReceiver = receiver
     }.onFailure {
-      Log.w(TAG, "Unable to register screen-state receiver for shake detector", it)
+      Log.w(TAG, "Unable to register screen-state receiver for shake/wake Hub triggers", it)
     }
   }
 
@@ -1747,20 +1812,34 @@ class HttpFileServerService : Service() {
     val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
     val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
     shakeTracker.reset()
+    val thresholds = ServerPreferences.computeShakeThresholds(prefs.getShakeSensitivity())
+    shakeTracker.updateThresholds(
+      spikeGForce = thresholds.spikeGForce,
+      strongSingleSpikeGForce = thresholds.strongSingleSpikeGForce,
+      minSpikeDelta = thresholds.minSpikeDelta,
+    )
     val listener =
       object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
           if (event?.sensor?.type != Sensor.TYPE_ACCELEROMETER) return
           if (event.values.size < 3) return
+          val nowMs = SystemClock.elapsedRealtime()
           val triggered =
             shakeTracker.onAccelerationSample(
               x = event.values[0],
               y = event.values[1],
               z = event.values[2],
-              nowMs = SystemClock.elapsedRealtime(),
+              nowMs = nowMs,
               hubAlreadyVisible = FsiScheduler.isHubVisible,
               enabled = prefs.isShakeToOpenHubEnabled(),
             )
+          val g = shakeTracker.lastGForce
+          if (g > windowPeakG) windowPeakG = g
+          if (nowMs - lastPeakPublishMs >= 180L || triggered) {
+            _latestPeakGForce.value = windowPeakG
+            windowPeakG = g
+            lastPeakPublishMs = nowMs
+          }
           if (triggered) {
             mainHandler.post {
               if (engine?.isActive() == true && prefs.isShakeToOpenHubEnabled() && !FsiScheduler.isHubVisible) {
@@ -2055,11 +2134,13 @@ class HttpFileServerService : Service() {
   }
 
   private fun updateNotification(contentText: String) {
+    currentNotifText = contentText
     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     nm.notify(NOTIFICATION_ID, buildNotification(contentText))
   }
 
   private fun buildNotification(contentText: String): Notification {
+    currentNotifText = contentText
     val openIntent =
       Intent(this, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -2072,6 +2153,39 @@ class HttpFileServerService : Service() {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
       )
 
+    val hubIntent =
+      Intent(this, ServerHubActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+      }
+    val hubPendingIntent =
+      PendingIntent.getActivity(
+        this,
+        3,
+        hubIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
+    val shakeEnabled = prefs.isShakeToOpenHubEnabled()
+    val toggleShakeIntent =
+      Intent(this, HttpFileServerService::class.java).apply { action = ACTION_TOGGLE_SHAKE }
+    val toggleShakePendingIntent =
+      PendingIntent.getService(
+        this,
+        4,
+        toggleShakeIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
+    val snoozeIntent =
+      Intent(this, HttpFileServerService::class.java).apply { action = ACTION_SNOOZE_HUB_10M }
+    val snoozePendingIntent =
+      PendingIntent.getService(
+        this,
+        5,
+        snoozeIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+
     val stopIntent = Intent(this, HttpFileServerService::class.java).apply { action = ACTION_STOP }
     val stopPendingIntent =
       PendingIntent.getService(
@@ -2081,13 +2195,36 @@ class HttpFileServerService : Service() {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
       )
 
+    val nowMs = System.currentTimeMillis()
+    val snoozedUntil = FsiScheduler.getSnoozedUntilMs(applicationContext)
+    val snoozeNote =
+      if (snoozedUntil > nowMs) {
+        val remMin = ((snoozedUntil - nowMs) + 59_999L) / 60_000L
+        " • Snoozed ${remMin}m"
+      } else {
+        ""
+      }
+    val shakeNote = if (shakeEnabled) "Shake ON" else "Shake OFF"
+    val fullStatusLine = "$contentText • $shakeNote$snoozeNote"
+
     return NotificationCompat.Builder(this, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_launcher_foreground)
       .setContentTitle(getString(R.string.app_name))
-      .setContentText(contentText)
+      .setContentText(fullStatusLine)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(fullStatusLine))
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .setContentIntent(openPendingIntent)
+      .addAction(0, getString(R.string.notif_action_open_hub), hubPendingIntent)
+      .addAction(
+        0,
+        getString(
+          if (shakeEnabled) R.string.notif_action_pause_shake
+          else R.string.notif_action_resume_shake
+        ),
+        toggleShakePendingIntent,
+      )
+      .addAction(0, getString(R.string.notif_action_snooze_10m), snoozePendingIntent)
       .addAction(
         android.R.drawable.ic_media_pause,
         getString(R.string.action_stop_server),

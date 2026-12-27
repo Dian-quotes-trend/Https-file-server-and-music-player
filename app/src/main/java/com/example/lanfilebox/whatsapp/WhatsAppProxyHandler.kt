@@ -108,6 +108,10 @@ object WhatsAppProxyHandler {
         val (code, body) = WhatsAppApiClient.recoverEngine(context)
         code to body
       }
+      method == "POST" && sub == "/engine/sse-reconnect" -> {
+        WhatsAppApiClient.reconnectSse(context)
+        200 to JSONObject().put("ok", true).put("message", "Live event stream reconnecting.").toString()
+      }
 
       // Incremental event poll feed for legacy browsers (iPad 2 Safari compatible)
       method == "GET" && sub == "/events" -> {

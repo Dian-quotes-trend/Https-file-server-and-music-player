@@ -24,6 +24,9 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
+    <!-- Optional overlay permission for instant cross-app shake launch of Server Hub -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <!-- Required for app to appear in Do Not Disturb access settings and toggle Silent/DND remotely -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 

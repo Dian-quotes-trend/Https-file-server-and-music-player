@@ -24,7 +24,7 @@ const withTimeout = (p, ms, label) => {
   ]);
 };
 const RECEIPT = { 0: 'error', 1: 'pending', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'played', ERROR: 'error', PENDING: 'pending', SERVER_ACK: 'sent', DELIVERY_ACK: 'delivered', READ: 'read', PLAYED: 'played' };
-const FRESH_APPEND_S = 300;   // a live message can arrive labelled 'append'; allow brief clock skew/reconnect
+const FRESH_APPEND_S = 1800;  // allow live messages arriving as 'append' after sleep/reconnect (30 min)
 const CONTACT_RESYNC_MS = 24 * 3600 * 1000;
 
 async function loadBaileys() {
@@ -84,6 +84,21 @@ class WhatsApp extends EventEmitter {
     this.versionInfo = null;
     this._pairedFor = null;
     this.store = null;
+    this._syncDiag = {
+      upsertsSeen: 0,
+      messagesStored: 0,
+      messagesSkipped: 0,
+      lastMessageSkipReason: null,
+      lastUpsertAt: 0,
+      lastMessageStoredAt: 0,
+      statusesSeen: 0,
+      statusesStored: 0,
+      statusesSkipped: 0,
+      lastStatusSkipReason: null,
+      lastStatusStoredAt: 0,
+      stubEventsSeen: 0,
+      appendWindowDropped: 0,
+    };
   }
 
   log(...a) { if (this.cfg.logLevel !== 'silent' || a[0] === '!') console.log('[wa]', ...a.filter((x) => x !== '!')); }
@@ -585,6 +600,21 @@ class WhatsApp extends EventEmitter {
     this.own = null; this.ownLid = null;
     this.qr = null; this.pairing = null; this._pairedFor = null;
     this._lastError = null; this._retried405 = false; this._retried405Count = 0; this._skipVersionSource = null; this._autoRecover401Count = 0;
+    this._syncDiag = {
+      upsertsSeen: 0,
+      messagesStored: 0,
+      messagesSkipped: 0,
+      lastMessageSkipReason: null,
+      lastUpsertAt: 0,
+      lastMessageStoredAt: 0,
+      statusesSeen: 0,
+      statusesStored: 0,
+      statusesSkipped: 0,
+      lastStatusSkipReason: null,
+      lastStatusStoredAt: 0,
+      stubEventsSeen: 0,
+      appendWindowDropped: 0,
+    };
     this._setState('logged_out');
   }
 
@@ -636,6 +666,7 @@ class WhatsApp extends EventEmitter {
       versionErrors: this._versionErrors.slice(),
       moduleInfo: this._moduleInfo || null,
       recentDiag: this._diagLog.slice(-15),
+      syncDiag: { ...this._syncDiag },
     };
   }
 
@@ -657,7 +688,12 @@ class WhatsApp extends EventEmitter {
     for (const c of h.contacts || []) this.store.upsertContact(c);
     for (const c of h.chats || []) { if (J.isPersonal(c.id)) this.store.noteChat(c.id, { lastMessageAt: Number(c.conversationTimestamp) || 0 }); }
     for (const raw of h.messages || []) {
-      if (!raw?.key || !J.isPersonal(raw.key.remoteJid) || !raw.message) continue;
+      if (!raw?.key || !raw.message) continue;
+      if (J.isStatus(raw.key.remoteJid)) {
+        try { this._status(raw, { fromHistory: true }); } catch {}
+        continue;
+      }
+      if (!J.isPersonal(raw.key.remoteJid)) continue;
       if (!raw.key.fromMe) this.store.notePushName(raw.key.remoteJid, raw.pushName);
       const { content } = M.unwrap(raw.message);
       if (content.protocolMessage || content.reactionMessage) continue;
@@ -694,25 +730,66 @@ class WhatsApp extends EventEmitter {
   // ── receiving ───────────────────────────────────────────────────────
   async _upsert({ messages, type }) {
     for (const raw of messages || []) {
-      try { await this._one(raw, type); } catch (e) { this.log('!', `message handler: ${e.message}`); }
+      this._syncDiag.upsertsSeen += 1;
+      this._syncDiag.lastUpsertAt = Date.now();
+      try { await this._one(raw, type); } catch (e) {
+        this._syncDiag.messagesSkipped += 1;
+        this._syncDiag.lastMessageSkipReason = `handler_error:${e.message}`;
+        this.log('!', `message handler: ${e.message}`);
+      }
     }
   }
 
   async _one(raw, type) {
     const jid = raw?.key?.remoteJid;
-    if (!jid || !raw.message) return;
+    if (!jid) {
+      this._syncDiag.messagesSkipped += 1;
+      this._syncDiag.lastMessageSkipReason = 'missing_remote_jid';
+      return;
+    }
+    if (!raw.message) {
+      this._syncDiag.stubEventsSeen += 1;
+      const stub = raw.messageStubType != null ? String(raw.messageStubType) : 'empty_message';
+      if (J.isStatus(jid)) {
+        this._syncDiag.statusesSkipped += 1;
+        this._syncDiag.lastStatusSkipReason = `stub:${stub}`;
+      } else {
+        this._syncDiag.messagesSkipped += 1;
+        this._syncDiag.lastMessageSkipReason = `stub:${stub}`;
+      }
+      return;
+    }
     if (J.isStatus(jid)) return this._status(raw);
-    if (!J.isPersonal(jid)) return;                            // groups, channels, lists: ignored
+    if (!J.isPersonal(jid)) {
+      this._syncDiag.messagesSkipped += 1;
+      this._syncDiag.lastMessageSkipReason = `excluded_jid:${String(jid).slice(0, 40)}`;
+      return;                            // groups, channels, lists: ignored
+    }
     if (raw.key.remoteJidAlt) this.store.link(jid, raw.key.remoteJidAlt);
     if (!raw.key.fromMe) this.store.notePushName(jid, raw.pushName);
     const { content } = M.unwrap(raw.message);
     if (content.protocolMessage) return this._protocol(raw, content.protocolMessage);
     if (content.reactionMessage) return this._reaction(raw, content.reactionMessage);
-    if (Object.keys(content).every((k) => ['senderKeyDistributionMessage', 'messageContextInfo'].includes(k))) return;
+    if (Object.keys(content).every((k) => ['senderKeyDistributionMessage', 'messageContextInfo'].includes(k))) {
+      this._syncDiag.messagesSkipped += 1;
+      this._syncDiag.lastMessageSkipReason = 'meta_only';
+      return;
+    }
 
-    const fresh = type === 'notify' || (type === 'append' && Date.now() / 1000 - tsOf(raw) <= FRESH_APPEND_S);
-    if (!this.store.addMessage(raw, { incrementUnread: fresh && !raw.key.fromMe })) return;                   // duplicate delivery
-    if (!fresh) return;                                        // history / offline backlog: stored, not announced
+    const msgAgeS = Date.now() / 1000 - tsOf(raw);
+    const fresh = type === 'notify' || (type === 'append' && msgAgeS <= FRESH_APPEND_S);
+    if (!this.store.addMessage(raw, { incrementUnread: fresh && !raw.key.fromMe })) {
+      this._syncDiag.messagesSkipped += 1;
+      this._syncDiag.lastMessageSkipReason = 'duplicate_or_rejected';
+      return;                   // duplicate delivery
+    }
+    this._syncDiag.messagesStored += 1;
+    this._syncDiag.lastMessageStoredAt = Date.now();
+    if (!fresh) {
+      this._syncDiag.appendWindowDropped += 1;
+      this._syncDiag.lastMessageSkipReason = `stored_silent_append_age_${Math.round(msgAgeS)}s`;
+      return;                                        // history / offline backlog: stored, not announced
+    }
     const n0 = M.normalize(raw, this.store, this.own);
     this.emit('message', n0);
     if (M.hasMedia(content) && this.cfg.autoDownloadMedia && (!n0.viewOnce || this.cfg.saveViewOnce)) {
@@ -776,17 +853,30 @@ class WhatsApp extends EventEmitter {
 
   // ── statuses ────────────────────────────────────────────────────────
   _poster(raw) {
-    if (raw?.key?.fromMe) return this.own;
-    const p1 = raw?.key?.participant || raw?.participant || null;
-    const p2 = raw?.key?.participantAlt || null;
-    if (p1 && p2) this.store.link(p1, p2);
-    const chosen = p1 || p2 || null;
+    if (raw?.key?.fromMe) return this.own || this.ownLid || null;
+    const candidates = [
+      raw?.key?.participant,
+      raw?.key?.participantPn,
+      raw?.key?.participantAlt,
+      raw?.participant,
+      raw?.key?.remoteJidAlt,
+    ].filter((x) => typeof x === 'string' && x.includes('@') && !J.isStatus(x));
+    const pn = candidates.find(J.isPn);
+    const lid = candidates.find(J.isLid);
+    if (pn && lid) this.store.link(pn, lid);
+    const chosen = pn || lid || candidates[0] || null;
     return chosen ? (this.store.canonical(chosen) || chosen) : null;
   }
 
-  async _status(raw) {
+  async _status(raw, opts = {}) {
+    this._syncDiag.statusesSeen += 1;
     const poster = this._poster(raw);
-    if (!poster) return;
+    if (!poster) {
+      this._syncDiag.statusesSkipped += 1;
+      this._syncDiag.lastStatusSkipReason = 'missing_poster';
+      this._recordDiag('status_skip', `missing_poster id=${raw?.key?.id || '?'}`);
+      return;
+    }
     const { content } = M.unwrap(raw.message);
     if (content.protocolMessage) {
       const T = String(content.protocolMessage.type);
@@ -797,6 +887,11 @@ class WhatsApp extends EventEmitter {
       return;
     }
     if (content.reactionMessage) return;
+    if (Object.keys(content).every((k) => ['senderKeyDistributionMessage', 'messageContextInfo'].includes(k))) {
+      this._syncDiag.statusesSkipped += 1;
+      this._syncDiag.lastStatusSkipReason = 'meta_only';
+      return;
+    }
     if (!raw.key.fromMe) {
       const pn = typeof raw.pushName === 'string' ? raw.pushName.trim() : '';
       if (pn) {
@@ -805,9 +900,17 @@ class WhatsApp extends EventEmitter {
       }
     }
     const added = this.store.addStatus(raw, poster);
-    if (!added) return;
-    if (M.hasMedia(content) && this.cfg.autoDownloadStatus) { try { await this._download(raw, { status: true, poster: added.poster }); } catch (e) { this.log('!', `status download failed: ${e.message}`); } }
-    if (this.cfg.autoViewStatus && !raw.key.fromMe) await this.viewStatus(raw.key.id, added.poster).catch((e) => this.log('!', `auto-view failed: ${e.message}`));
+    if (!added) {
+      this._syncDiag.statusesSkipped += 1;
+      this._syncDiag.lastStatusSkipReason = 'duplicate_or_expired';
+      return;
+    }
+    this._syncDiag.statusesStored += 1;
+    this._syncDiag.lastStatusStoredAt = Date.now();
+    if (!opts.fromHistory) {
+      if (M.hasMedia(content) && this.cfg.autoDownloadStatus) { try { await this._download(raw, { status: true, poster: added.poster }); } catch (e) { this.log('!', `status download failed: ${e.message}`); } }
+      if (this.cfg.autoViewStatus && !raw.key.fromMe) await this.viewStatus(raw.key.id, added.poster).catch((e) => this.log('!', `auto-view failed: ${e.message}`));
+    }
     this.emit('status', this.statusView(added));
   }
 

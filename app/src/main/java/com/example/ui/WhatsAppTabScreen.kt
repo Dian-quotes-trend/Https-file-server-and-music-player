@@ -44,21 +44,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import android.graphics.BitmapFactory
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.height
-import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import com.example.lanfilebox.whatsapp.WhatsAppJsonParser
 import com.example.lanfilebox.whatsapp.WhatsAppUiState
 import com.example.lanfilebox.whatsapp.WhatsAppViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 private enum class WaSubTab(val label: String, val tag: String) {
   DASHBOARD("Status", "wa_subtab_dashboard"),
@@ -76,6 +65,17 @@ fun WhatsAppTabScreen(
 ) {
   var subTab by rememberSaveable { mutableStateOf(WaSubTab.DASHBOARD) }
   val totalUnread = remember(uiState.chats) { uiState.chats.sumOf { it.unread } }
+  val storyGroups =
+    remember(uiState.statuses, uiState.viewedStatusIds) {
+      WhatsAppJsonParser.groupStatusesBySender(uiState.statuses, uiState.viewedStatusIds)
+    }
+  val unviewedStories = remember(storyGroups) { storyGroups.sumOf { it.unviewedCount } }
+
+  LaunchedEffect(subTab) {
+    if (subTab == WaSubTab.STATUS) {
+      viewModel.refreshStatuses()
+    }
+  }
 
   Column(
     modifier = Modifier.widthIn(max = 960.dp).fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -84,7 +84,12 @@ fun WhatsAppTabScreen(
     SegmentedSubTabBar(
       options =
         WaSubTab.entries.map { tab ->
-          val lbl = if (tab == WaSubTab.CHATS && totalUnread > 0) "Chats ($totalUnread)" else tab.label
+          val lbl =
+            when {
+              tab == WaSubTab.CHATS && totalUnread > 0 -> "Chats ($totalUnread)"
+              tab == WaSubTab.STATUS && unviewedStories > 0 -> "Stories ($unviewedStories)"
+              else -> tab.label
+            }
           SubTabOption(tab, lbl, tab.tag)
         },
       selected = subTab,
@@ -176,6 +181,16 @@ fun WhatsAppTabScreen(
                   }
                 }
               }
+            }
+            item {
+              WhatsAppLiveDiagnosticsCard(
+                bridge = uiState.bridge,
+                onForceSync = { viewModel.refreshAllData() },
+                onReconnectStream = { viewModel.reconnectLiveStream() },
+                onRecoverEngine = { viewModel.recoverEngine() },
+                onBuildCopyText = { viewModel.buildDiagnosticsText() },
+                onCopied = { viewModel.refreshRuntimeInfo() },
+              )
             }
           }
 
@@ -282,166 +297,15 @@ fun WhatsAppTabScreen(
                 }
               }
             }
-            if (uiState.statuses.isEmpty()) {
+            if (storyGroups.isEmpty()) {
               item { EmptyWaCard(Icons.AutoMirrored.Outlined.Chat, "No active statuses in the last 24 hours.") }
             } else {
-              items(uiState.statuses, key = { it.id }) { s ->
-                val relMedia = s.mediaPath ?: s.mediaUrl
-                val statusLabel =
-                  when {
-                    s.text.isNotBlank() -> s.text
-                    s.type == "image" -> "Photo status"
-                    s.type == "video" -> "Video status"
-                    s.type == "gif" -> "GIF status"
-                    s.type == "audio" || s.type == "voice" -> "Audio status"
-                    s.type == "sticker" -> "Sticker status"
-                    s.type == "document" -> s.fileName ?: "Document status"
-                    s.type == "video_note" -> "Video note status"
-                    else -> s.type.replaceFirstChar { it.uppercase() }
-                  }
-                val sizeLabel =
-                  if (s.mediaSizeBytes >= 1_048_576L) {
-                    String.format(java.util.Locale.US, "%.1f MB", s.mediaSizeBytes / 1_048_576.0)
-                  } else if (s.mediaSizeBytes > 0L) {
-                    "${(s.mediaSizeBytes / 1024L).coerceAtLeast(1L)} KB"
-                  } else {
-                    ""
-                  }
-                var previewBmp by remember(relMedia) { mutableStateOf<ImageBitmap?>(null) }
-                if (!relMedia.isNullOrBlank() && (s.type == "image" || s.type == "sticker")) {
-                  LaunchedEffect(relMedia) {
-                    val file = viewModel.fetchCachedMediaFile(relMedia)
-                    if (file != null) {
-                      previewBmp = withContext(Dispatchers.IO) {
-                        runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull()
-                      }
-                    }
-                  }
-                }
-                OutlinedCard(
-                  shape = RoundedCornerShape(14.dp),
-                  colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
-                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                  modifier = Modifier.fillMaxWidth().testTag("wa_status_card_${s.id}"),
-                ) {
-                  Column(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                  ) {
-                    Row(
-                      modifier = Modifier.fillMaxWidth(),
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                      WaAvatar(name = if (s.fromMe) "Me" else s.posterName, size = 40.dp)
-                      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                          Text(
-                            if (s.fromMe) "My Status" else s.posterName,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                          )
-                          Text(
-                            formatWaTimestamp(s.timestamp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                          )
-                        }
-                        if (!s.fromMe && s.posterPhone.isNotBlank() && !s.posterName.contains(s.posterPhone)) {
-                          Text(
-                            "+${s.posterPhone}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                          )
-                        }
-                      }
-                      if (s.fromMe) {
-                        IconButton(
-                          onClick = { viewModel.deleteOwnStatus(s.id) },
-                          modifier = Modifier.testTag("wa_status_delete_${s.id}"),
-                        ) {
-                          Icon(Icons.Outlined.Delete, contentDescription = "Delete status", tint = MaterialTheme.colorScheme.error)
-                        }
-                      }
-                    }
-
-                    if (previewBmp != null) {
-                      Image(
-                        bitmap = previewBmp!!,
-                        contentDescription = "Status media from ${s.posterName}",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(10.dp)),
-                      )
-                    }
-
-                    if (s.hasMediaType) {
-                      val metaText = buildString {
-                        append(s.type.replace('_', ' ').uppercase())
-                        if (sizeLabel.isNotBlank()) append(" · $sizeLabel")
-                        if (!relMedia.isNullOrBlank()) append(" · Saved")
-                      }
-                      Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                      ) {
-                        Text(
-                          metaText,
-                          style = MaterialTheme.typography.labelSmall,
-                          color = MaterialTheme.colorScheme.onSurfaceVariant,
-                          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                      }
-                    }
-
-                    Text(statusLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                      if (s.hasMediaType && relMedia.isNullOrBlank()) {
-                        OutlinedButton(
-                          onClick = { viewModel.downloadStatusMedia(s) },
-                          enabled = !s.isDownloadingMedia,
-                          modifier = Modifier.heightIn(min = 48.dp).testTag("wa_status_download_${s.id}"),
-                        ) {
-                          if (s.isDownloadingMedia) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Downloading…")
-                          } else {
-                            Icon(Icons.Outlined.Download, contentDescription = "Download status media", modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Download Media")
-                          }
-                        }
-                      } else if (!relMedia.isNullOrBlank()) {
-                        OutlinedButton(
-                          onClick = {
-                            viewModel.saveMediaToDownloads(
-                              relMedia,
-                              s.fileName ?: "status_${s.id}",
-                              s.mimetype,
-                            )
-                          },
-                          modifier = Modifier.heightIn(min = 48.dp).testTag("wa_status_save_${s.id}"),
-                        ) {
-                          Icon(Icons.Outlined.Download, contentDescription = "Save status media to Downloads", modifier = Modifier.size(16.dp))
-                          Spacer(Modifier.width(6.dp))
-                          Text("Save")
-                        }
-                      }
-                      if (!s.fromMe) {
-                        OutlinedButton(
-                          onClick = { viewModel.markStatusViewed(s) },
-                          modifier = Modifier.heightIn(min = 48.dp).testTag("wa_status_view_${s.id}"),
-                        ) {
-                          Icon(Icons.Outlined.Visibility, contentDescription = "Mark status viewed", modifier = Modifier.size(16.dp))
-                          Spacer(Modifier.width(6.dp))
-                          Text("Mark Viewed")
-                        }
-                      }
-                    }
-                  }
-                }
+              items(storyGroups, key = { it.groupKey }) { group ->
+                WhatsAppStoryGroupCard(
+                  group = group,
+                  viewedIds = uiState.viewedStatusIds,
+                  viewModel = viewModel,
+                )
               }
             }
           }

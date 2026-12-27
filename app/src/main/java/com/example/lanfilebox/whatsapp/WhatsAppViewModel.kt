@@ -124,7 +124,23 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(engine = snap) }
       }
     }
+    val savedViewed = loadViewedStatusIds()
+    if (savedViewed.isNotEmpty()) {
+      _uiState.update { it.copy(viewedStatusIds = savedViewed) }
+    }
     refreshRuntimeInfo()
+  }
+
+  private fun viewedPrefs() = appContext.getSharedPreferences("wa_viewed_statuses", android.content.Context.MODE_PRIVATE)
+
+  private fun loadViewedStatusIds(): Set<String> =
+    viewedPrefs().getStringSet("ids", emptySet())?.toSet().orEmpty()
+
+  private fun persistViewedStatusId(id: String) {
+    if (id.isBlank()) return
+    val next = (_uiState.value.viewedStatusIds + id).toList().takeLast(200).toSet()
+    viewedPrefs().edit().putStringSet("ids", next).apply()
+    _uiState.update { it.copy(viewedStatusIds = next) }
   }
 
   internal fun handleLiveEvent(ev: WhatsAppEventItem) {
@@ -246,6 +262,7 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
       "sse-reconnected" -> {
         viewModelScope.launch(Dispatchers.IO) {
           loadChatsInternal()
+          loadStatusesInternal()
           _uiState.value.activeChatJid?.let { jid ->
             val (code, body) = WhatsAppApiClient.listMessages(appContext, jid)
             if (code in 200..299) {
@@ -294,6 +311,7 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
             }
             withContext(Dispatchers.IO) {
               loadChatsInternal()
+              loadStatusesInternal()
               _uiState.value.activeChatJid?.let { jid ->
                 val (code, body) = WhatsAppApiClient.listMessages(appContext, jid)
                 if (code in 200..299) {
@@ -987,12 +1005,75 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
       val (code, body) = withContext(Dispatchers.IO) {
         WhatsAppApiClient.viewStatus(appContext, status.id, status.poster.ifBlank { null })
       }
+      if (code in 200..299) {
+        persistViewedStatusId(status.id)
+      }
       _uiState.update {
         it.copy(
           statusMessage = if (code in 200..299) "Status marked as viewed." else extractErr(body, "Could not mark status as viewed.")
         )
       }
     }
+  }
+
+  fun refreshStatuses() {
+    viewModelScope.launch {
+      withContext(Dispatchers.IO) { loadStatusesInternal() }
+    }
+  }
+
+  fun reconnectLiveStream() {
+    viewModelScope.launch {
+      withContext(Dispatchers.IO) {
+        WhatsAppApiClient.reconnectSse(appContext)
+        WhatsAppApiClient.fetchStatus(appContext)
+        loadChatsInternal()
+        loadStatusesInternal()
+        _uiState.value.activeChatJid?.let { jid ->
+          val (code, body) = WhatsAppApiClient.listMessages(appContext, jid)
+          if (code in 200..299) {
+            _uiState.update { it.copy(messages = WhatsAppJsonParser.parseMessages(body)) }
+          }
+        }
+      }
+      _uiState.update { it.copy(statusMessage = "Live stream reconnected and synced.") }
+    }
+  }
+
+  fun recoverEngine() {
+    viewModelScope.launch {
+      val (code, body) = withContext(Dispatchers.IO) { WhatsAppApiClient.recoverEngine(appContext) }
+      if (code in 200..299) {
+        withContext(Dispatchers.IO) {
+          WhatsAppApiClient.fetchStatus(appContext)
+          WhatsAppApiClient.reconnectSse(appContext)
+          loadChatsInternal()
+          loadStatusesInternal()
+        }
+        _uiState.update { it.copy(statusMessage = "WhatsApp connection recovered.") }
+      } else {
+        _uiState.update { it.copy(statusMessage = extractErr(body, "Could not recover WhatsApp engine.")) }
+      }
+    }
+  }
+
+  fun buildDiagnosticsText(): String {
+    val b = _uiState.value.bridge
+    return buildString {
+      appendLine("LAN FileBox WhatsApp Live Diagnostics")
+      appendLine("Engine: ${b.engineState} | Connection: ${b.connectionState} | Phase: ${b.lastPhase}")
+      appendLine("SSE: ${if (b.sseConnected) "connected" else "disconnected"} | Reconnects: ${b.sseReconnectCount}")
+      appendLine("Last SSE ping ms: ${b.sseLastPingMs} | Last event ms: ${b.sseLastEventMs}")
+      appendLine("Upserts seen: ${b.syncUpsertsSeen} | Stubs: ${b.syncStubEventsSeen} | Silent append: ${b.syncAppendDropped}")
+      appendLine("Messages stored/skipped: ${b.syncMessagesStored}/${b.syncMessagesSkipped} | Last skip: ${b.syncLastMessageSkipReason.ifBlank { "none" }}")
+      appendLine("Statuses seen/stored/skipped: ${b.syncStatusesSeen}/${b.syncStatusesStored}/${b.syncStatusesSkipped} | Last skip: ${b.syncLastStatusSkipReason.ifBlank { "none" }}")
+      if (b.lastError.isNotBlank()) appendLine("Last error: ${b.lastError}")
+      if (b.lastDisconnectSummary.isNotBlank()) appendLine("Last disconnect: ${b.lastDisconnectSummary}")
+      if (b.recentDiagSummary.isNotBlank()) {
+        appendLine("Recent trace:")
+        appendLine(b.recentDiagSummary)
+      }
+    }.trim()
   }
 
   fun deleteOwnStatus(id: String) {

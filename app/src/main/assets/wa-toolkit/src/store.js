@@ -18,7 +18,10 @@ function num(x) {              // protobuf Long / {low,high} / number / string -
   if (typeof x.low === 'number') return (x.high || 0) * 4294967296 + (x.low >>> 0);
   return 0;
 }
-const tsOf = (raw) => num(raw?.messageTimestamp);
+const tsOf = (raw) => {
+  const n = num(raw?.messageTimestamp);
+  return n > 1e12 ? Math.floor(n / 1000) : n;
+};
 const clean = (s) => (typeof s === 'string' ? s.trim() : '');
 
 class Store {

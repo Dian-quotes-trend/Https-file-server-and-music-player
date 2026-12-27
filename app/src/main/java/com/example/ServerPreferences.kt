@@ -263,6 +263,8 @@ data class ServerSettings(
   val tlsMode: String = ServerPreferences.TLS_MODE_AUTO,
   val tlsValidityDays: Int = ServerPreferences.DEFAULT_TLS_VALIDITY_DAYS,
   val shakeToOpenHub: Boolean = true,
+  val shakeSensitivity: Int = ServerPreferences.DEFAULT_SHAKE_SENSITIVITY,
+  val wakeHubOnScreenOn: Boolean = true,
 )
 
 class ServerPreferences(context: Context) {
@@ -290,6 +292,8 @@ class ServerPreferences(context: Context) {
       tlsMode = getTlsMode(),
       tlsValidityDays = getTlsValidityDays(),
       shakeToOpenHub = isShakeToOpenHubEnabled(),
+      shakeSensitivity = getShakeSensitivity(),
+      wakeHubOnScreenOn = isWakeHubOnScreenOnEnabled(),
     )
   }
 
@@ -366,6 +370,20 @@ class ServerPreferences(context: Context) {
 
   fun setShakeToOpenHubEnabled(enabled: Boolean) {
     prefs.edit().putBoolean(KEY_SHAKE_TO_OPEN_HUB, enabled).apply()
+  }
+
+  fun getShakeSensitivity(): Int {
+    return prefs.getInt(KEY_SHAKE_SENSITIVITY, DEFAULT_SHAKE_SENSITIVITY).coerceIn(0, 100)
+  }
+
+  fun setShakeSensitivity(sensitivity: Int) {
+    prefs.edit().putInt(KEY_SHAKE_SENSITIVITY, sensitivity.coerceIn(0, 100)).apply()
+  }
+
+  fun isWakeHubOnScreenOnEnabled(): Boolean = prefs.getBoolean(KEY_WAKE_HUB_ON_SCREEN_ON, true)
+
+  fun setWakeHubOnScreenOnEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_WAKE_HUB_ON_SCREEN_ON, enabled).apply()
   }
 
   fun isPinLockEnabled(): Boolean = prefs.getBoolean(KEY_PIN_LOCK_ENABLED, false)
@@ -580,7 +598,36 @@ class ServerPreferences(context: Context) {
     private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
     private const val KEY_LAST_BOOT_START = "last_boot_start"
     private const val KEY_SHAKE_TO_OPEN_HUB = "shake_to_open_hub"
+    private const val KEY_SHAKE_SENSITIVITY = "shake_sensitivity"
+    private const val KEY_WAKE_HUB_ON_SCREEN_ON = "wake_hub_on_screen_on"
     private const val HEX_CHARS = "0123456789abcdef"
+
+    const val DEFAULT_SHAKE_SENSITIVITY = 55
+
+    data class ShakeThresholds(
+      val spikeGForce: Float,
+      val strongSingleSpikeGForce: Float,
+      val minSpikeDelta: Float,
+    )
+
+    /**
+     * Maps user sensitivity [0..100] (higher = easier to trigger) monotonically to G-force
+     * and delta acceleration thresholds.
+     * At 0 (firm): spike=3.15g, single=4.00g, delta=16.0
+     * At 55 (default): spike=2.27g, single=3.04g, delta=10.5
+     * At 100 (light): spike=1.55g, single=2.25g, delta=6.0
+     */
+    fun computeShakeThresholds(sensitivity: Int): ShakeThresholds {
+      val s = sensitivity.coerceIn(0, 100) / 100f
+      val spike = 3.15f - s * 1.60f
+      val strong = 4.00f - s * 1.75f
+      val delta = 16.0f - s * 10.0f
+      return ShakeThresholds(
+        spikeGForce = spike,
+        strongSingleSpikeGForce = strong,
+        minSpikeDelta = delta,
+      )
+    }
 
     const val DEFAULT_PORT = 8080
     const val DEFAULT_HTTPS_PORT = 8443

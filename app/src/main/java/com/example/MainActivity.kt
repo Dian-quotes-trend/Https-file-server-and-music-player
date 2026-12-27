@@ -1164,6 +1164,20 @@ fun LanFileBoxScreen(
                             onWifiLockToggle = { viewModel.setKeepWifiHighPerf(it) },
                             onScreenAwakeToggle = { viewModel.setKeepScreenAwake(it) },
                             onShakeToOpenToggle = { viewModel.setShakeToOpenHub(it) },
+                            onShakeSensitivityChange = { value ->
+                              viewModel.setShakeSensitivity(value)
+                              showToastMessage("Shake sensitivity set to $value%")
+                            },
+                            onWakeHubOnScreenOnToggle = { viewModel.setWakeHubOnScreenOn(it) },
+                            onTestHubLaunch = {
+                              val outcome = FsiScheduler.testTriggerHub(context)
+                              showToastMessage(outcome)
+                            },
+                            onRequestNotifications = ::requestNotificationAccess,
+                            onOpenOverlaySettings = { FsiScheduler.openOverlaySettings(context) },
+                            onOpenFullScreenIntentSettings = { FsiScheduler.openFullScreenIntentSettings(context) },
+                            onOpenExactAlarmSettings = { FsiScheduler.openExactAlarmSettings(context) },
+                            onOpenBatterySettings = ::openBatteryOptimizationSettings,
                           )
                         }
                         item {
@@ -1311,6 +1325,9 @@ fun LanFileBoxScreen(
                             onRequestLocation = ::requestLocationPermissions,
                             onOpenWriteSettings = ::openWriteSettings,
                             onOpenAccessibilitySettings = ::openAccessibilitySettings,
+                            onOpenOverlaySettings = { FsiScheduler.openOverlaySettings(context) },
+                            onOpenFullScreenIntentSettings = { FsiScheduler.openFullScreenIntentSettings(context) },
+                            onOpenExactAlarmSettings = { FsiScheduler.openExactAlarmSettings(context) },
                           )
                         }
                       }

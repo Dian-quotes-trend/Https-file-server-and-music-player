@@ -55,6 +55,22 @@ data class WhatsAppBridgeState(
   val baileysLoaded: Boolean? = null,
   val moduleExportsSummary: String = "",
   val recentDiagSummary: String = "",
+  val sseLastPingMs: Long = 0L,
+  val sseLastEventMs: Long = 0L,
+  val sseReconnectCount: Int = 0,
+  val syncUpsertsSeen: Int = 0,
+  val syncMessagesStored: Int = 0,
+  val syncMessagesSkipped: Int = 0,
+  val syncLastMessageSkipReason: String = "",
+  val syncLastUpsertAtMs: Long = 0L,
+  val syncLastMessageStoredAtMs: Long = 0L,
+  val syncStatusesSeen: Int = 0,
+  val syncStatusesStored: Int = 0,
+  val syncStatusesSkipped: Int = 0,
+  val syncLastStatusSkipReason: String = "",
+  val syncLastStatusStoredAtMs: Long = 0L,
+  val syncStubEventsSeen: Int = 0,
+  val syncAppendDropped: Int = 0,
 )
 
 /**
@@ -329,6 +345,8 @@ object WhatsAppApiClient {
     val baileysLoaded = if (obj.has("baileysLoaded") && !obj.isNull("baileysLoaded")) obj.optBoolean("baileysLoaded") else null
     val hasExplicitLastError = obj.has("lastError")
 
+    val syncDiag = obj.optJSONObject("syncDiag")
+
     updateEngineState { cur ->
       val resolvedConn = nextConnState.ifBlank { cur.connectionState }
       val resolvedLastError =
@@ -359,6 +377,19 @@ object WhatsAppApiClient {
         baileysLoaded = baileysLoaded ?: cur.baileysLoaded,
         moduleExportsSummary = moduleExports.ifBlank { cur.moduleExportsSummary },
         recentDiagSummary = recentDiag.ifBlank { cur.recentDiagSummary },
+        syncUpsertsSeen = syncDiag?.optInt("upsertsSeen", cur.syncUpsertsSeen) ?: cur.syncUpsertsSeen,
+        syncMessagesStored = syncDiag?.optInt("messagesStored", cur.syncMessagesStored) ?: cur.syncMessagesStored,
+        syncMessagesSkipped = syncDiag?.optInt("messagesSkipped", cur.syncMessagesSkipped) ?: cur.syncMessagesSkipped,
+        syncLastMessageSkipReason = if (syncDiag != null) optNullableString(syncDiag, "lastMessageSkipReason").ifBlank { cur.syncLastMessageSkipReason } else cur.syncLastMessageSkipReason,
+        syncLastUpsertAtMs = syncDiag?.optLong("lastUpsertAt", cur.syncLastUpsertAtMs) ?: cur.syncLastUpsertAtMs,
+        syncLastMessageStoredAtMs = syncDiag?.optLong("lastMessageStoredAt", cur.syncLastMessageStoredAtMs) ?: cur.syncLastMessageStoredAtMs,
+        syncStatusesSeen = syncDiag?.optInt("statusesSeen", cur.syncStatusesSeen) ?: cur.syncStatusesSeen,
+        syncStatusesStored = syncDiag?.optInt("statusesStored", cur.syncStatusesStored) ?: cur.syncStatusesStored,
+        syncStatusesSkipped = syncDiag?.optInt("statusesSkipped", cur.syncStatusesSkipped) ?: cur.syncStatusesSkipped,
+        syncLastStatusSkipReason = if (syncDiag != null) optNullableString(syncDiag, "lastStatusSkipReason").ifBlank { cur.syncLastStatusSkipReason } else cur.syncLastStatusSkipReason,
+        syncLastStatusStoredAtMs = syncDiag?.optLong("lastStatusStoredAt", cur.syncLastStatusStoredAtMs) ?: cur.syncLastStatusStoredAtMs,
+        syncStubEventsSeen = syncDiag?.optInt("stubEventsSeen", cur.syncStubEventsSeen) ?: cur.syncStubEventsSeen,
+        syncAppendDropped = syncDiag?.optInt("appendWindowDropped", cur.syncAppendDropped) ?: cur.syncAppendDropped,
       )
     }
   }
@@ -590,7 +621,7 @@ object WhatsAppApiClient {
                 conn = (URL(url).openConnection() as HttpURLConnection).apply {
                   requestMethod = "GET"
                   connectTimeout = CONNECT_TIMEOUT_MS
-                  readTimeout = 60_000
+                  readTimeout = 45_000 // Server pings every 20s; 45s silence catches half-open loopback sockets
                   useCaches = false
                   setRequestProperty("Accept", "text/event-stream")
                   setRequestProperty("Cache-Control", "no-cache")
@@ -603,7 +634,14 @@ object WhatsAppApiClient {
                 backoffMs = 1_000L
                 val isReconnect = everConnected
                 everConnected = true
-                updateEngineState { it.copy(sseConnected = true) }
+                val nowConnected = System.currentTimeMillis()
+                updateEngineState {
+                  it.copy(
+                    sseConnected = true,
+                    sseLastPingMs = nowConnected,
+                    sseReconnectCount = if (isReconnect) it.sseReconnectCount + 1 else it.sseReconnectCount,
+                  )
+                }
                 if (isReconnect) {
                   recordSseEvent("sse-reconnected", "{}")
                 }
@@ -613,7 +651,10 @@ object WhatsAppApiClient {
                   while (sseRunning.get()) {
                     val line = reader.readLine() ?: break
                     when {
-                      line.startsWith(":") -> Unit // keepalive ping
+                      line.startsWith(":") -> {
+                        val pingAt = System.currentTimeMillis()
+                        updateEngineState { it.copy(sseLastPingMs = pingAt) }
+                      }
                       line.startsWith("event:") -> currentEvent = line.substring(6).trim()
                       line.startsWith("data:") -> {
                         if (dataLines.isNotEmpty()) dataLines.append('\n')
@@ -621,6 +662,8 @@ object WhatsAppApiClient {
                       }
                       line.isEmpty() -> {
                         if (dataLines.isNotEmpty()) {
+                          val evAt = System.currentTimeMillis()
+                          updateEngineState { it.copy(sseLastEventMs = evAt, sseLastPingMs = evAt) }
                           recordSseEvent(currentEvent, dataLines.toString())
                           dataLines.setLength(0)
                           currentEvent = "message"
@@ -668,6 +711,11 @@ object WhatsAppApiClient {
     sseThread?.interrupt()
     sseThread = null
     updateEngineState { it.copy(sseConnected = false) }
+  }
+
+  fun reconnectSse(context: Context) {
+    stopSse()
+    startSse(context)
   }
 
   internal fun recordSseEvent(eventName: String, dataJson: String) {

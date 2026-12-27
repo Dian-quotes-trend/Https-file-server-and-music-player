@@ -144,6 +144,19 @@ data class WaStatusItem(
     get() = type in setOf("image", "video", "gif", "audio", "voice", "sticker", "document", "video_note")
 }
 
+data class WaStatusGroup(
+  val groupKey: String,
+  val displayName: String,
+  val phone: String,
+  val isMine: Boolean,
+  val items: List<WaStatusItem>,
+  val latestTimestamp: Long,
+  val unviewedCount: Int,
+) {
+  val totalCount: Int get() = items.size
+  val hasUnviewed: Boolean get() = unviewedCount > 0
+}
+
 sealed interface WaQrState {
   data object Idle : WaQrState
   data object Loading : WaQrState
@@ -168,6 +181,7 @@ data class WhatsAppUiState(
   val replyingTo: WaMessageItem? = null,
   val contacts: List<WaContactItem> = emptyList(),
   val statuses: List<WaStatusItem> = emptyList(),
+  val viewedStatusIds: Set<String> = emptySet(),
   val storageBytes: Long = 0L,
   val loopbackPort: Int = WhatsAppKeystoreManager.DEFAULT_PORT,
 )
@@ -346,5 +360,50 @@ internal object WhatsAppJsonParser {
     val da = ca.substringBefore("@").filter { it.isDigit() }
     val db = cb.substringBefore("@").filter { it.isDigit() }
     return da.isNotEmpty() && da == db
+  }
+
+  fun groupStatusesBySender(
+    statuses: List<WaStatusItem>,
+    viewedIds: Set<String> = emptySet(),
+  ): List<WaStatusGroup> {
+    if (statuses.isEmpty()) return emptyList()
+    val grouped = LinkedHashMap<String, MutableList<WaStatusItem>>()
+    for (s in statuses) {
+      val key =
+        when {
+          s.fromMe -> "__me__"
+          s.posterPhone.isNotBlank() -> "pn:${s.posterPhone}"
+          s.poster.isNotBlank() -> "jid:${s.poster.trim().lowercase()}"
+          else -> "name:${s.posterName.trim().lowercase()}"
+        }
+      grouped.getOrPut(key) { mutableListOf() }.add(s)
+    }
+    return grouped.entries.map { (key, rawList) ->
+      val ordered = rawList.sortedBy { it.timestamp }
+      val first = ordered.last()
+      val isMine = first.fromMe
+      val bestName =
+        if (isMine) {
+          "My Status"
+        } else {
+          ordered.firstOrNull { !it.posterName.endsWith("@lid") && it.posterName.isNotBlank() }?.posterName
+            ?: first.posterName
+        }
+      val bestPhone = ordered.firstOrNull { it.posterPhone.isNotBlank() }?.posterPhone.orEmpty()
+      val unviewed = if (isMine) 0 else ordered.count { it.id !in viewedIds }
+      WaStatusGroup(
+        groupKey = key,
+        displayName = bestName,
+        phone = bestPhone,
+        isMine = isMine,
+        items = ordered,
+        latestTimestamp = ordered.maxOfOrNull { it.timestamp } ?: 0L,
+        unviewedCount = unviewed,
+      )
+    }.sortedWith(
+      compareByDescending<WaStatusGroup> { it.isMine }
+        .thenByDescending { it.hasUnviewed }
+        .thenByDescending { it.latestTimestamp }
+    )
   }
 }

@@ -164,7 +164,18 @@
     <string name="cd_hub_clients">Inspect connected LAN clients history</string>
     <string name="cd_hub_rules">Configure quiet hours and low-battery pause rules</string>
     <string name="label_shake_to_open">Shake to Open Server Hub</string>
-    <string name="desc_shake_to_open">Shake the phone while the server runs to launch the full-screen Server Hub</string>
+    <string name="desc_shake_to_open">Shake the phone while the server runs to launch the full-screen Server Hub (requires the persistent server notification)</string>
+    <string name="label_wake_hub_on_screen_on">Show Hub on Screen Wake</string>
+    <string name="desc_wake_hub_on_screen_on">Open the Server Hub automatically on every screen wake while running and not snoozed</string>
+    <string name="label_shake_sensitivity">Shake Sensitivity</string>
+    <string name="action_test_shake_hub">Test Hub Launch</string>
+    <string name="label_overlay_permission">Display Over Other Apps</string>
+    <string name="label_fsi_permission">Full-Screen Intent</string>
+    <string name="label_exact_alarm_permission">Exact Reminder Alarms</string>
+    <string name="notif_action_open_hub">Open Hub</string>
+    <string name="notif_action_pause_shake">Pause Shake</string>
+    <string name="notif_action_resume_shake">Resume Shake</string>
+    <string name="notif_action_snooze_10m">Snooze 10m</string>
     <string name="music_player_title">Music Player</string>
     <string name="music_now_playing_header">NOW PLAYING FROM HOST</string>
     <string name="music_no_track_title">No track selected</string>
@@ -210,5 +221,26 @@
     <string name="cd_chess_flip">Flip chessboard orientation</string>
     <string name="cd_chess_hint">Show recommended move hint</string>
     <string name="chess_settings_done">Done</string>
+    <string name="fsi_hub_web_browser">Web Browser</string>
+    <string name="fsi_hub_web_browser_subtitle">Search the web or open any URL</string>
+    <string name="cd_hub_web_browser">Open embedded web browser</string>
+    <string name="browser_title">Web Browser</string>
+    <string name="browser_start_subtitle">Enter a website address or search query</string>
+    <string name="browser_url_placeholder">Search or enter web URL…</string>
+    <string name="browser_safety_note">Only web links (http / https) load inside this browser. Device files and scripts are blocked.</string>
+    <string name="browser_quick_links">QUICK LINKS</string>
+    <string name="browser_shortcut_local_server">Local Server</string>
+    <string name="browser_action_retry">Retry</string>
+    <string name="cd_browser_back_to_hub">Return to Server Hub</string>
+    <string name="cd_browser_clear_url">Clear address bar</string>
+    <string name="cd_browser_go">Go to address or search</string>
+    <string name="cd_browser_back">Navigate back</string>
+    <string name="cd_browser_forward">Navigate forward</string>
+    <string name="cd_browser_home">Go to browser start page</string>
+    <string name="cd_browser_reload">Reload page</string>
+    <string name="cd_browser_stop">Stop loading page</string>
+    <string name="cd_browser_open_external">Open in default browser</string>
+    <string name="cd_browser_secure_https">Secure HTTPS connection</string>
+    <string name="cd_browser_unencrypted_http">Unencrypted HTTP connection</string>
 </resources>
 

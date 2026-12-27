@@ -649,15 +649,95 @@ class WhatsAppMessagingAndMediaTest {
     val clientJs = File("src/main/assets/wa-toolkit/src/client.js").readText()
     val resetCount = Regex("this\\._retried405Count\\s*=\\s*0").findAll(clientJs).count()
     assertTrue("client.js must initialize and reset _retried405Count in constructor/start/recover/logout", resetCount >= 4)
+    assertTrue("client.js must widen FRESH_APPEND_S to 1800", clientJs.contains("FRESH_APPEND_S = 1800"))
+    assertTrue("client.js must track _syncDiag telemetry", clientJs.contains("this._syncDiag"))
+    assertTrue("client.js must expose syncDiag in status()", clientJs.contains("syncDiag:"))
+    assertTrue("client.js must resolve broadened poster alt fields", clientJs.contains("participantAlt") && clientJs.contains("remoteJidAlt"))
+
+    val storeJs = File("src/main/assets/wa-toolkit/src/store.js").readText()
+    assertTrue("store.js tsOf must normalize ms timestamps", storeJs.contains("1e12"))
 
     val bridgeKt = File("src/main/java/com/example/lanfilebox/whatsapp/WhatsAppNodeBridge.kt").readText()
-    assertTrue("Extraction marker must be bumped to v11", bridgeKt.contains("engine_extracted_v11"))
+    assertTrue("Extraction marker must be bumped to v12", bridgeKt.contains("engine_extracted_v12"))
+  }
+
+  @Test
+  fun groupStatusesBySender_pinsMineMergesIdentityOrdersAscAndCountsUnviewed() {
+    val statuses = listOf(
+      com.example.lanfilebox.whatsapp.WaStatusItem(
+        id = "bob-2",
+        poster = "256700222333@s.whatsapp.net",
+        posterName = "Bob",
+        posterPhone = "+256700222333",
+        fromMe = false,
+        type = "text",
+        text = "Later",
+        timestamp = 1700003000L,
+      ),
+      com.example.lanfilebox.whatsapp.WaStatusItem(
+        id = "bob-1",
+        poster = "999999@lid",
+        posterName = "Bob",
+        posterPhone = "+256700222333",
+        fromMe = false,
+        type = "image",
+        text = "Earlier",
+        timestamp = 1700002000L,
+      ),
+      com.example.lanfilebox.whatsapp.WaStatusItem(
+        id = "me-1",
+        poster = "me@s.whatsapp.net",
+        posterName = "Me",
+        posterPhone = "",
+        fromMe = true,
+        type = "text",
+        text = "My update",
+        timestamp = 1700001000L,
+      ),
+      com.example.lanfilebox.whatsapp.WaStatusItem(
+        id = "carol-1",
+        poster = "256700444555@s.whatsapp.net",
+        posterName = "Carol",
+        posterPhone = "+256700444555",
+        fromMe = false,
+        type = "text",
+        text = "Viewed already",
+        timestamp = 1700004000L,
+      ),
+    )
+
+    val groups = com.example.lanfilebox.whatsapp.WhatsAppJsonParser.groupStatusesBySender(
+      statuses = statuses,
+      viewedIds = setOf("bob-1", "carol-1"),
+    )
+    assertEquals(3, groups.size)
+    // My Status pinned first
+    assertTrue(groups[0].isMine)
+    assertEquals("My Status", groups[0].displayName)
+    // Unviewed group (Bob) comes before already-viewed newer group (Carol)
+    assertEquals("Bob", groups[1].displayName)
+    assertEquals(2, groups[1].items.size)
+    assertEquals("bob-1", groups[1].items[0].id)
+    assertEquals("bob-2", groups[1].items[1].id)
+    assertEquals(1, groups[1].unviewedCount)
+    assertTrue(groups[1].hasUnviewed)
+    // Carol is viewed so sorted last despite newer timestamp
+    assertEquals("Carol", groups[2].displayName)
+    assertEquals(0, groups[2].unviewedCount)
+    assertFalse(groups[2].hasUnviewed)
   }
 
   @Test
   fun webUi_statusSenderMediaAndOfflineBadge_stayStrictlyEs5Css2() {
     val html = WhatsAppWebUiModule.HTML
     assertTrue(html.contains("Disabled (on-demand only)"))
+    assertTrue(html.contains("wmdLiveDiagBox"))
+    assertTrue(html.contains("wmdReconnectSseBtn"))
+
+    val css = WhatsAppWebUiModule.CSS
+    assertFalse("CSS3 flex forbidden", css.contains("display:flex") || css.contains("display: flex"))
+    assertFalse("CSS3 grid forbidden", css.contains("display:grid") || css.contains("display: grid"))
+    assertFalse("CSS custom var forbidden", css.contains("var(--"))
 
     val js = WhatsAppWebUiModule.JS
     assertTrue(js.contains("Offline cache"))
@@ -666,9 +746,13 @@ class WhatsAppMessagingAndMediaTest {
     assertTrue(js.contains("posterPhone"))
     assertTrue(js.contains("video_note"))
     assertTrue(js.contains("sticker"))
+    assertTrue(js.contains("syncDiag"))
+    assertTrue(js.contains("sse-reconnect"))
+    assertTrue(js.contains("reloadStatuses = true"))
     assertFalse("ES6 let found", Regex("\\blet\\s+").containsMatchIn(js))
     assertFalse("ES6 const found", Regex("\\bconst\\s+").containsMatchIn(js))
     assertFalse("ES6 arrow function found", js.contains("=>"))
     assertFalse("ES6 template literal found", js.contains("`"))
+    assertFalse("fetch() forbidden in ES5 Web UI", js.contains("fetch("))
   }
 }

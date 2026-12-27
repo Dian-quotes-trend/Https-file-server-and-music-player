@@ -2240,6 +2240,13 @@ object WhatsAppWebUiModule {
               <div id="wmdSetPanelStorage" class="wmd-card" style="display:none;">
                 <div style="font-size:16px;font-weight:bold;color:#111b21;margin-bottom:10px;">Private Storage</div>
                 <div style="font-size:13px;color:#54656f;line-height:22px;" id="wmdStorageInfo">Loading storage details&#8230;</div>
+                <div style="margin-top:12px;padding-top:10px;border-top:1px solid #e9edef;">
+                  <div style="font-size:14px;font-weight:bold;color:#111b21;margin-bottom:6px;">Live Sync Diagnostics</div>
+                  <div style="font-size:12px;color:#54656f;line-height:20px;font-family:monospace;" id="wmdLiveDiagBox">Waiting for engine telemetry&#8230;</div>
+                  <div style="margin-top:8px;">
+                    <button type="button" class="wmd-btn" id="wmdReconnectSseBtn">Reconnect Live Stream</button>
+                  </div>
+                </div>
               </div>
 
               <div id="wmdSetPanelAbout" class="wmd-card" style="display:none;">
@@ -2816,6 +2823,15 @@ object WhatsAppWebUiModule {
           "<strong>Disk usage:</strong> " + formatBytes(d.privateStorageBytes || 0) + "<br>" +
           "<strong>Message limit per chat:</strong> 300";
       }
+      if (el("wmdLiveDiagBox")) {
+        var sd = d.syncDiag || {};
+        var pingAge = d.sseLastPingMs ? (Math.max(0, Math.round((new Date().getTime() - d.sseLastPingMs) / 1000)) + "s ago") : "never";
+        el("wmdLiveDiagBox").innerHTML =
+          "SSE: " + (d.sseConnected ? "LIVE" : "STALLED") + " (reconnects: " + String(d.sseReconnectCount || 0) + ", ping: " + escapeHtml(pingAge) + ")<br>" +
+          "Upserts: " + String(sd.upsertsSeen || 0) + " | Stubs: " + String(sd.stubEventsSeen || 0) + " | Silent append: " + String(sd.appendWindowDropped || 0) + "<br>" +
+          "Messages stored/skipped: " + String(sd.messagesStored || 0) + "/" + String(sd.messagesSkipped || 0) + (sd.lastMessageSkipReason ? (" (" + escapeHtml(String(sd.lastMessageSkipReason)) + ")") : "") + "<br>" +
+          "Statuses seen/stored/skipped: " + String(sd.statusesSeen || 0) + "/" + String(sd.statusesStored || 0) + "/" + String(sd.statusesSkipped || 0) + (sd.lastStatusSkipReason ? (" (" + escapeHtml(String(sd.lastStatusSkipReason)) + ")") : "");
+      }
 
       /* Render Self-Installing Engine Manager State */
       var em = d.engineManager || null;
@@ -3226,6 +3242,7 @@ object WhatsAppWebUiModule {
             }
             reloadChats = true;
             reloadMsgs = true;
+            reloadStatuses = true;
           } else if (ev === "qr") {
             if (el("wmdPairTabQrBox") && el("wmdPairTabQrBox").style.display === "block" && wmdActivePage === "pair") {
               wmdFetchQrInto("wmdPairTabQrBox");
@@ -3779,77 +3796,120 @@ object WhatsAppWebUiModule {
       if (d && d.offline) {
         html += '<div class="wmd-card" style="padding:8px 12px;margin-bottom:8px;background:#fff7e6;border:1px solid #f0d399;font-size:12px;color:#7a4f01;">Offline cache &mdash; showing last synced statuses.</div>';
       }
-      var i;
+      var i, g, j;
+      var groupMap = {};
+      var groupKeys = [];
       for (i = 0; i < list.length; i++) {
-        var s = list[i] || {};
-        var rawPoster = wmdText(s.poster, wmdText(s.from, ""));
-        var phoneStr = wmdText(s.posterPhone, "");
-        if (!phoneStr && rawPoster && rawPoster.indexOf("@s.whatsapp.net") > 0) {
-          phoneStr = rawPoster.split("@")[0].replace(/[^0-9]/g, "");
+        var rawItem = list[i] || {};
+        var rPoster = wmdText(rawItem.poster, wmdText(rawItem.from, ""));
+        var rPhone = wmdText(rawItem.posterPhone, "");
+        if (!rPhone && rPoster && rPoster.indexOf("@s.whatsapp.net") > 0) {
+          rPhone = rPoster.split("@")[0].replace(/[^0-9]/g, "");
         }
-        var rawName = wmdText(s.fromName, wmdText(s.posterName, ""));
-        if (rawName === "null") { rawName = ""; }
-        var poster;
-        if (s.fromMe) {
-          poster = "My Status";
-        } else if (rawName && rawName.indexOf("@lid") < 0) {
-          poster = rawName;
-        } else if (phoneStr) {
-          poster = "+" + phoneStr;
-        } else if (rawName) {
-          poster = rawName;
-        } else if (rawPoster) {
-          poster = rawPoster;
-        } else {
-          poster = "Unknown Contact";
+        var rName = wmdText(rawItem.fromName, wmdText(rawItem.posterName, ""));
+        if (rName === "null") { rName = ""; }
+        var dispName;
+        if (rawItem.fromMe) { dispName = "My Status"; }
+        else if (rName && rName.indexOf("@lid") < 0) { dispName = rName; }
+        else if (rPhone) { dispName = "+" + rPhone; }
+        else if (rName) { dispName = rName; }
+        else if (rPoster) { dispName = rPoster; }
+        else { dispName = "Unknown Contact"; }
+        var gKey = rawItem.fromMe ? "__me__" : (rPhone ? ("pn:" + rPhone) : ("jid:" + rPoster.toLowerCase()));
+        if (!groupMap[gKey]) {
+          groupMap[gKey] = { key: gKey, name: dispName, phone: rPhone, isMine: !!rawItem.fromMe, latest: 0, items: [] };
+          groupKeys.push(gKey);
         }
-        var med = (s.media && typeof s.media === "object") ? s.media : {};
-        var rel = wmdText(med.url, "") || wmdText(med.path, "");
-        var src = wmdMediaUrl(rel, false);
-        var dl = wmdMediaUrl(rel, true);
-        var stType = wmdText(s.type, "text");
-        var stText = wmdText(s.text, "");
-        var stSize = med.size ? Number(med.size) : 0;
-        var sizeTxt = "";
-        if (stSize >= 1048576) { sizeTxt = (Math.round((stSize / 1048576) * 10) / 10) + " MB"; }
-        else if (stSize > 0) { sizeTxt = Math.max(1, Math.round(stSize / 1024)) + " KB"; }
-        var isMedia = (stType === "image" || stType === "video" || stType === "audio" || stType === "voice" || stType === "gif" || stType === "sticker" || stType === "document" || stType === "video_note");
-        html += '<div class="wmd-card">';
-        html += '<div><strong>' + escapeHtml(poster) + '</strong>';
-        if (!s.fromMe && phoneStr && poster.indexOf(phoneStr) < 0) {
-          html += ' <span style="font-size:11px;color:#54656f;font-family:monospace;">(+' + escapeHtml(phoneStr) + ')</span>';
+        var grpObj = groupMap[gKey];
+        if (!grpObj.isMine && dispName.indexOf("@lid") < 0 && grpObj.name.indexOf("@lid") >= 0) { grpObj.name = dispName; }
+        if (!grpObj.phone && rPhone) { grpObj.phone = rPhone; }
+        var itemTs = Number(rawItem.timestamp) || 0;
+        if (itemTs > grpObj.latest) { grpObj.latest = itemTs; }
+        grpObj.items.push({ s: rawItem, rawPoster: rPoster, phoneStr: rPhone, poster: dispName });
+      }
+      groupKeys.sort(function(a, b) {
+        var ga = groupMap[a];
+        var gb = groupMap[b];
+        if (ga.isMine !== gb.isMine) { return ga.isMine ? -1 : 1; }
+        return gb.latest - ga.latest;
+      });
+      for (g = 0; g < groupKeys.length; g++) {
+        var grp = groupMap[groupKeys[g]];
+        var ringBorder = grp.isMine ? "#d9dfe5" : "#00a884";
+        var countLabel = String(grp.items.length) + (grp.items.length === 1 ? " update" : " updates");
+        html += '<div class="wmd-card" style="padding:10px 12px;margin-bottom:10px;border:1px solid ' + ringBorder + ';">';
+        html += '<div role="button" tabindex="0" data-wa-st-grp="wmdStGrpBody_' + String(g) + '" style="cursor:pointer;">';
+        html += '<table style="width:100%;border-collapse:collapse;"><tr>';
+        html += '<td style="width:44px;vertical-align:middle;"><span class="wmd-avatar" style="background-color:' + (grp.isMine ? "#54656f" : wmdAvatarColor(grp.name)) + ';color:#ffffff;border:2px solid ' + ringBorder + ';">' + escapeHtml(grp.isMine ? "ME" : wmdInitials(grp.name)) + '</span></td>';
+        html += '<td style="vertical-align:middle;padding-left:8px;"><div><strong>' + escapeHtml(grp.name) + '</strong>';
+        if (!grp.isMine && grp.phone && grp.name.indexOf(grp.phone) < 0) {
+          html += ' <span style="font-size:11px;color:#54656f;font-family:monospace;">(+' + escapeHtml(grp.phone) + ')</span>';
         }
-        html += ' <span style="font-size:11px;color:#667781;">&middot; ' + escapeHtml(wmdFormatTime(s.timestamp)) + '</span></div>';
-        if (isMedia) {
-          var badgeText = stType.replace("_", " ").toUpperCase();
-          if (sizeTxt) { badgeText += " &middot; " + escapeHtml(sizeTxt); }
-          if (src) { badgeText += " &middot; Saved"; }
-          html += '<div style="margin-top:6px;"><span style="display:inline-block;padding:2px 7px;border-radius:6px;background:#f0f2f5;border:1px solid #d9dfe5;font-size:11px;color:#54656f;">' + badgeText + '</span></div>';
-        }
-        if (src && (stType === "image" || stType === "sticker")) {
-          html += '<div style="margin-top:8px;"><img class="wmd-media-img" src="' + escapeAttr(src) + '" alt="Status image" data-wa-lightbox="' + escapeAttr(src) + '" data-wa-dl="' + escapeAttr(dl) + '" data-wa-cap="' + escapeAttr(stText) + '"></div>';
-        } else if (src && (stType === "video" || stType === "gif" || stType === "video_note")) {
-          html += '<div style="margin-top:8px;"><video class="wmd-media-video" controls playsinline preload="metadata" src="' + escapeAttr(src) + '"></video></div>';
-        } else if (src && (stType === "audio" || stType === "voice")) {
-          html += '<div style="margin-top:8px;"><audio class="wmd-media-audio" controls preload="metadata" src="' + escapeAttr(src) + '"></audio></div>';
-        } else if (src && stType === "document") {
-          html += '<div style="margin-top:8px;"><span style="font-size:13px;color:#3b4a54;">' + escapeHtml(wmdText(med.fileName, "Document")) + '</span></div>';
-        } else if (!src && isMedia) {
-          html += '<div style="margin-top:8px;"><button type="button" class="wmd-btn" data-wa-st-dl="' + escapeAttr(s.id) + '" data-wa-st-poster="' + escapeAttr(rawPoster) + '">Fetch ' + escapeHtml(stType.replace("_", " ")) + (sizeTxt ? ' (' + escapeHtml(sizeTxt) + ')' : '') + '</button></div>';
-        }
-        if (stText) {
-          html += '<div style="margin-top:6px;font-size:14px;color:#3b4a54;">' + escapeHtml(stText) + '</div>';
-        }
-        html += '<div style="margin-top:8px;">';
-        if (dl) { html += '<a class="wmd-media-link" href="' + escapeAttr(dl) + '" target="_blank">Download</a>'; }
-        if (!s.fromMe) {
-          html += '<button type="button" class="wmd-btn" style="padding:4px 10px;min-height:32px;font-size:12px;" data-wa-st-view="' + escapeAttr(s.id) + '" data-wa-st-poster="' + escapeAttr(rawPoster) + '">Mark Viewed</button>';
-        } else {
-          html += '<button type="button" class="wmd-btn wmd-btn-danger" style="padding:4px 10px;min-height:32px;font-size:12px;" data-wa-st-del="' + escapeAttr(s.id) + '">Delete</button>';
+        html += '</div><div style="font-size:11px;color:#667781;">' + escapeHtml(countLabel) + ' &middot; ' + escapeHtml(wmdFormatTime(grp.latest)) + '</div></td>';
+        html += '<td style="width:68px;text-align:right;vertical-align:middle;"><span style="font-size:11px;font-weight:bold;color:#008069;">View</span></td>';
+        html += '</tr></table></div>';
+        html += '<div id="wmdStGrpBody_' + String(g) + '" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid #e9edef;">';
+        for (j = 0; j < grp.items.length; j++) {
+          var entry = grp.items[j];
+          var s = entry.s;
+          var rawPoster = entry.rawPoster;
+          var med = (s.media && typeof s.media === "object") ? s.media : {};
+          var rel = wmdText(med.url, "") || wmdText(med.path, "");
+          var src = wmdMediaUrl(rel, false);
+          var dl = wmdMediaUrl(rel, true);
+          var stType = wmdText(s.type, "text");
+          var stText = wmdText(s.text, "");
+          var stSize = med.size ? Number(med.size) : 0;
+          var sizeTxt = "";
+          if (stSize >= 1048576) { sizeTxt = (Math.round((stSize / 1048576) * 10) / 10) + " MB"; }
+          else if (stSize > 0) { sizeTxt = Math.max(1, Math.round(stSize / 1024)) + " KB"; }
+          var isMedia = (stType === "image" || stType === "video" || stType === "audio" || stType === "voice" || stType === "gif" || stType === "sticker" || stType === "document" || stType === "video_note");
+          html += '<div style="padding:8px 0;' + (j > 0 ? 'border-top:1px dashed #e9edef;' : '') + '">';
+          html += '<div style="font-size:11px;color:#667781;">Update ' + String(j + 1) + ' of ' + String(grp.items.length) + ' &middot; ' + escapeHtml(wmdFormatTime(s.timestamp)) + '</div>';
+          if (isMedia) {
+            var badgeText = stType.replace("_", " ").toUpperCase();
+            if (sizeTxt) { badgeText += " &middot; " + escapeHtml(sizeTxt); }
+            if (src) { badgeText += " &middot; Saved"; }
+            html += '<div style="margin-top:6px;"><span style="display:inline-block;padding:2px 7px;border-radius:6px;background:#f0f2f5;border:1px solid #d9dfe5;font-size:11px;color:#54656f;">' + badgeText + '</span></div>';
+          }
+          if (src && (stType === "image" || stType === "sticker")) {
+            html += '<div style="margin-top:8px;"><img class="wmd-media-img" src="' + escapeAttr(src) + '" alt="Status image" data-wa-lightbox="' + escapeAttr(src) + '" data-wa-dl="' + escapeAttr(dl) + '" data-wa-cap="' + escapeAttr(stText) + '"></div>';
+          } else if (src && (stType === "video" || stType === "gif" || stType === "video_note")) {
+            html += '<div style="margin-top:8px;"><video class="wmd-media-video" controls playsinline preload="metadata" src="' + escapeAttr(src) + '"></video></div>';
+          } else if (src && (stType === "audio" || stType === "voice")) {
+            html += '<div style="margin-top:8px;"><audio class="wmd-media-audio" controls preload="metadata" src="' + escapeAttr(src) + '"></audio></div>';
+          } else if (src && stType === "document") {
+            html += '<div style="margin-top:8px;"><span style="font-size:13px;color:#3b4a54;">' + escapeHtml(wmdText(med.fileName, "Document")) + '</span></div>';
+          } else if (!src && isMedia) {
+            html += '<div style="margin-top:8px;"><button type="button" class="wmd-btn" data-wa-st-dl="' + escapeAttr(s.id) + '" data-wa-st-poster="' + escapeAttr(rawPoster) + '">Fetch ' + escapeHtml(stType.replace("_", " ")) + (sizeTxt ? ' (' + escapeHtml(sizeTxt) + ')' : '') + '</button></div>';
+          }
+          if (stText) {
+            html += '<div style="margin-top:6px;font-size:14px;color:#3b4a54;">' + escapeHtml(stText) + '</div>';
+          }
+          html += '<div style="margin-top:8px;">';
+          if (dl) { html += '<a class="wmd-media-link" href="' + escapeAttr(dl) + '" target="_blank">Download</a>'; }
+          if (!s.fromMe) {
+            html += '<button type="button" class="wmd-btn" style="padding:4px 10px;min-height:32px;font-size:12px;" data-wa-st-view="' + escapeAttr(s.id) + '" data-wa-st-poster="' + escapeAttr(rawPoster) + '">Mark Viewed</button>';
+          } else {
+            html += '<button type="button" class="wmd-btn wmd-btn-danger" style="padding:4px 10px;min-height:32px;font-size:12px;" data-wa-st-del="' + escapeAttr(s.id) + '">Delete</button>';
+          }
+          html += '</div></div>';
         }
         html += '</div></div>';
       }
       wrap.innerHTML = html;
+      var divs = wrap.getElementsByTagName("div");
+      for (i = 0; i < divs.length; i++) {
+        var tid = divs[i].getAttribute("data-wa-st-grp");
+        if (tid) {
+          (function(hdr, targetId) {
+            hdr.onclick = function() {
+              var body = el(targetId);
+              if (body) { body.style.display = (body.style.display === "none") ? "block" : "none"; }
+            };
+          })(divs[i], tid);
+        }
+      }
       var imgs = wrap.getElementsByTagName("img");
       for (i = 0; i < imgs.length; i++) {
         (function(im) {
@@ -4370,6 +4430,15 @@ object WhatsAppWebUiModule {
     };
   }
   if (el("wmdRefreshStatusBtn")) { el("wmdRefreshStatusBtn").onclick = function() { wmdLoadStatuses(); wmdToast("Statuses refreshed.", "ok"); }; }
+  if (el("wmdReconnectSseBtn")) {
+    el("wmdReconnectSseBtn").onclick = function() {
+      wmdEngineAction(this, "/api/wa/engine/sse-reconnect", "Live stream reconnecting.", "Reconnect failed.", "{}", function() {
+        wmdLoadChats();
+        wmdLoadStatuses();
+        if (wmdActiveChatJid && wmdActivePage === "messages") { wmdLoadMessages(wmdActiveChatJid, false); }
+      });
+    };
+  }
   try {
     var waPath = (window.location.pathname || "").toLowerCase();
     var waSearch = (window.location.search || "").toLowerCase();

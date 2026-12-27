@@ -29,6 +29,7 @@ object FsiScheduler {
   private const val PREFS_NAME = "lan_filebox_prefs"
   private const val KEY_INTERVAL_MINUTES = "fsi_interval_minutes"
   private const val KEY_NEXT_TRIGGER_MS = "fsi_next_trigger_ms"
+  private const val KEY_SNOOZED_UNTIL_MS = "fsi_snoozed_until_ms"
 
   const val CHANNEL_ID = "lan_filebox_fsi_hub_channel"
   const val NOTIFICATION_ID = 4090
@@ -262,6 +263,26 @@ object FsiScheduler {
     }
   }
 
+  fun canDrawOverlays(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+      runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
+    } else {
+      true
+    }
+  }
+
+  fun openOverlaySettings(context: Context) {
+    val intent =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+          data = Uri.parse("package:${context.packageName}")
+        }
+      } else {
+        appDetailsIntent(context)
+      }
+    launchSettingsIntent(context, intent)
+  }
+
   fun openFullScreenIntentSettings(context: Context) {
     val intent =
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -359,16 +380,44 @@ object FsiScheduler {
     nm?.cancel(NOTIFICATION_ID)
   }
 
+  fun getSnoozedUntilMs(context: Context): Long {
+    return prefs(context).getLong(KEY_SNOOZED_UNTIL_MS, 0L)
+  }
+
+  fun isSnoozed(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+    return getSnoozedUntilMs(context) > nowMs
+  }
+
+  fun snoozeForMinutes(
+    context: Context,
+    minutes: Int,
+    nowMs: Long = System.currentTimeMillis(),
+  ): Long {
+    dismissCurrent(context)
+    val safeMin = minutes.coerceAtLeast(1)
+    val untilMs = nowMs + safeMin * 60_000L
+    prefs(context).edit().putLong(KEY_SNOOZED_UNTIL_MS, untilMs).apply()
+    return untilMs
+  }
+
+  fun clearSnooze(context: Context) {
+    prefs(context).edit().putLong(KEY_SNOOZED_UNTIL_MS, 0L).apply()
+  }
+
   /**
    * Dismisses the active notification and reschedules the next reminder using the
-   * user's persisted interval.
+   * user's persisted interval. Also sets a snooze deadline matching that interval
+   * (capped to 10m if interval is off) so wake-on-lock respects the snooze.
    */
   fun snooze(context: Context, nowMs: Long = System.currentTimeMillis()): Long {
     dismissCurrent(context)
     val interval = getIntervalMinutes(context)
     return if (interval > INTERVAL_OFF) {
-      scheduleNext(context, intervalMinutesOverride = interval, nowMs = nowMs)
+      val nextTrigger = scheduleNext(context, intervalMinutesOverride = interval, nowMs = nowMs)
+      prefs(context).edit().putLong(KEY_SNOOZED_UNTIL_MS, nextTrigger).apply()
+      nextTrigger
     } else {
+      snoozeForMinutes(context, 10, nowMs = nowMs)
       0L
     }
   }
@@ -378,6 +427,7 @@ object FsiScheduler {
    */
   fun cancelAll(context: Context) {
     dismissCurrent(context)
+    clearSnooze(context)
     cancelAlarmOnly(context)
   }
 
@@ -421,6 +471,28 @@ object FsiScheduler {
     }
   }
 
+  /**
+   * Called on ACTION_SCREEN_ON while the server is running. Shows the Hub on every screen
+   * wake when wake-on-screen-on is enabled and not currently snoozed.
+   */
+  fun onScreenWake(
+    context: Context,
+    nowMs: Long = System.currentTimeMillis(),
+  ): Boolean {
+    val appCtx = context.applicationContext
+    if (!ServerPreferences(appCtx).isWakeHubOnScreenOnEnabled()) return false
+    if (isSnoozed(appCtx, nowMs)) return false
+    if (isHubVisible) return false
+    triggerHub(
+      context = appCtx,
+      preferNotificationOnly = false,
+      assumeForeground = false,
+      forceImmediate = true,
+      isFromAlarm = isDeviceLocked(appCtx),
+    )
+    return true
+  }
+
   private fun ensureNextAlarmIfMissing(context: Context, nowMs: Long = System.currentTimeMillis()) {
     val interval = getIntervalMinutes(context)
     if (interval > INTERVAL_OFF) {
@@ -455,9 +527,9 @@ object FsiScheduler {
   }
 
   /**
-   * Launches ServerHubActivity directly when permitted; otherwise posts a high-priority
-   * notification with setFullScreenIntent(pi, true) (when allowed) and a heads-up
-   * contentIntent fallback so the Hub opens immediately after server start, boot, or shake.
+   * Launches ServerHubActivity directly when permitted (foreground or SYSTEM_ALERT_WINDOW);
+   * otherwise posts a high-priority notification with setFullScreenIntent(pi, true) (when allowed)
+   * and a heads-up contentIntent fallback so the Hub opens reliably on boot, wake, or shake.
    */
   fun triggerHub(
     context: Context,
@@ -476,20 +548,23 @@ object FsiScheduler {
 
     val inForeground = assumeForeground || LanFileBoxApp.isInForeground
     val locked = isDeviceLocked(appCtx)
+    val overlayAllowed = canDrawOverlays(appCtx)
 
     if (isFromAlarm || forceImmediate) {
       wakeScreenBriefly(appCtx)
     }
 
-    if (!preferNotificationOnly && inForeground && !locked) {
-      val launchIntent =
-        Intent(appCtx, ServerHubActivity::class.java).apply {
-          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-          putExtra(EXTRA_FROM_FSI, isFromAlarm)
-        }
-      runCatching { appCtx.startActivity(launchIntent) }.onFailure {
-        showHubNotification(appCtx, isFromAlarm = isFromAlarm)
+    val launchIntent =
+      Intent(appCtx, ServerHubActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        putExtra(EXTRA_FROM_FSI, isFromAlarm)
       }
+
+    // Foreground or unlocked cross-app launch with overlay permission: start immediately.
+    if (!preferNotificationOnly && !locked && (inForeground || overlayAllowed)) {
+      val started = runCatching { appCtx.startActivity(launchIntent) }.isSuccess
+      if (started) return
+      showHubNotification(appCtx, isFromAlarm = isFromAlarm)
       return
     }
 
@@ -497,14 +572,39 @@ object FsiScheduler {
     // so Android's full-screen intent fires reliably even if background activity starts are blocked.
     if (forceImmediate && !preferNotificationOnly) {
       showHubNotification(appCtx, isFromAlarm = true)
-      val launchIntent =
-        Intent(appCtx, ServerHubActivity::class.java).apply {
-          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-          putExtra(EXTRA_FROM_FSI, true)
-        }
-      runCatching { appCtx.startActivity(launchIntent) }
+      if (overlayAllowed || !locked) {
+        val directIntent =
+          Intent(appCtx, ServerHubActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_FROM_FSI, true)
+          }
+        runCatching { appCtx.startActivity(directIntent) }
+      }
     } else {
       showHubNotification(appCtx, isFromAlarm = isFromAlarm)
+    }
+  }
+
+  /**
+   * Fires a test Hub launch from Settings and returns a concise user-facing mode description.
+   */
+  fun testTriggerHub(context: Context): String {
+    val appCtx = context.applicationContext
+    val overlay = canDrawOverlays(appCtx)
+    val fsi = canUseFullScreenIntent(appCtx)
+    val locked = isDeviceLocked(appCtx)
+    lastHubTriggerElapsedMs = 0L
+    triggerHub(
+      context = appCtx,
+      preferNotificationOnly = false,
+      assumeForeground = false,
+      forceImmediate = true,
+      isFromAlarm = locked || !overlay,
+    )
+    return when {
+      overlay && !locked -> "Launched instantly via Overlay permission"
+      fsi -> "Triggered via Full-Screen Intent notification"
+      else -> "Posted heads-up fallback notification"
     }
   }
 
