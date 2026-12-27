@@ -46,6 +46,28 @@ data class ConnectedClientEntry(
   }
 }
 
+data class ActiveTransferEntry(
+  val id: String,
+  val direction: String,
+  val fileName: String,
+  val clientIp: String,
+  val bytesTransferred: Long,
+  val totalBytes: Long,
+  val startedAtMs: Long,
+  val updatedAtMs: Long,
+) {
+  val progressPercent: Int
+    get() =
+      if (totalBytes > 0L) ((bytesTransferred * 100L) / totalBytes).toInt().coerceIn(0, 100)
+      else 0
+
+  val speedBytesPerSec: Long
+    get() {
+      val elapsedMs = (updatedAtMs - startedAtMs).coerceAtLeast(250L)
+      return (bytesTransferred * 1000L) / elapsedMs
+    }
+}
+
 data class ServerRuntimeState(
   val status: ServerStatus = ServerStatus.STOPPED,
   val port: Int = ServerPreferences.DEFAULT_PORT,
@@ -66,6 +88,7 @@ data class ServerRuntimeState(
   val httpsActive: Boolean = false,
   val activeConnections: Int = 0,
   val clientHistory: List<ConnectedClientEntry> = emptyList(),
+  val activeTransfers: List<ActiveTransferEntry> = emptyList(),
 ) {
   val urlScheme: String
     get() = if (httpsActive) "https" else "http"
@@ -101,6 +124,61 @@ object ServerRuntimeBus {
   fun setActiveConnections(count: Int) {
     val safeCount = count.coerceAtLeast(0)
     _state.update { it.copy(activeConnections = safeCount) }
+  }
+
+  fun startTransfer(
+    id: String,
+    direction: String,
+    fileName: String,
+    clientIp: String,
+    totalBytes: Long,
+    nowMs: Long = System.currentTimeMillis(),
+  ) {
+    val normIp = normalizeClientIp(clientIp)
+    val entry = ActiveTransferEntry(
+      id = id,
+      direction = direction,
+      fileName = fileName.ifBlank { "transfer" },
+      clientIp = normIp,
+      bytesTransferred = 0L,
+      totalBytes = totalBytes.coerceAtLeast(0L),
+      startedAtMs = nowMs,
+      updatedAtMs = nowMs,
+    )
+    _state.update { prev ->
+      val pruned = prev.activeTransfers.filterNot { it.id == id || (nowMs - it.updatedAtMs) > 45_000L }
+      prev.copy(activeTransfers = (listOf(entry) + pruned).take(12))
+    }
+  }
+
+  fun updateTransfer(
+    id: String,
+    bytesTransferred: Long,
+    totalBytes: Long? = null,
+    fileName: String? = null,
+    nowMs: Long = System.currentTimeMillis(),
+  ) {
+    _state.update { prev ->
+      val updated = prev.activeTransfers.map { item ->
+        if (item.id == id) {
+          item.copy(
+            fileName = fileName?.takeIf { it.isNotBlank() } ?: item.fileName,
+            bytesTransferred = bytesTransferred.coerceAtLeast(0L),
+            totalBytes = totalBytes?.coerceAtLeast(0L) ?: item.totalBytes,
+            updatedAtMs = nowMs,
+          )
+        } else {
+          item
+        }
+      }
+      prev.copy(activeTransfers = updated)
+    }
+  }
+
+  fun finishTransfer(id: String) {
+    _state.update { prev ->
+      prev.copy(activeTransfers = prev.activeTransfers.filterNot { it.id == id })
+    }
   }
 
   fun clearClientHistory() {
@@ -265,6 +343,12 @@ data class ServerSettings(
   val shakeToOpenHub: Boolean = true,
   val shakeSensitivity: Int = ServerPreferences.DEFAULT_SHAKE_SENSITIVITY,
   val wakeHubOnScreenOn: Boolean = true,
+  val guestPinConfigured: Boolean = false,
+  val guestModeEnabled: Boolean = false,
+  val publicGuestReadOnly: Boolean = false,
+  val trustedWifiAutoEnabled: Boolean = false,
+  val trustedWifiSsids: Set<String> = emptySet(),
+  val autoStopOnUntrustedWifi: Boolean = false,
 )
 
 class ServerPreferences(context: Context) {
@@ -294,6 +378,12 @@ class ServerPreferences(context: Context) {
       shakeToOpenHub = isShakeToOpenHubEnabled(),
       shakeSensitivity = getShakeSensitivity(),
       wakeHubOnScreenOn = isWakeHubOnScreenOnEnabled(),
+      guestPinConfigured = isGuestPinConfigured(),
+      guestModeEnabled = isGuestModeEnabled(),
+      publicGuestReadOnly = isPublicGuestReadOnlyEnabled(),
+      trustedWifiAutoEnabled = isTrustedWifiAutoEnabled(),
+      trustedWifiSsids = getTrustedWifiSsids(),
+      autoStopOnUntrustedWifi = isAutoStopOnUntrustedWifiEnabled(),
     )
   }
 
@@ -442,6 +532,78 @@ class ServerPreferences(context: Context) {
     )
   }
 
+  fun isGuestPinConfigured(): Boolean = !prefs.getString(KEY_GUEST_PIN_HASH, null).isNullOrBlank()
+
+  fun isGuestModeEnabled(): Boolean = prefs.getBoolean(KEY_GUEST_MODE_ENABLED, false)
+
+  fun setGuestModeEnabled(enabled: Boolean) {
+    val nextEpoch = getAuthEpoch() + 1L
+    prefs
+      .edit()
+      .putBoolean(KEY_GUEST_MODE_ENABLED, enabled)
+      .putLong(KEY_AUTH_EPOCH, nextEpoch)
+      .apply()
+  }
+
+  fun isPublicGuestReadOnlyEnabled(): Boolean = prefs.getBoolean(KEY_PUBLIC_GUEST_READ_ONLY, false)
+
+  fun setPublicGuestReadOnlyEnabled(enabled: Boolean) {
+    val nextEpoch = getAuthEpoch() + 1L
+    prefs
+      .edit()
+      .putBoolean(KEY_PUBLIC_GUEST_READ_ONLY, enabled)
+      .putLong(KEY_AUTH_EPOCH, nextEpoch)
+      .apply()
+  }
+
+  fun setGuestPinCode(rawPin: String): Boolean {
+    val clean = rawPin.trim()
+    if (clean.length !in MIN_PIN_LEN..MAX_PIN_LEN) return false
+    val salt = generateRandomHex(16)
+    val hash = sha256Hex("$salt:$clean")
+    val secret = ensureSessionSecretLocked()
+    val nextEpoch = getAuthEpoch() + 1L
+    prefs
+      .edit()
+      .putString(KEY_GUEST_PIN_SALT, salt)
+      .putString(KEY_GUEST_PIN_HASH, hash)
+      .putString(KEY_PIN_SECRET, secret)
+      .putBoolean(KEY_GUEST_MODE_ENABLED, true)
+      .putLong(KEY_AUTH_EPOCH, nextEpoch)
+      .apply()
+    return true
+  }
+
+  fun clearGuestPinCode() {
+    val nextEpoch = getAuthEpoch() + 1L
+    prefs
+      .edit()
+      .remove(KEY_GUEST_PIN_SALT)
+      .remove(KEY_GUEST_PIN_HASH)
+      .putBoolean(KEY_GUEST_MODE_ENABLED, false)
+      .putLong(KEY_AUTH_EPOCH, nextEpoch)
+      .apply()
+  }
+
+  fun verifyGuestPinCode(candidate: String): Boolean {
+    if (!isGuestModeEnabled() || !isGuestPinConfigured()) return false
+    val clean = candidate.trim()
+    if (clean.isEmpty()) return false
+    val salt = prefs.getString(KEY_GUEST_PIN_SALT, null) ?: return false
+    val expectedHex = prefs.getString(KEY_GUEST_PIN_HASH, null) ?: return false
+    val actualHex = sha256Hex("$salt:$clean")
+    return java.security.MessageDigest.isEqual(
+      actualHex.toByteArray(Charsets.UTF_8),
+      expectedHex.toByteArray(Charsets.UTF_8),
+    )
+  }
+
+  fun verifyPinWithRole(candidate: String): String? {
+    if (verifyPinCode(candidate)) return ROLE_ADMIN
+    if (verifyGuestPinCode(candidate)) return ROLE_GUEST
+    return null
+  }
+
   fun getAuthEpoch(): Long = prefs.getLong(KEY_AUTH_EPOCH, 1L)
 
   fun bumpAuthEpoch() {
@@ -449,22 +611,99 @@ class ServerPreferences(context: Context) {
     prefs.edit().putLong(KEY_AUTH_EPOCH, nextEpoch).apply()
   }
 
-  fun createSessionToken(): String {
+  fun createSessionToken(): String = createSessionTokenForRole(ROLE_ADMIN)
+
+  fun createSessionTokenForRole(role: String): String {
+    val cleanRole = if (role == ROLE_GUEST) ROLE_GUEST else ROLE_ADMIN
+    val secret = ensureSessionSecretLocked()
+    val hash = prefs.getString(KEY_PIN_HASH, "").orEmpty()
+    val guestHash = prefs.getString(KEY_GUEST_PIN_HASH, "").orEmpty()
+    val epoch = getAuthEpoch()
+    val sig = sha256Hex("lanbox_session|$cleanRole|$secret|$hash|$guestHash|$epoch")
+    return "$cleanRole.$sig"
+  }
+
+  fun getSessionRole(token: String?): String? {
+    if (!isPinLockActive()) return ROLE_ADMIN
+    val candidate = token?.trim().orEmpty()
+    if (candidate.isEmpty()) return null
+    val adminToken = createSessionTokenForRole(ROLE_ADMIN)
+    if (java.security.MessageDigest.isEqual(
+        candidate.toByteArray(Charsets.UTF_8),
+        adminToken.toByteArray(Charsets.UTF_8),
+      )
+    ) {
+      return ROLE_ADMIN
+    }
+    if (isGuestModeEnabled()) {
+      val guestToken = createSessionTokenForRole(ROLE_GUEST)
+      if (java.security.MessageDigest.isEqual(
+          candidate.toByteArray(Charsets.UTF_8),
+          guestToken.toByteArray(Charsets.UTF_8),
+        )
+      ) {
+        return ROLE_GUEST
+      }
+    }
+    // Backward compatibility with legacy unprefixed admin tokens
     val secret = ensureSessionSecretLocked()
     val hash = prefs.getString(KEY_PIN_HASH, "").orEmpty()
     val epoch = getAuthEpoch()
-    return sha256Hex("lanbox_session|$secret|$hash|$epoch")
+    val legacyAdmin = sha256Hex("lanbox_session|$secret|$hash|$epoch")
+    if (java.security.MessageDigest.isEqual(
+        candidate.toByteArray(Charsets.UTF_8),
+        legacyAdmin.toByteArray(Charsets.UTF_8),
+      )
+    ) {
+      return ROLE_ADMIN
+    }
+    return null
   }
 
   fun isSessionTokenValid(token: String?): Boolean {
-    if (!isPinLockActive()) return true
-    val candidate = token?.trim().orEmpty()
-    if (candidate.isEmpty()) return false
-    val expected = createSessionToken()
-    return java.security.MessageDigest.isEqual(
-      candidate.toByteArray(Charsets.UTF_8),
-      expected.toByteArray(Charsets.UTF_8),
-    )
+    return getSessionRole(token) != null
+  }
+
+  fun isTrustedWifiAutoEnabled(): Boolean = prefs.getBoolean(KEY_TRUSTED_WIFI_AUTO, false)
+
+  fun setTrustedWifiAutoEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_TRUSTED_WIFI_AUTO, enabled).apply()
+  }
+
+  fun getTrustedWifiSsids(): Set<String> {
+    val raw = prefs.getStringSet(KEY_TRUSTED_WIFI_SSIDS, emptySet()).orEmpty()
+    return raw.mapNotNull { TrustedWifiMonitor.normalizeSsid(it) }.toSet()
+  }
+
+  fun setTrustedWifiSsids(ssids: Set<String>) {
+    val cleaned = ssids.mapNotNull { TrustedWifiMonitor.normalizeSsid(it) }.toSet()
+    prefs.edit().putStringSet(KEY_TRUSTED_WIFI_SSIDS, cleaned).apply()
+  }
+
+  fun addTrustedWifiSsid(ssid: String): Set<String> {
+    val clean = TrustedWifiMonitor.normalizeSsid(ssid) ?: return getTrustedWifiSsids()
+    val updated = getTrustedWifiSsids().filterNot { it.equals(clean, ignoreCase = true) }.toMutableSet()
+    updated.add(clean)
+    setTrustedWifiSsids(updated)
+    return updated
+  }
+
+  fun removeTrustedWifiSsid(ssid: String): Set<String> {
+    val updated = getTrustedWifiSsids().filterNot { it.equals(ssid.trim(), ignoreCase = true) }.toSet()
+    setTrustedWifiSsids(updated)
+    return updated
+  }
+
+  fun isAutoStopOnUntrustedWifiEnabled(): Boolean = prefs.getBoolean(KEY_TRUSTED_WIFI_AUTO_STOP, false)
+
+  fun setAutoStopOnUntrustedWifiEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_TRUSTED_WIFI_AUTO_STOP, enabled).apply()
+  }
+
+  fun wasStoppedManuallyOnTrustedWifi(): Boolean = prefs.getBoolean(KEY_TRUSTED_WIFI_MANUAL_STOP, false)
+
+  fun setStoppedManuallyOnTrustedWifi(stopped: Boolean) {
+    prefs.edit().putBoolean(KEY_TRUSTED_WIFI_MANUAL_STOP, stopped).apply()
   }
 
   fun getLowBatteryThresholdPercent(): Int {
@@ -600,8 +839,18 @@ class ServerPreferences(context: Context) {
     private const val KEY_SHAKE_TO_OPEN_HUB = "shake_to_open_hub"
     private const val KEY_SHAKE_SENSITIVITY = "shake_sensitivity"
     private const val KEY_WAKE_HUB_ON_SCREEN_ON = "wake_hub_on_screen_on"
+    private const val KEY_GUEST_PIN_SALT = "guest_pin_salt"
+    private const val KEY_GUEST_PIN_HASH = "guest_pin_hash"
+    private const val KEY_GUEST_MODE_ENABLED = "guest_mode_enabled"
+    private const val KEY_PUBLIC_GUEST_READ_ONLY = "public_guest_read_only"
+    private const val KEY_TRUSTED_WIFI_AUTO = "trusted_wifi_auto"
+    private const val KEY_TRUSTED_WIFI_SSIDS = "trusted_wifi_ssids"
+    private const val KEY_TRUSTED_WIFI_AUTO_STOP = "trusted_wifi_auto_stop"
+    private const val KEY_TRUSTED_WIFI_MANUAL_STOP = "trusted_wifi_manual_stop"
     private const val HEX_CHARS = "0123456789abcdef"
 
+    const val ROLE_ADMIN = "admin"
+    const val ROLE_GUEST = "guest"
     const val DEFAULT_SHAKE_SENSITIVITY = 55
 
     data class ShakeThresholds(

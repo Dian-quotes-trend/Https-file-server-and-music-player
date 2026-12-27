@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,11 +44,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.LaunchedEffect
+import com.example.DeviceStats
+import com.example.R
 import com.example.lanfilebox.whatsapp.WhatsAppJsonParser
+import com.example.lanfilebox.whatsapp.WhatsAppOfflineStore
 import com.example.lanfilebox.whatsapp.WhatsAppUiState
 import com.example.lanfilebox.whatsapp.WhatsAppViewModel
 
@@ -122,6 +129,9 @@ fun WhatsAppTabScreen(
       } else {
         WaChatsListView(
           chats = uiState.chats,
+          cachedSearchResults = uiState.cachedSearchResults,
+          onSearchMessages = { viewModel.searchCachedMessages(it) },
+          onOpenSearchHit = { hit -> viewModel.openChat(hit.chatJid, hit.chatName) },
           onOpenChat = { chat -> viewModel.openChat(chat.id, chat.displayName) },
           onRefresh = { viewModel.refreshAllData() },
           modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -190,6 +200,14 @@ fun WhatsAppTabScreen(
                 onRecoverEngine = { viewModel.recoverEngine() },
                 onBuildCopyText = { viewModel.buildDiagnosticsText() },
                 onCopied = { viewModel.refreshRuntimeInfo() },
+              )
+            }
+            item {
+              WhatsAppCacheManagementCard(
+                cacheBytes = uiState.offlineCacheBytes,
+                retentionDays = uiState.cacheRetentionDays,
+                onSelectRetentionDays = { viewModel.updateCacheRetentionDays(it) },
+                onClearCacheNow = { viewModel.clearMediaCacheNow() },
               )
             }
           }
@@ -312,6 +330,72 @@ fun WhatsAppTabScreen(
 
           WaSubTab.CHATS -> Unit
         }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WhatsAppCacheManagementCard(
+  cacheBytes: Long,
+  retentionDays: Int,
+  onSelectRetentionDays: (Int) -> Unit,
+  onClearCacheNow: () -> Unit,
+) {
+  OutlinedCard(
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    modifier = Modifier.fillMaxWidth().testTag("wa_cache_management_card"),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = stringResource(R.string.wa_cache_retention_label),
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+          text = DeviceStats.formatBytes(cacheBytes),
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.primary,
+          fontWeight = FontWeight.Bold,
+        )
+      }
+      Text(
+        text = "Automatically prune cached offline messages and downloaded media older than your selected retention window (session login stays intact).",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        WhatsAppOfflineStore.VALID_RETENTION_DAYS.forEach { days ->
+          val label = if (days == 0) "Off" else "${days}d"
+          FilterChip(
+            selected = retentionDays == days,
+            onClick = { onSelectRetentionDays(days) },
+            label = { Text(label) },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("wa_retention_chip_$days"),
+          )
+        }
+      }
+      OutlinedButton(
+        onClick = onClearCacheNow,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("wa_clear_cache_btn"),
+      ) {
+        Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Clean Up Offline & Media Cache Now")
       }
     }
   }

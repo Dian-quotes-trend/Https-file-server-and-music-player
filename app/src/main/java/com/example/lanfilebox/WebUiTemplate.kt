@@ -210,8 +210,10 @@ object WebUiTemplate {
     deviceModel: String = Build.MODEL.ifBlank { "Android Host" },
     pinLockEnabled: Boolean = false,
     geminiEnabled: Boolean = false,
+    userRole: String = "admin",
   ): String {
     val safePath = escapeJs(normalizePath(currentPath))
+    val safeRole = escapeJs(if (userRole == "guest") "guest" else "admin")
     val safeItemsJson = sanitizeJsonForScript(initialItemsJson)
     val safeModel = escapeHtml(deviceModel.ifBlank { "Android Host" })
     val batteryLabel =
@@ -3213,6 +3215,7 @@ ${ChessWebUiModule.CSS}
         </div>
         <div class="topbar-right">
           <span class="version-pill" id="webVersionBadge">v${BuildConfig.VERSION_NAME}${if (BuildConfig.DEBUG) " &bull; Dev" else " &bull; Prod"}</span>
+          <span class="player-badge" id="guestRoleBadge" style="${if (userRole == "guest") "margin-left:6px;" else "display:none;"}">READ-ONLY GUEST</span>
           <span class="status-pill" style="margin-left:6px;"><span class="status-dot"></span>Online</span>
           <button type="button" class="btn btn-sm btn-slate" id="refreshStatsBtn" style="margin-left:6px;margin-bottom:0;">Refresh</button>
           <button type="button" class="btn btn-sm btn-red" id="lockSessionBtn" style="margin-left:6px;margin-bottom:0;${if (pinLockEnabled) "" else "display:none;"}">Lock</button>
@@ -3224,42 +3227,42 @@ ${ChessWebUiModule.CSS}
   <!-- 5-Tab Segmented Navigation with Icons: Overview / Files / Controls / Phone & BT / Alerts -->
   <div class="nav-shell">
     <div class="nav-bar">
-      <div class="nav-item">
+      <div class="nav-item" id="tabOverviewNavItem">
         <button type="button" class="nav-btn active" id="tabOverviewBtn">
           <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="8" height="8" rx="2" stroke="currentColor" stroke-width="2"/><rect x="13" y="3" width="8" height="8" rx="2" stroke="currentColor" stroke-width="2"/><rect x="3" y="13" width="8" height="8" rx="2" stroke="currentColor" stroke-width="2"/><rect x="13" y="13" width="8" height="8" rx="2" stroke="currentColor" stroke-width="2"/></svg></span><span class="nav-lbl">Overview</span>
         </button>
       </div>
-      <div class="nav-item">
+      <div class="nav-item" id="tabFilesNavItem">
         <button type="button" class="nav-btn" id="tabFilesBtn">
           <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M3 6a2 2 0 012-2h4l2 2h8a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2V6z" stroke="currentColor" stroke-width="2"/></svg></span><span class="nav-lbl">Files</span>
         </button>
       </div>
-      <div class="nav-item">
+      <div class="nav-item" id="tabControlsNavItem">
         <button type="button" class="nav-btn" id="tabControlsBtn">
           <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M4 7h10M18 7h2M4 17h4M12 17h8M14 5v4M8 15v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span><span class="nav-lbl">Controls</span>
         </button>
       </div>
-      <div class="nav-item">
+      <div class="nav-item" id="tabPhoneBtNavItem">
         <button type="button" class="nav-btn" id="tabPhoneBtBtn">
           <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M6.6 10.8a15.1 15.1 0 006.6 6.6l2.2-2.2a1 1 0 011-.24c1.12.37 2.33.57 3.6.57a1 1 0 011 1V20a1 1 0 01-1 1C10.61 21 3 13.39 3 4a1 1 0 011-1h3.5a1 1 0 011 1c0 1.27.2 2.48.57 3.6a1 1 0 01-.25 1l-2.22 2.2z" stroke="currentColor" stroke-width="1.8"/></svg></span><span class="nav-lbl">Phone &amp; BT</span>
         </button>
       </div>
-      <div class="nav-item">
+      <div class="nav-item" id="tabAlertsNavItem">
         <button type="button" class="nav-btn" id="tabAlertsBtn">
           <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9z" stroke="currentColor" stroke-width="1.8"/><path d="M13.73 21a2 2 0 01-3.46 0" stroke="currentColor" stroke-width="1.8"/></svg></span><span class="nav-lbl">Alerts<span id="navAlertCount" class="alert-badge" style="display:none;">0</span></span>
         </button>
       </div>
-      <div class="nav-item">
+      <div class="nav-item" id="tabDiagnosticsNavItem">
         <button type="button" class="nav-btn" id="tabDiagnosticsBtn">
           <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M3 12h4l3-7 4 14 3-7h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nav-lbl">Diag</span>
         </button>
       </div>
-      <div class="nav-item">
+      <div class="nav-item" id="tabGamesNavItem">
         <button type="button" class="nav-btn" id="tabGamesBtn">
           <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="7" r="3" stroke="currentColor" stroke-width="1.8"/><path d="M9 12h6l1 5H8l1-5zM6 20h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nav-lbl">Games</span>
         </button>
       </div>
-      <div class="nav-item">
+      <div class="nav-item" id="tabWhatsAppNavItem">
         <button type="button" class="nav-btn" id="tabWhatsAppBtn">
           <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M21 11.5a8.38 8.38 0 01-.9 3.8 8.5 8.5 0 01-7.6 4.7 8.38 8.38 0 01-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 01-.9-3.8 8.5 8.5 0 014.7-7.6 8.38 8.38 0 013.8-.9h.5a8.48 8.48 0 018 8v.5z" stroke="#22c55e" stroke-width="1.9" stroke-linejoin="round"/></svg></span><span class="nav-lbl">WhatsApp</span>
         </button>
@@ -3559,7 +3562,7 @@ ${ChessWebUiModule.CSS}
         </button>
       </div>
 
-      <div class="toggle-pill-card">
+      <div class="toggle-pill-card" id="hostAwakeCard">
         <div class="svc-icon-cell">
           <span class="svc-badge">
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="4" stroke="#38bdf8" stroke-width="2"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2" stroke="#38bdf8" stroke-width="2" stroke-linecap="round"/></svg>
@@ -3574,9 +3577,9 @@ ${ChessWebUiModule.CSS}
         </div>
       </div>
 
-      <div class="sec-heading">Tools</div>
-      <div class="sec-sub">Instant remote triggers on host hardware</div>
-      <div class="two-col-grid tools-grid">
+      <div class="sec-heading" id="toolsHeading">Tools</div>
+      <div class="sec-sub" id="toolsSub">Instant remote triggers on host hardware</div>
+      <div class="two-col-grid tools-grid" id="toolsGridWrap">
         <button type="button" class="action-tile" id="quickTorchTile">
           <span class="svc-badge">
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M8 4h8l-1 5v11H9V9L8 4z" stroke="#fbbf24" stroke-width="2" stroke-linejoin="round"/></svg>
@@ -3682,7 +3685,7 @@ ${ChessWebUiModule.CSS}
                 </td>
               </tr>
             </table>
-            <table class="form-table">
+            <table class="form-table" id="newFolderFormTable">
               <tr>
                 <td>
                   <input type="text" id="newFolderInput" class="txt-input" placeholder="New folder name in current directory...">
@@ -3692,10 +3695,18 @@ ${ChessWebUiModule.CSS}
                 </td>
               </tr>
             </table>
+            <div class="filter-pill-row" id="browseFilterRow" style="margin-top:8px;">
+              <button type="button" class="filter-pill-btn active" data-browse-filter="all" id="bfAllBtn">All</button>
+              <button type="button" class="filter-pill-btn" data-browse-filter="folders" id="bfFoldersBtn">Subfolders</button>
+              <button type="button" class="filter-pill-btn" data-browse-filter="images" id="bfImagesBtn">Photos</button>
+              <button type="button" class="filter-pill-btn" data-browse-filter="videos" id="bfVideosBtn">Videos</button>
+              <button type="button" class="filter-pill-btn" data-browse-filter="audio" id="bfAudioBtn">Music</button>
+              <button type="button" class="btn btn-sm btn-slate" id="bfRecursiveBtn" style="margin-left:4px;margin-bottom:0;">Recursive Search: OFF</button>
+            </div>
           </div>
         </div>
 
-        <div class="split-col-side">
+        <div class="split-col-side" id="uploadFormCard">
           <div class="card">
             <div class="section-head">
               <span class="card-title">Upload Files</span>
@@ -4521,6 +4532,61 @@ ${ChessWebUiModule.PROMO_MODAL_HTML}
     </div>
   </div>
 
+  <!-- Temporary Share Link Modal -->
+  <div class="move-modal-bg" id="shareModal" style="display:none;">
+    <div class="move-modal-panel">
+      <div class="player-head-table" style="margin-bottom:8px;">
+        <div class="player-head-left">
+          <span class="card-title">Temporary Share Link</span>
+        </div>
+        <div class="player-head-right">
+          <button type="button" class="btn btn-sm btn-slate" id="shareCancelBtn" style="margin:0;">Close</button>
+        </div>
+      </div>
+      <div class="util-note" id="shareModalTargetLabel" style="margin-bottom:8px;">Target: /</div>
+      <table class="form-table" style="margin-bottom:8px;">
+        <tr>
+          <td style="width:50%;padding-right:6px;">
+            <div class="util-label">Expires In</div>
+            <select id="shareTtlSelect" class="select-input">
+              <option value="15">15 Minutes</option>
+              <option value="60" selected="selected">1 Hour</option>
+              <option value="1440">24 Hours</option>
+              <option value="10080">7 Days</option>
+            </select>
+          </td>
+          <td style="width:50%;padding-left:6px;">
+            <div class="util-label">Max Uses</div>
+            <select id="shareMaxUsesSelect" class="select-input">
+              <option value="0" selected="selected">Unlimited</option>
+              <option value="1">1 Use</option>
+              <option value="5">5 Uses</option>
+              <option value="20">20 Uses</option>
+            </select>
+          </td>
+        </tr>
+      </table>
+      <div style="margin-bottom:10px;">
+        <button type="button" class="btn btn-green" id="shareCreateBtn" style="margin:0;">Create Read-Only Share Link</button>
+      </div>
+      <div id="shareResultBox" class="util-well" style="display:none;margin-bottom:10px;">
+        <div class="util-label">Shareable URL (works without PIN for this item only)</div>
+        <table class="form-table">
+          <tr>
+            <td><input type="text" id="shareResultUrl" class="txt-input" readonly="readonly"></td>
+            <td class="act-cell" style="padding-left:6px;white-space:nowrap;">
+              <button type="button" class="btn btn-sm btn-slate" id="shareCopyBtn" style="margin:0;">Copy</button>
+            </td>
+          </tr>
+        </table>
+      </div>
+      <div class="util-label">Active Share Links</div>
+      <div class="move-dir-list" id="shareActiveList" style="max-height:160px;">
+        <div style="padding:10px;color:#8fa1b7;font-size:12px;">No active share links.</div>
+      </div>
+    </div>
+  </div>
+
   <!-- Persistent Audio Engine & Mini-Player Bar (survives tab switches) -->
   <audio id="persistentAudioEl" preload="metadata" style="display:none;"></audio>
   <div class="mini-player-bar" id="miniPlayerBar" style="display:none;">
@@ -4557,7 +4623,12 @@ ${WhatsAppWebUiModule.HTML}
 (function() {
   /* Strict ES5 only: var, function(){}, XMLHttpRequest */
   var currentPath = "$safePath";
+  var CURRENT_USER_ROLE = "$safeRole";
+  var isGuestRole = (CURRENT_USER_ROLE === "guest");
   var currentQuery = "";
+  var browseFilterMode = "all";
+  var browseRecursiveSearch = false;
+  var shareTargetPath = "";
   var activeViewerPath = "";
   var activeViewerName = "";
   var queueDrawerOpen = false;
@@ -4697,7 +4768,7 @@ ${WhatsAppWebUiModule.HTML}
     ring.setAttribute("stroke-dashoffset", String(100 - p));
   }
   function switchTab(tabName) {
-    var allowed = (tabName === "files" || tabName === "controls" || tabName === "phonebt" || tabName === "alerts" || tabName === "diagnostics" || tabName === "games" || (tabName === "assistant" && hostGeminiEnabled && el("tabAssistantPanel")));
+    var allowed = (tabName === "files" || (!isGuestRole && (tabName === "controls" || tabName === "phonebt" || tabName === "alerts" || tabName === "diagnostics" || tabName === "games" || (tabName === "assistant" && hostGeminiEnabled && el("tabAssistantPanel")))));
     var t = allowed ? tabName : "overview";
     activeTab = t;
     el("tabOverviewPanel").style.display = (t === "overview") ? "block" : "none";
@@ -5346,8 +5417,10 @@ ${WhatsAppWebUiModule.HTML}
       actions = "";
       var resumeBadge = "";
       if (isDir) {
-        var dirPinned = isFavFolder(itemPath);
-        actions += '<button type="button" class="btn btn-sm ' + (dirPinned ? "btn-active" : "btn-slate") + '" data-fav-toggle="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + (dirPinned ? "Pinned ★" : "Pin ☆") + '</button>';
+        if (!isGuestRole) {
+          var dirPinned = isFavFolder(itemPath);
+          actions += '<button type="button" class="btn btn-sm ' + (dirPinned ? "btn-active" : "btn-slate") + '" data-fav-toggle="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + (dirPinned ? "Pinned ★" : "Pin ☆") + '</button>';
+        }
         actions += '<a class="btn btn-sm btn-slate" href="' + escapeHtml(zipUrl(itemPath)) + '">ZIP</a>';
       } else {
         if (kind === "audio" || kind === "video") {
@@ -5357,17 +5430,20 @@ ${WhatsAppWebUiModule.HTML}
           }
         }
         if (kind === "audio") {
-          actions += '<button type="button" class="btn btn-sm btn-green" data-audio-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + (audioPlaybackTarget === "browser" ? "Play (Browser UI)" : "Play on Host") + '</button>';
+          actions += '<button type="button" class="btn btn-sm btn-green" data-audio-play="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + (isGuestRole || audioPlaybackTarget === "browser" ? "Play (Browser UI)" : "Play on Host") + '</button>';
         } else if (kind === "video" || kind === "image" || kind === "pdf" || kind === "text") {
           openLabel = (kind === "video") ? "Play" : "View";
           actions += '<button type="button" class="btn btn-sm btn-green" data-open="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + openLabel + '</button>';
         }
         actions += '<a class="btn btn-sm" href="' + escapeHtml(downloadUrl(itemPath)) + '">Download</a>';
       }
-      actions += '<button type="button" class="btn btn-sm btn-slate" data-copy="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Copy</button>';
-      actions += '<button type="button" class="btn btn-sm btn-slate" data-move="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Move</button>';
-      actions += '<button type="button" class="btn btn-sm btn-slate" data-rename="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Rename</button>';
-      actions += '<button type="button" class="btn btn-sm btn-red" data-del="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Delete</button>';
+      if (!isGuestRole) {
+        actions += '<button type="button" class="btn btn-sm btn-slate" data-share="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Share</button>';
+        actions += '<button type="button" class="btn btn-sm btn-slate" data-copy="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Copy</button>';
+        actions += '<button type="button" class="btn btn-sm btn-slate" data-move="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Move</button>';
+        actions += '<button type="button" class="btn btn-sm btn-slate" data-rename="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Rename</button>';
+        actions += '<button type="button" class="btn btn-sm btn-red" data-del="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Delete</button>';
+      }
       html += '<tr>';
       html += '<td class="batch-chk-cell"><input type="checkbox" class="batch-chk" data-batch-path="' + escapeHtml(itemPath) + '"' + (isSel ? ' checked="checked"' : '') + '></td>';
       if (isDir) {
@@ -5438,10 +5514,13 @@ ${WhatsAppWebUiModule.HTML}
         actions += '<a class="btn btn-sm" href="' + escapeHtml(downloadUrl(itemPath)) + '">DL</a>';
         titleHtml = escapeHtml(name);
       }
-      actions += '<button type="button" class="btn btn-sm btn-slate" data-copy="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Copy</button>';
-      actions += '<button type="button" class="btn btn-sm btn-slate" data-move="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Move</button>';
-      actions += '<button type="button" class="btn btn-sm btn-slate" data-rename="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Ren</button>';
-      actions += '<button type="button" class="btn btn-sm btn-red" data-del="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Del</button>';
+      if (!isGuestRole) {
+        actions += '<button type="button" class="btn btn-sm btn-slate" data-share="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Share</button>';
+        actions += '<button type="button" class="btn btn-sm btn-slate" data-copy="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Copy</button>';
+        actions += '<button type="button" class="btn btn-sm btn-slate" data-move="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Move</button>';
+        actions += '<button type="button" class="btn btn-sm btn-slate" data-rename="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Ren</button>';
+        actions += '<button type="button" class="btn btn-sm btn-red" data-del="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Del</button>';
+      }
       html += '<div class="grid-card">';
       html += '<div class="grid-media"' + mediaAttr + '>' + mediaInner + '</div>';
       html += '<div class="grid-body"><div class="grid-title" title="' + escapeHtml(name) + '">' + titleHtml + '</div>';
@@ -5737,14 +5816,44 @@ ${WhatsAppWebUiModule.HTML}
       setMovePickerNote(extractErrorText(respText, (isCopy ? "Copy" : "Move") + " failed (HTTP " + code + ")."), true);
     });
   }
+  function updateBrowseFilterButtons() {
+    var ids = { all: "bfAllBtn", folders: "bfFoldersBtn", images: "bfImagesBtn", videos: "bfVideosBtn", audio: "bfAudioBtn" };
+    var k;
+    for (k in ids) {
+      if (ids.hasOwnProperty(k) && el(ids[k])) {
+        el(ids[k]).className = (browseFilterMode === k) ? "filter-pill-btn active" : "filter-pill-btn";
+      }
+    }
+    var recBtn = el("bfRecursiveBtn");
+    if (recBtn) {
+      recBtn.innerHTML = "Recursive Search: " + (browseRecursiveSearch ? "ON" : "OFF");
+      recBtn.className = browseRecursiveSearch ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+      recBtn.style.marginLeft = "4px";
+      recBtn.style.marginBottom = "0";
+    }
+  }
   function loadDirectory(path, query) {
     currentPath = path || "/";
     currentQuery = query || "";
     selectedPathsMap = {};
     renderBreadcrumbs(currentPath);
-    var url = "/api/list?path=" + encodeURIComponent(currentPath) + driveQuerySuffix();
-    if (currentQuery) {
-      url += "&q=" + encodeURIComponent(currentQuery);
+    updateBrowseFilterButtons();
+    var url;
+    if (browseFilterMode === "images" || browseFilterMode === "videos" || browseFilterMode === "audio") {
+      url = "/api/gallery?path=" + encodeURIComponent(currentPath) + "&type=" + encodeURIComponent(browseFilterMode) + driveQuerySuffix();
+      if (currentQuery) {
+        url += "&q=" + encodeURIComponent(currentQuery);
+      }
+    } else if (browseRecursiveSearch && currentQuery) {
+      url = "/api/search?path=" + encodeURIComponent(currentPath) + "&q=" + encodeURIComponent(currentQuery) + driveQuerySuffix();
+    } else {
+      url = "/api/list?path=" + encodeURIComponent(currentPath) + driveQuerySuffix();
+      if (browseFilterMode === "folders" && !currentQuery) {
+        url += "&dirsOnly=1";
+      }
+      if (currentQuery) {
+        url += "&q=" + encodeURIComponent(currentQuery);
+      }
     }
     xhrRequest("GET", url, null, null, function(text) {
       try {
@@ -5753,7 +5862,16 @@ ${WhatsAppWebUiModule.HTML}
           currentPath = parsed.path;
           renderBreadcrumbs(currentPath);
         }
-        renderRows(parsed.items || []);
+        var rows = parsed.items || [];
+        if (browseFilterMode === "folders") {
+          var filtered = [];
+          var fi;
+          for (fi = 0; fi < rows.length; fi++) {
+            if (rows[fi] && rows[fi].isDirectory) { filtered.push(rows[fi]); }
+          }
+          rows = filtered;
+        }
+        renderRows(rows);
       } catch (e) {
         setStatus("Error reading directory list.");
       }
@@ -5767,6 +5885,88 @@ ${WhatsAppWebUiModule.HTML}
       }
       setStatus(extractErrorText(respText, "Directory load failed (HTTP " + code + ")."));
     });
+  }
+  function openShareModal(targetPath, targetName) {
+    if (isGuestRole) { return; }
+    shareTargetPath = targetPath || "/";
+    if (el("shareModalTargetLabel")) {
+      el("shareModalTargetLabel").innerHTML = "Target: <strong>" + escapeHtml((targetName || shareTargetPath) + " (" + shareTargetPath + ")") + "</strong>";
+    }
+    if (el("shareResultBox")) { el("shareResultBox").style.display = "none"; }
+    if (el("shareModal")) { el("shareModal").style.display = "block"; }
+    loadActiveShares();
+  }
+  function closeShareModal() {
+    if (el("shareModal")) { el("shareModal").style.display = "none"; }
+  }
+  function loadActiveShares() {
+    var box = el("shareActiveList");
+    if (!box) { return; }
+    xhrRequest("GET", "/api/shares/list", null, null, function(text) {
+      try {
+        var parsed = JSON.parse(text);
+        var items = parsed.shares || [];
+        if (items.length === 0) {
+          box.innerHTML = '<div style="padding:10px;color:#8fa1b7;font-size:12px;">No active share links.</div>';
+          return;
+        }
+        var html = "";
+        var i, s, usesTxt;
+        for (i = 0; i < items.length; i++) {
+          s = items[i];
+          usesTxt = (s.maxUses && s.maxUses > 0) ? (s.uses + "/" + s.maxUses + " uses") : (s.uses + " uses");
+          html += '<div style="padding:7px 9px;border-bottom:1px solid #1f2d3f;font-size:12px;">' +
+            '<div style="color:#e2e8f0;font-weight:bold;">' + escapeHtml(s.label || s.targetPath) + '</div>' +
+            '<div style="color:#94a3b8;font-size:11px;margin:2px 0;">' + escapeHtml(s.url || ("/s/" + s.token)) + ' &bull; ' + escapeHtml(usesTxt) + '</div>' +
+            '<button type="button" class="btn btn-sm btn-red" data-share-revoke="' + escapeHtml(s.token) + '" style="margin:2px 0 0 0;">Revoke</button>' +
+          '</div>';
+        }
+        box.innerHTML = html;
+      } catch (e) {}
+    }, function() {});
+  }
+  function createShareLinkAction() {
+    var ttlMin = el("shareTtlSelect") ? el("shareTtlSelect").value : "60";
+    var maxUses = el("shareMaxUsesSelect") ? el("shareMaxUsesSelect").value : "0";
+    var body = "path=" + encodeURIComponent(shareTargetPath) +
+      "&drive=" + encodeURIComponent(activeDriveId || "internal") +
+      "&ttlMinutes=" + encodeURIComponent(ttlMin) +
+      "&maxUses=" + encodeURIComponent(maxUses);
+    xhrRequest("POST", "/api/shares/create", body, "application/x-www-form-urlencoded", function(text) {
+      try {
+        var parsed = JSON.parse(text);
+        if (parsed && parsed.url) {
+          var fullUrl = (window.location.origin || (window.location.protocol + "//" + window.location.host)) + parsed.url;
+          if (el("shareResultUrl")) { el("shareResultUrl").value = fullUrl; }
+          if (el("shareResultBox")) { el("shareResultBox").style.display = "block"; }
+        }
+        loadActiveShares();
+      } catch (e) { setStatus("Could not parse created share link."); }
+    }, function(code, respText) {
+      setStatus(extractErrorText(respText, "Could not create share link (HTTP " + code + ")."));
+    });
+  }
+  function applyGuestModeUi() {
+    if (!isGuestRole) { return; }
+    audioPlaybackTarget = "browser";
+    var hideIds = [
+      "tabControlsNavItem", "tabPhoneBtNavItem", "tabAlertsNavItem",
+      "tabDiagnosticsNavItem", "tabGamesNavItem", "tabWhatsAppNavItem",
+      "tabAssistantNavItem", "adminCard", "uploadFormCard", "newFolderFormTable",
+      "pinCurrentFolderBtn", "batchCopyBtn", "batchMoveBtn", "batchDeleteBtn",
+      "viewerDeleteBtn", "viewerPlayOnHostBtn", "audioTargetHostBtn",
+      "qaAudioBtn", "qaCameraBtn", "qaClipBtn", "qaPhoneBtBtn", "qaLogsBtn",
+      "svcAudioRow", "telemetryToggleBtn", "heroGoControlsBtn", "heroLogsJumpBtn",
+      "hostAwakeCard", "toolsHeading", "toolsSub", "toolsGridWrap"
+    ];
+    var i, node;
+    for (i = 0; i < hideIds.length; i++) {
+      node = el(hideIds[i]);
+      if (node && node.style) { node.style.display = "none"; }
+    }
+    if (el("filesAudioHint")) {
+      el("filesAudioHint").innerHTML = "Read-Only Guest Access &bull; Browse, stream &amp; download";
+    }
   }
   function renderWifiBarsHtml(level) {
     var lvl = typeof level === "number" ? level : 0;
@@ -9380,8 +9580,34 @@ ${WhatsAppWebUiModule.HTML}
   };
   el("resetBtn").onclick = function() {
     el("searchInput").value = "";
+    browseFilterMode = "all";
+    browseRecursiveSearch = false;
     loadDirectory(currentPath, "");
   };
+  if (el("bfRecursiveBtn")) {
+    el("bfRecursiveBtn").onclick = function() {
+      browseRecursiveSearch = !browseRecursiveSearch;
+      updateBrowseFilterButtons();
+      if (el("searchInput") && el("searchInput").value) {
+        loadDirectory(currentPath, el("searchInput").value);
+      }
+    };
+  }
+  if (el("shareCancelBtn")) {
+    el("shareCancelBtn").onclick = closeShareModal;
+  }
+  if (el("shareCreateBtn")) {
+    el("shareCreateBtn").onclick = createShareLinkAction;
+  }
+  if (el("shareCopyBtn")) {
+    el("shareCopyBtn").onclick = function() {
+      var inp = el("shareResultUrl");
+      if (!inp) { return; }
+      inp.focus();
+      inp.select();
+      try { document.execCommand("copy"); setStatus("Share link copied to clipboard."); } catch (e) {}
+    };
+  }
   el("newFolderBtn").onclick = function() {
     createFolderAction();
   };
@@ -9537,6 +9763,23 @@ ${WhatsAppWebUiModule.HTML}
           sendAiCommand(aiQuick);
           return;
         }
+        var bFilter = node.getAttribute("data-browse-filter");
+        if (bFilter) {
+          browseFilterMode = bFilter;
+          loadDirectory(currentPath, el("searchInput") ? el("searchInput").value : "");
+          return;
+        }
+        if (node.getAttribute("data-share") === "1") {
+          openShareModal(node.getAttribute("data-path"), node.getAttribute("data-name"));
+          return;
+        }
+        var revokeToken = node.getAttribute("data-share-revoke");
+        if (revokeToken) {
+          xhrRequest("POST", "/api/shares/revoke", "token=" + encodeURIComponent(revokeToken), "application/x-www-form-urlencoded", function() {
+            loadActiveShares();
+          }, function() {});
+          return;
+        }
         if (node.getAttribute("data-copy") === "1") {
           var cpPath = node.getAttribute("data-path");
           var cpName = node.getAttribute("data-name") || cpPath;
@@ -9625,6 +9868,7 @@ ${WhatsAppWebUiModule.HTML}
     }
   };
   /* Initial render */
+  applyGuestModeUi();
   updateAudioTargetUi();
   switchTab(activeTab);
   renderBreadcrumbs(currentPath);
@@ -9635,32 +9879,36 @@ ${WhatsAppWebUiModule.HTML}
   }
   refreshStats();
   loadDrives();
-  pollAudioStatus();
-  pollHostStatus();
-  pollPhoneStatus();
-  pollBtStatus();
-  pollNotifications();
-  pollAdminStatus();
-  pollDiagnostics();
-  window.setInterval(pollAudioStatus, 1500);
-  window.setInterval(pollHostStatus, 3000);
+  if (!isGuestRole) {
+    pollAudioStatus();
+    pollHostStatus();
+    pollPhoneStatus();
+    pollBtStatus();
+    pollNotifications();
+    pollAdminStatus();
+    pollDiagnostics();
+  }
+  if (!isGuestRole) {
+    window.setInterval(pollAudioStatus, 1500);
+    window.setInterval(pollHostStatus, 3000);
+  }
   window.setInterval(refreshStats, 5000);
   window.setInterval(updateSleepTimerDisplay, 1000);
   window.setInterval(function() {
-    if (activeTab === "overview") {
+    if (!isGuestRole && activeTab === "overview") {
       pollAdminStatus();
     }
-    if (activeTab === "files" || activeTab === "diagnostics") {
+    if (activeTab === "files" || (!isGuestRole && activeTab === "diagnostics")) {
       loadDrives();
     }
-    if (activeTab === "phonebt" || btScanningCache) {
+    if (!isGuestRole && (activeTab === "phonebt" || btScanningCache)) {
       pollPhoneStatus();
       pollBtStatus();
     }
-    if (activeTab === "alerts") {
+    if (!isGuestRole && activeTab === "alerts") {
       pollNotifications();
     }
-    if (activeTab === "diagnostics") {
+    if (!isGuestRole && activeTab === "diagnostics") {
       pollDiagnostics();
     }
   }, 3000);

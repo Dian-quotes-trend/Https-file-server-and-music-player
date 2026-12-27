@@ -356,7 +356,16 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
   fun refreshRuntimeInfo() {
     val engineSnap = WhatsAppEngineManager.initialize(appContext)
     val check = WhatsAppNodeBridge.inspectRuntime(appContext)
+    val retentionDays = WhatsAppOfflineStore.getCacheRetentionDays(appContext)
+    if (retentionDays > 0) {
+      viewModelScope.launch(Dispatchers.IO) {
+        WhatsAppOfflineStore.pruneCacheOlderThanDays(appContext, retentionDays)
+        val refreshedBytes = WhatsAppOfflineStore.computeCacheSizeBytes(appContext)
+        _uiState.update { it.copy(offlineCacheBytes = refreshedBytes) }
+      }
+    }
     val storage = WhatsAppKeystoreManager.computePrivateStorageBytes(appContext)
+    val cacheBytes = WhatsAppOfflineStore.computeCacheSizeBytes(appContext)
     val port = WhatsAppKeystoreManager.getLoopbackPort(appContext)
     WhatsAppApiClient.updateEngineState {
       it.copy(
@@ -365,7 +374,15 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
         runtimeMessage = check.detailMessage,
       )
     }
-    _uiState.update { it.copy(engine = engineSnap, storageBytes = storage, loopbackPort = port) }
+    _uiState.update {
+      it.copy(
+        engine = engineSnap,
+        storageBytes = storage,
+        loopbackPort = port,
+        cacheRetentionDays = retentionDays,
+        offlineCacheBytes = cacheBytes,
+      )
+    }
     if (check.available && WhatsAppApiClient.state.value.engineState == "running") {
       WhatsAppApiClient.startSse(appContext)
       refreshAllData()
@@ -1118,6 +1135,177 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
     if (code !in 200..299) return
     val out = WhatsAppJsonParser.parseStatuses(body)
     _uiState.update { it.copy(statuses = out) }
+  }
+
+  fun searchCachedMessages(query: String) {
+    val trimmed = query.trim()
+    if (trimmed.length < 2) {
+      _uiState.update { it.copy(cachedSearchResults = emptyList()) }
+      return
+    }
+    viewModelScope.launch {
+      val hits = withContext(Dispatchers.IO) {
+        WhatsAppOfflineStore.searchCachedMessages(appContext, trimmed, limit = 40)
+      }
+      _uiState.update { it.copy(cachedSearchResults = hits) }
+    }
+  }
+
+  fun updateCacheRetentionDays(days: Int) {
+    WhatsAppOfflineStore.setCacheRetentionDays(appContext, days)
+    _uiState.update { it.copy(cacheRetentionDays = days) }
+    viewModelScope.launch {
+      val removed = withContext(Dispatchers.IO) {
+        if (days > 0) WhatsAppOfflineStore.pruneCacheOlderThanDays(appContext, days) else 0
+      }
+      val bytes = withContext(Dispatchers.IO) { WhatsAppOfflineStore.computeCacheSizeBytes(appContext) }
+      _uiState.update {
+        it.copy(
+          offlineCacheBytes = bytes,
+          statusMessage =
+            when {
+              days <= 0 -> "Offline cache auto-cleanup disabled."
+              removed > 0 -> "Auto-cleanup set to ${days}d and removed $removed old item(s)."
+              else -> "Auto-cleanup set to ${days}d."
+            },
+        )
+      }
+    }
+  }
+
+  fun clearMediaCacheNow() {
+    viewModelScope.launch {
+      val freed = withContext(Dispatchers.IO) { WhatsAppOfflineStore.clearOfflineAndMediaCache(appContext) }
+      val bytes = withContext(Dispatchers.IO) { WhatsAppOfflineStore.computeCacheSizeBytes(appContext) }
+      val storage = withContext(Dispatchers.IO) { WhatsAppKeystoreManager.computePrivateStorageBytes(appContext) }
+      _uiState.update {
+        it.copy(
+          offlineCacheBytes = bytes,
+          storageBytes = storage,
+          cachedSearchResults = emptyList(),
+          statusMessage = "Cleared cached messages & media (${com.example.DeviceStats.formatBytes(freed)} freed).",
+        )
+      }
+    }
+  }
+
+  fun listSharedStorageCandidates(rootDir: File, query: String = ""): List<File> {
+    if (!rootDir.exists() || !rootDir.isDirectory) return emptyList()
+    val q = query.trim().lowercase()
+    val out = ArrayList<File>()
+    fun walk(dir: File, depth: Int) {
+      if (depth > 3 || out.size >= 150) return
+      val children = dir.listFiles() ?: return
+      for (f in children) {
+        if (f.name.startsWith(".")) continue
+        if (f.isDirectory) {
+          walk(f, depth + 1)
+        } else if (f.isFile && f.length() in 1L..MAX_MEDIA_SEND_BYTES.toLong()) {
+          if (q.isEmpty() || f.name.lowercase().contains(q)) {
+            out.add(f)
+          }
+        }
+      }
+    }
+    walk(rootDir, 0)
+    return out.sortedByDescending { it.lastModified() }.take(80)
+  }
+
+  fun sendSharedStorageFile(toJid: String, file: File, caption: String = "") {
+    if (!file.isFile) {
+      _uiState.update { it.copy(statusMessage = "Selected file does not exist.") }
+      return
+    }
+    sendLocalFileInternal(
+      toJid = toJid,
+      file = file,
+      forcedType = null,
+      forcedMime = null,
+      caption = caption,
+      deleteAfterSend = false,
+    )
+  }
+
+  fun sendVoiceNoteFile(toJid: String, audioFile: File, isOpusOgg: Boolean) {
+    if (!audioFile.isFile || audioFile.length() == 0L) {
+      runCatching { audioFile.delete() }
+      _uiState.update { it.copy(statusMessage = "Recorded voice note was empty.") }
+      return
+    }
+    sendLocalFileInternal(
+      toJid = toJid,
+      file = audioFile,
+      forcedType = if (isOpusOgg) "voice" else "audio",
+      forcedMime = if (isOpusOgg) "audio/ogg; codecs=opus" else "audio/mp4",
+      caption = "",
+      deleteAfterSend = true,
+    )
+  }
+
+  private fun sendLocalFileInternal(
+    toJid: String,
+    file: File,
+    forcedType: String?,
+    forcedMime: String?,
+    caption: String,
+    deleteAfterSend: Boolean,
+  ) {
+    val quotedId = _uiState.value.replyingTo?.id
+    viewModelScope.launch {
+      _uiState.update { it.copy(isBusy = true, statusMessage = "Sending ${file.name}…") }
+      val res =
+        withContext(Dispatchers.IO) {
+          try {
+            if (file.length() > MAX_MEDIA_SEND_BYTES) error("File is larger than 20 MB.")
+            val fileName = file.name.ifBlank { "attachment" }
+            val effectiveMime = forcedMime ?: guessMimeFromName(fileName)
+            val resolvedType = forcedType ?: inferWaMediaType(effectiveMime, fileName)
+            val bytes = file.readBytes()
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val mediaObj =
+              JSONObject()
+                .put("base64", b64)
+                .put("mimetype", effectiveMime)
+                .put("fileName", fileName)
+            if (resolvedType == "voice") {
+              mediaObj.put("ptt", true)
+            }
+            val payload =
+              JSONObject()
+                .put("to", toJid)
+                .put("type", resolvedType)
+                .put("fileName", fileName)
+                .put("media", mediaObj)
+            if (caption.trim().isNotEmpty()) {
+              payload.put("caption", caption.trim())
+            }
+            if (!quotedId.isNullOrBlank()) {
+              payload.put("quoted", quotedId)
+            }
+            Result.success(resolvedType to WhatsAppApiClient.sendMessage(appContext, payload.toString()))
+          } catch (t: Throwable) {
+            Result.failure(t)
+          } finally {
+            if (deleteAfterSend) {
+              runCatching { file.delete() }
+            }
+          }
+        }
+      res.fold(
+        onSuccess = { (typeLabel, resp) ->
+          val (code, body) = resp
+          if (code in 200..299) {
+            _uiState.update { it.copy(isBusy = false, replyingTo = null, statusMessage = "") }
+            refreshActiveChat()
+          } else {
+            _uiState.update { it.copy(isBusy = false, statusMessage = extractErr(body, "Failed to send $typeLabel.")) }
+          }
+        },
+        onFailure = { err ->
+          _uiState.update { it.copy(isBusy = false, statusMessage = err.message ?: "Failed to send file.") }
+        },
+      )
+    }
   }
 
   private fun extractErr(body: String, fallback: String): String = normalizeApiError(body, fallback)

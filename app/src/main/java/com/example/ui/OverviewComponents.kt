@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.BrightnessHigh
@@ -58,6 +60,7 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -81,6 +84,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ActiveTransferEntry
 import com.example.DeviceStats
 import com.example.MainUiState
 import com.example.R
@@ -1133,5 +1137,136 @@ fun OverviewToolsSection(
       )
 
     ResponsiveTileGrid(tiles = toolTiles, maxColumnsWide = 2)
+  }
+}
+
+@Composable
+fun LiveTransfersCard(
+  transfers: List<ActiveTransferEntry>,
+) {
+  if (transfers.isEmpty()) return
+
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth().testTag("live_transfers_card"),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = stringResource(R.string.section_live_transfers),
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.primary,
+          fontWeight = FontWeight.SemiBold,
+        )
+        Surface(
+          shape = RoundedCornerShape(999.dp),
+          color = EmeraldOnline.copy(alpha = 0.14f),
+        ) {
+          Text(
+            text = "${transfers.size} active",
+            style = MaterialTheme.typography.labelSmall,
+            color = EmeraldOnline,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+          )
+        }
+      }
+
+      transfers.forEachIndexed { idx, entry ->
+        if (idx > 0) {
+          HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+        }
+        val isUpload = entry.direction.equals("upload", ignoreCase = true)
+        val dirTint = if (isUpload) AmberAccent else EmeraldOnline
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Box(
+              modifier =
+                Modifier.size(28.dp)
+                  .clip(CircleShape)
+                  .background(dirTint.copy(alpha = 0.14f)),
+              contentAlignment = Alignment.Center,
+            ) {
+              Icon(
+                imageVector = if (isUpload) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward,
+                contentDescription = if (isUpload) "Upload" else "Download",
+                tint = dirTint,
+                modifier = Modifier.size(16.dp),
+              )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = entry.fileName,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = "${if (isUpload) "Upload from" else "Download to"} ${entry.clientIp}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            Text(
+              text =
+                if (entry.totalBytes > 0L) "${entry.progressPercent}%"
+                else DeviceStats.formatBytes(entry.bytesTransferred),
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = dirTint,
+            )
+          }
+
+          if (entry.totalBytes > 0L) {
+            LinearProgressIndicator(
+              progress = { (entry.progressPercent / 100f).coerceIn(0f, 1f) },
+              modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
+              color = dirTint,
+            )
+          } else {
+            LinearProgressIndicator(
+              modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
+              color = dirTint,
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text =
+                if (entry.totalBytes > 0L) {
+                  "${DeviceStats.formatBytes(entry.bytesTransferred)} / ${DeviceStats.formatBytes(entry.totalBytes)}"
+                } else {
+                  "${DeviceStats.formatBytes(entry.bytesTransferred)} transferred"
+                },
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+              text = DeviceStats.formatRateBytes(entry.speedBytesPerSec),
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+        }
+      }
+    }
   }
 }

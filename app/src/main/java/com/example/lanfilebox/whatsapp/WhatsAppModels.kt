@@ -165,6 +165,15 @@ sealed interface WaQrState {
   data class Error(val message: String) : WaQrState
 }
 
+data class CachedMessageSearchHit(
+  val chatJid: String,
+  val chatName: String,
+  val messageId: String,
+  val senderName: String,
+  val snippet: String,
+  val timestamp: Long,
+)
+
 data class WhatsAppUiState(
   val bridge: WhatsAppBridgeState = WhatsAppBridgeState(),
   val engine: EngineManagerSnapshot = EngineManagerSnapshot(),
@@ -184,6 +193,9 @@ data class WhatsAppUiState(
   val viewedStatusIds: Set<String> = emptySet(),
   val storageBytes: Long = 0L,
   val loopbackPort: Int = WhatsAppKeystoreManager.DEFAULT_PORT,
+  val cacheRetentionDays: Int = 0,
+  val offlineCacheBytes: Long = 0L,
+  val cachedSearchResults: List<CachedMessageSearchHit> = emptyList(),
 )
 
 internal object WhatsAppJsonParser {

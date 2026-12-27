@@ -243,12 +243,208 @@ object WhatsAppOfflineStore {
     }
   }
 
+  private const val CACHE_PREFS = "wa_offline_cache_prefs"
+  private const val KEY_RETENTION_DAYS = "cache_retention_days"
+  val VALID_RETENTION_DAYS = listOf(0, 7, 14, 30, 90)
+
+  fun getCacheRetentionDays(context: Context): Int {
+    val saved = context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+      .getInt(KEY_RETENTION_DAYS, 0)
+    return if (saved in VALID_RETENTION_DAYS) saved else 0
+  }
+
+  fun setCacheRetentionDays(context: Context, days: Int) {
+    val norm = if (days in VALID_RETENTION_DAYS) days else 0
+    context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+      .edit()
+      .putInt(KEY_RETENTION_DAYS, norm)
+      .apply()
+  }
+
   fun clearAll(context: Context) {
     val dir = storeDir(context)
     runCatching { File(dir, FILE_CHATS).delete() }
     runCatching { File(dir, FILE_CONTACTS).delete() }
     runCatching { File(dir, FILE_STATUSES).delete() }
     runCatching { File(dir, DIR_MESSAGES).deleteRecursively() }
+  }
+
+  fun computeCacheSizeBytes(context: Context): Long {
+    var total = 0L
+    val dir = storeDir(context)
+    listOf(FILE_CHATS, FILE_CONTACTS, FILE_STATUSES).forEach { name ->
+      val f = File(dir, name)
+      if (f.isFile) total += f.length()
+    }
+    val msgDir = File(dir, DIR_MESSAGES)
+    if (msgDir.isDirectory) {
+      msgDir.listFiles()?.forEach { if (it.isFile) total += it.length() }
+    }
+    val mediaCache = File(context.cacheDir, "wa_media")
+    if (mediaCache.isDirectory) {
+      mediaCache.listFiles()?.forEach { if (it.isFile) total += it.length() }
+    }
+    return total
+  }
+
+  fun clearOfflineAndMediaCache(context: Context): Long {
+    val before = computeCacheSizeBytes(context)
+    clearAll(context)
+    runCatching { File(context.cacheDir, "wa_media").deleteRecursively() }
+    return before
+  }
+
+  fun pruneCacheOlderThanDays(
+    context: Context,
+    days: Int,
+    nowMs: Long = System.currentTimeMillis(),
+  ): Int {
+    if (days <= 0) return 0
+    val cutoffSec = (nowMs / 1000L) - (days.toLong() * 86_400L)
+    val cutoffMs = nowMs - (days.toLong() * 86_400_000L)
+    var removedCount = 0
+
+    val msgDir = File(storeDir(context), DIR_MESSAGES)
+    if (msgDir.isDirectory) {
+      msgDir.listFiles()?.forEach { file ->
+        if (!file.isFile || file.extension != "json") return@forEach
+        runCatching {
+          val raw = readFileOrNull(file) ?: return@forEach
+          val obj = JSONObject(raw)
+          val arr = obj.optJSONArray("messages") ?: return@forEach
+          val kept = JSONArray()
+          var fileChanged = false
+          for (i in 0 until arr.length()) {
+            val m = arr.optJSONObject(i) ?: continue
+            val ts = normalizeTimestampSeconds(m.optLong("timestamp", 0L))
+            if (ts in 1L until cutoffSec) {
+              removedCount++
+              fileChanged = true
+            } else {
+              kept.put(m)
+            }
+          }
+          if (fileChanged) {
+            if (kept.length() == 0) {
+              file.delete()
+            } else {
+              writeAtomic(file, JSONObject(obj.toString()).put("messages", kept).toString())
+            }
+          }
+        }
+      }
+    }
+
+    val mediaCache = File(context.cacheDir, "wa_media")
+    if (mediaCache.isDirectory) {
+      mediaCache.listFiles()?.forEach { f ->
+        if (f.isFile && f.lastModified() in 1L until cutoffMs) {
+          if (f.delete()) removedCount++
+        }
+      }
+    }
+    return removedCount
+  }
+
+  fun searchCachedMessages(
+    context: Context,
+    query: String,
+    limit: Int = 50,
+  ): List<CachedMessageSearchHit> {
+    val q = query.trim().lowercase(Locale.ROOT)
+    if (q.length < 2) return emptyList()
+
+    val chatNames = HashMap<String, String>()
+    readFileOrNull(File(storeDir(context), FILE_CHATS))?.let { raw ->
+      runCatching {
+        val arr = JSONObject(raw).optJSONArray("chats") ?: JSONArray()
+        for (i in 0 until arr.length()) {
+          val o = arr.optJSONObject(i) ?: continue
+          val id = o.optString("id", "")
+          val contactName = o.optJSONObject("contact")?.optString("name", "").orEmpty()
+          val name = contactName.takeIf { it.isNotBlank() && it != "null" } ?: o.optString("name", id)
+          if (id.isNotBlank() && name.isNotBlank()) chatNames[id] = name
+        }
+      }
+    }
+
+    val hits = ArrayList<CachedMessageSearchHit>()
+    val seenIds = HashSet<String>()
+    val msgDir = File(storeDir(context), DIR_MESSAGES)
+    if (msgDir.isDirectory) {
+      msgDir.listFiles()?.forEach { file ->
+        if (!file.isFile || file.extension != "json") return@forEach
+        runCatching {
+          val obj = JSONObject(readFileOrNull(file) ?: return@forEach)
+          val arr = obj.optJSONArray("messages") ?: return@forEach
+          for (i in 0 until arr.length()) {
+            val m = arr.optJSONObject(i) ?: continue
+            val text = m.optString("text", "")
+            val fileName = m.optJSONObject("media")?.optString("fileName", "").orEmpty()
+            val fromName = m.optString("fromName", "").takeIf { it != "null" }.orEmpty()
+            val chatJid = m.optString("chat", "").ifBlank { file.nameWithoutExtension }
+            val hay = "$text\n$fileName\n$fromName".lowercase(Locale.ROOT)
+            if (!hay.contains(q)) continue
+            val msgId = m.optString("id", "")
+            if (msgId.isNotBlank() && !seenIds.add("$chatJid|$msgId")) continue
+            val snippet = text.trim().ifBlank { fileName.trim() }.ifBlank { "[media]" }
+            val resolvedChat = chatNames[chatJid] ?: fromName.takeIf { it.isNotBlank() && it != "me" } ?: chatJid.substringBefore("@")
+            hits.add(
+              CachedMessageSearchHit(
+                chatJid = chatJid,
+                chatName = resolvedChat,
+                messageId = msgId,
+                senderName = fromName.ifBlank { resolvedChat },
+                snippet = snippet.take(160),
+                timestamp = m.optLong("timestamp", 0L),
+              ),
+            )
+          }
+        }
+      }
+    }
+
+    // Fallback: also inspect raw wa-toolkit messages/*.json when normalized offline_messages isn't written yet
+    val rawMsgDir = File(storeDir(context), "messages")
+    if (hits.size < limit && rawMsgDir.isDirectory) {
+      val contacts = readRawContactsMap(storeDir(context))
+      rawMsgDir.listFiles()?.forEach { file ->
+        if (!file.isFile || file.extension != "json") return@forEach
+        val chatJid = file.nameWithoutExtension
+        runCatching {
+          val arr = JSONArray(readFileOrNull(file) ?: return@forEach)
+          for (i in 0 until arr.length()) {
+            val raw = arr.optJSONObject(i) ?: continue
+            val m = extractRawMessageFields(raw, contacts, chatJid) ?: continue
+            val text = m.optString("text", "")
+            val fileName = m.optJSONObject("media")?.optString("fileName", "").orEmpty()
+            val fromName = m.optString("fromName", "")
+            val hay = "$text\n$fileName\n$fromName".lowercase(Locale.ROOT)
+            if (!hay.contains(q)) continue
+            val msgId = m.optString("id", "")
+            if (msgId.isNotBlank() && !seenIds.add("$chatJid|$msgId")) continue
+            val snippet = text.trim().ifBlank { fileName.trim() }.ifBlank { "[media]" }
+            val resolvedChat = chatNames[chatJid] ?: fromName.takeIf { it.isNotBlank() && it != "me" } ?: chatJid.substringBefore("@")
+            hits.add(
+              CachedMessageSearchHit(
+                chatJid = chatJid,
+                chatName = resolvedChat,
+                messageId = msgId,
+                senderName = fromName.ifBlank { resolvedChat },
+                snippet = snippet.take(160),
+                timestamp = m.optLong("timestamp", 0L),
+              ),
+            )
+          }
+        }
+      }
+    }
+
+    return hits.sortedByDescending { normalizeTimestampSeconds(it.timestamp) }.take(limit.coerceAtLeast(1))
+  }
+
+  private fun normalizeTimestampSeconds(ts: Long): Long {
+    return if (ts > 10_000_000_000L) ts / 1000L else ts
   }
 
   // ── Raw wa-toolkit store/*.json fallback parsers ───────────────────────────

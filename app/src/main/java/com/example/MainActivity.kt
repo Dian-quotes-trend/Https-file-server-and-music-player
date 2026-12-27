@@ -107,6 +107,7 @@ import com.example.ui.BugReportDialog
 import com.example.ui.CrashRecoveryBanner
 import com.example.ui.DeveloperContactCard
 import com.example.ui.FirstRunWalkthroughScreen
+import com.example.ui.GuestModeAndSharesCard
 import com.example.ui.HostAudioPlayerCard
 import com.example.ui.LogoDrawSplashOverlay
 import com.example.ui.HostBluetoothCard
@@ -117,6 +118,7 @@ import com.example.ui.HostRecentCallsCard
 import com.example.ui.HostTodayCallsCard
 import com.example.ui.HostUtilitiesCard
 import com.example.ui.LanSecurityAndBatteryCard
+import com.example.ui.LiveTransfersCard
 import com.example.ui.OptionalGeminiAssistantCard
 import com.example.ui.RemovableDriveAccessBanner
 import com.example.ui.StorageDrivesStatusCard
@@ -132,6 +134,7 @@ import com.example.ui.SetupInstructionsCard
 import com.example.ui.StorageAccessBanner
 import com.example.ui.SubTabOption
 import com.example.ui.TlsSettingsCard
+import com.example.ui.TrustedWifiCard
 import com.example.ui.UsageDiagnosticsConsentCard
 import com.example.ui.VersionProductionPill
 import com.example.ui.VitalsGridSection
@@ -852,6 +855,11 @@ fun LanFileBoxScreen(
                     onToggleQr = { viewModel.toggleQrCode() },
                   )
                 }
+                if (uiState.runtime.activeTransfers.isNotEmpty()) {
+                  item {
+                    LiveTransfersCard(transfers = uiState.runtime.activeTransfers)
+                  }
+                }
                 item {
                   VitalsGridSection(
                     stats = uiState.deviceStats,
@@ -1181,6 +1189,32 @@ fun LanFileBoxScreen(
                           )
                         }
                         item {
+                          TrustedWifiCard(
+                            uiState = uiState,
+                            onToggleAutoStart = { enabled ->
+                              viewModel.setTrustedWifiAutoEnabled(enabled)
+                              showToastMessage(
+                                if (enabled) "Trusted Wi-Fi auto-start enabled"
+                                else "Trusted Wi-Fi auto-start disabled"
+                              )
+                            },
+                            onToggleAutoStop = { enabled ->
+                              viewModel.setAutoStopOnUntrustedWifi(enabled)
+                            },
+                            onAddSsid = { ssid ->
+                              val (_, msg) = viewModel.addTrustedWifiSsid(ssid)
+                              showToastMessage(msg)
+                            },
+                            onAddCurrentWifi = {
+                              showToastMessage(viewModel.addCurrentWifiToTrusted())
+                            },
+                            onRemoveSsid = { ssid ->
+                              viewModel.removeTrustedWifiSsid(ssid)
+                              showToastMessage("Removed '$ssid' from trusted networks")
+                            },
+                          )
+                        }
+                        item {
                           StorageDrivesStatusCard(
                             volumes = uiState.storageVolumes,
                             onRefresh = {
@@ -1282,6 +1316,59 @@ fun LanFileBoxScreen(
                             onSelectBatteryAction = { action ->
                               viewModel.setLowBatteryAction(action)
                             },
+                          )
+                        }
+                        item {
+                          val shareCandidates = remember(uiState.settings.rootPath, settingsSubTab) {
+                            viewModel.listShareBrowseCandidates()
+                          }
+                          GuestModeAndSharesCard(
+                            uiState = uiState,
+                            baseUrl = uiState.activeDisplayUrl,
+                            browseCandidates = shareCandidates,
+                            onTogglePublicGuestReadOnly = { enabled ->
+                              viewModel.setPublicGuestReadOnly(enabled)
+                              showToastMessage(
+                                if (enabled) "Public read-only guest access enabled"
+                                else "Public guest access disabled"
+                              )
+                            },
+                            onToggleGuestPinMode = { enabled ->
+                              if (!viewModel.setGuestModeEnabled(enabled)) {
+                                showToastMessage("Save a 4–12 character Guest PIN first.")
+                              } else {
+                                showToastMessage(
+                                  if (enabled) "Read-only Guest PIN enabled"
+                                  else "Read-only Guest PIN disabled"
+                                )
+                              }
+                            },
+                            onSaveGuestPin = { pin ->
+                              val (_, msg) = viewModel.saveGuestPinCode(pin)
+                              showToastMessage(msg)
+                            },
+                            onClearGuestPin = {
+                              viewModel.clearGuestPinCode()
+                              showToastMessage("Guest PIN cleared")
+                            },
+                            onCreateShare = { relPath, isDir, ttlMinutes, maxUses ->
+                              val (entry, msg) = viewModel.createShareLink(relPath, isDir, ttlMinutes, maxUses)
+                              if (entry != null) {
+                                val fullUrl = "${uiState.activeDisplayUrl.trimEnd('/')}/s/${entry.token}"
+                                copyUrl(fullUrl)
+                              } else {
+                                showToastMessage(msg)
+                              }
+                            },
+                            onRevokeShare = { token ->
+                              viewModel.revokeShareLink(token)
+                              showToastMessage("Share link revoked")
+                            },
+                            onClearInactiveShares = {
+                              val count = viewModel.clearInactiveShares()
+                              showToastMessage("Cleared $count inactive share link(s)")
+                            },
+                            onCopyShareUrl = ::copyUrl,
                           )
                         }
                         item {

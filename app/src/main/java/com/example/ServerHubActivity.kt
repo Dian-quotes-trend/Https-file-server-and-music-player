@@ -21,6 +21,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -73,6 +74,8 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AccessAlarm
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.BrightnessHigh
@@ -565,6 +568,10 @@ private fun ServerHubScreen(
               sublabel = clientsSub,
               onClick = { runSensitiveAction("View LAN Clients") { showClientsDialog = true } },
             )
+          }
+
+          if (runtime.activeTransfers.isNotEmpty()) {
+            HubLiveTransfersStrip(transfers = runtime.activeTransfers)
           }
 
           // Quick Hardware Controls Row
@@ -1269,6 +1276,88 @@ private fun HubStatCard(
 }
 
 @Composable
+private fun HubLiveTransfersStrip(
+  transfers: List<ActiveTransferEntry>,
+) {
+  Surface(
+    modifier = Modifier.fillMaxWidth().testTag("hub_live_transfers_strip"),
+    shape = RoundedCornerShape(16.dp),
+    color = MaterialTheme.colorScheme.surface,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = "LIVE TRANSFERS",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.primary,
+          letterSpacing = 1.0.sp,
+          fontWeight = FontWeight.SemiBold,
+        )
+        Text(
+          text = "${transfers.size} active",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.tertiary,
+          fontWeight = FontWeight.Bold,
+        )
+      }
+      transfers.take(3).forEach { entry ->
+        val isUpload = entry.direction.equals("upload", ignoreCase = true)
+        val tint = if (isUpload) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(
+              imageVector = if (isUpload) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward,
+              contentDescription = if (isUpload) "Upload" else "Download",
+              tint = tint,
+              modifier = Modifier.size(14.dp),
+            )
+            Text(
+              text = entry.fileName,
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Medium,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.weight(1f),
+            )
+            Text(
+              text =
+                if (entry.totalBytes > 0L) "${entry.progressPercent}% • ${DeviceStats.formatRateBytes(entry.speedBytesPerSec)}"
+                else DeviceStats.formatRateBytes(entry.speedBytesPerSec),
+              style = MaterialTheme.typography.labelSmall,
+              color = tint,
+            )
+          }
+          if (entry.totalBytes > 0L) {
+            LinearProgressIndicator(
+              progress = { (entry.progressPercent / 100f).coerceIn(0f, 1f) },
+              modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
+              color = tint,
+            )
+          } else {
+            LinearProgressIndicator(
+              modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)),
+              color = tint,
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
 private fun QuickHardwareControlsRow(
   torchOn: Boolean,
   torchSupported: Boolean,
@@ -1734,6 +1823,12 @@ private fun LazyEmbeddedWebUiPane(
           modifier = Modifier.fillMaxSize().testTag("hub_embedded_webview"),
           factory = { ctx ->
             WebView(ctx).apply {
+              layoutParams =
+                ViewGroup.LayoutParams(
+                  ViewGroup.LayoutParams.MATCH_PARENT,
+                  ViewGroup.LayoutParams.MATCH_PARENT,
+                )
+              setLayerType(View.LAYER_TYPE_HARDWARE, null)
               CookieManager.getInstance().setAcceptCookie(true)
               CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
               settings.javaScriptEnabled = true
@@ -1747,8 +1842,12 @@ private fun LazyEmbeddedWebUiPane(
               settings.allowUniversalAccessFromFileURLs = false
               settings.useWideViewPort = true
               settings.loadWithOverviewMode = true
+              settings.setSupportZoom(true)
               settings.builtInZoomControls = true
               settings.displayZoomControls = false
+              settings.textZoom = 100
+              settings.layoutAlgorithm = WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
+              settings.offscreenPreRaster = true
               settings.cacheMode = WebSettings.LOAD_DEFAULT
               settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
               webChromeClient =
@@ -1886,6 +1985,18 @@ private fun LazyEmbeddedWebUiPane(
                     } else {
                       handler?.cancel()
                     }
+                  }
+
+                  override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?,
+                  ): Boolean {
+                    if (view === webViewRef) {
+                      webViewRef = null
+                    }
+                    runCatching { view?.destroy() }
+                    onBackToHub()
+                    return true
                   }
                 }
               lastAppliedNonce = routeNonce

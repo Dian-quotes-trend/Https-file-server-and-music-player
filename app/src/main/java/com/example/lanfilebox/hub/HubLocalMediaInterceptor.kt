@@ -123,7 +123,7 @@ object HubLocalMediaInterceptor {
     if (method != "GET" && method != "HEAD") return null
 
     val prefs = ServerPreferences(context)
-    if (prefs.isPinLockActive() && !pinSessionAuthorized) {
+    if (prefs.isPinLockActive() && !pinSessionAuthorized && !prefs.isPublicGuestReadOnlyEnabled()) {
       val cookieHeader = findHeaderIgnoreCase(request.requestHeaders, "Cookie")
       val token = extractCookieValue(cookieHeader, "lanbox_auth")
       if (!prefs.isSessionTokenValid(token)) {
@@ -136,8 +136,73 @@ object HubLocalMediaInterceptor {
     val relPath = uri.getQueryParameter("path").orEmpty()
     val rootDir = prefs.getRootDirectory()
     val volume = StorageVolumeRegistry.getVolume(driveId, context, rootDir) ?: return null
-    // Let the HTTP server's SafDriveManager handle external SAF document-tree drives.
-    if (volume.accessSource == "saf") return null
+    if (volume.accessSource == "saf") {
+      val treeUri = volume.treeUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        ?: return textResponse(404, "Not Found", "Drive permission missing")
+      if (path == "/thumb") {
+        val thumbBytes = com.example.lanfilebox.SafDriveManager.getThumbnailBytes(context, treeUri, relPath)
+          ?: return textResponse(404, "Not Found", "No thumbnail")
+        val headers =
+          mapOf(
+            "Content-Length" to thumbBytes.size.toString(),
+            "Cache-Control" to "public, max-age=3600",
+            "X-Content-Type-Options" to "nosniff",
+          )
+        val body = if (method == "HEAD") ByteArrayInputStream(ByteArray(0)) else ByteArrayInputStream(thumbBytes)
+        return WebResourceResponse("image/jpeg", null, 200, "OK", headers, body)
+      }
+      val rangeHeader = findHeaderIgnoreCase(request.requestHeaders, "Range")
+      val res = com.example.lanfilebox.SafDriveManager.openDocumentRangeResponse(
+        context = context,
+        treeUri = treeUri,
+        relPath = relPath,
+        rangeHeader = rangeHeader,
+      )
+      if (res.statusCode == 404 || res.statusCode == 403) {
+        return textResponse(res.statusCode, res.reasonPhrase, res.reasonPhrase)
+      }
+      if (res.statusCode == 416) {
+        return WebResourceResponse(
+          "text/plain",
+          "utf-8",
+          416,
+          "Range Not Satisfiable",
+          mapOf(
+            "Content-Range" to "bytes */${res.totalLength}",
+            "Accept-Ranges" to "bytes",
+          ),
+          ByteArrayInputStream(ByteArray(0)),
+        )
+      }
+      val safeName = res.fileName.replace("\"", "_")
+      val headers = linkedMapOf(
+        "Accept-Ranges" to "bytes",
+        "Content-Length" to res.contentLength.toString(),
+        "Content-Disposition" to "inline; filename=\"$safeName\"",
+        "X-Content-Type-Options" to "nosniff",
+      )
+      if (res.statusCode == 206) {
+        headers["Content-Range"] = "bytes ${res.startByte}-${res.endByte}/${res.totalLength}"
+      } else if (res.mimeType.startsWith("image/")) {
+        headers["Cache-Control"] = "private, max-age=300"
+      }
+      val stream: InputStream =
+        if (method == "HEAD") {
+          runCatching { res.stream?.close() }
+          ByteArrayInputStream(ByteArray(0))
+        } else {
+          res.stream ?: ByteArrayInputStream(ByteArray(0))
+        }
+      val encoding = if (res.mimeType.startsWith("text/") || res.mimeType == "application/json") "utf-8" else null
+      return WebResourceResponse(
+        res.mimeType,
+        encoding,
+        res.statusCode,
+        res.reasonPhrase,
+        headers,
+        stream,
+      )
+    }
 
     val targetFile = StorageVolumeRegistry.resolveSafeTarget(volume, relPath)
       ?: return textResponse(403, "Forbidden", "Path outside allowed root")

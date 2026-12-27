@@ -2,6 +2,9 @@ package com.example.lanfilebox
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Point
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -11,6 +14,7 @@ import android.util.Log
 import android.webkit.MimeTypeMap
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -42,6 +46,18 @@ data class SafDocEntry(
   val sizeBytes: Long,
   val lastModifiedMs: Long,
   val mimeType: String,
+)
+
+data class SafRangeStreamResult(
+  val statusCode: Int,
+  val reasonPhrase: String,
+  val mimeType: String,
+  val fileName: String,
+  val totalLength: Long,
+  val startByte: Long,
+  val endByte: Long,
+  val contentLength: Long,
+  val stream: InputStream? = null,
 )
 
 object SafDriveManager {
@@ -323,6 +339,7 @@ object SafDriveManager {
       val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.US)
       val modLabel =
         if (entry.lastModifiedMs > 0L) dateFormat.format(Date(entry.lastModifiedMs)) else "-"
+      val kind = if (entry.isDirectory) "folder" else classifyKind(entry.name, entry.mimeType)
       val obj =
         JSONObject()
           .put("name", entry.name)
@@ -332,8 +349,8 @@ object SafDriveManager {
           .put("modified", modLabel)
           .put("ext", if (entry.isDirectory) "" else ext)
           .put("mime", entry.mimeType)
-          .put("kind", if (entry.isDirectory) "folder" else classifyKind(entry.name, entry.mimeType))
-          .put("hasThumb", false)
+          .put("kind", kind)
+          .put("hasThumb", !entry.isDirectory && (kind == "image" || kind == "video"))
       arr.put(obj)
     }
 
@@ -407,6 +424,7 @@ object SafDriveManager {
       val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.US)
       val modLabel =
         if (entry.lastModifiedMs > 0L) dateFormat.format(Date(entry.lastModifiedMs)) else "-"
+      val kind = if (entry.isDirectory) "folder" else classifyKind(entry.name, entry.mimeType)
       arr.put(
         JSONObject()
           .put("name", entry.name)
@@ -416,8 +434,8 @@ object SafDriveManager {
           .put("modified", modLabel)
           .put("ext", if (entry.isDirectory) "" else ext)
           .put("mime", entry.mimeType)
-          .put("kind", if (entry.isDirectory) "folder" else classifyKind(entry.name, entry.mimeType))
-          .put("hasThumb", false),
+          .put("kind", kind)
+          .put("hasThumb", !entry.isDirectory && (kind == "image" || kind == "video")),
       )
     }
 
@@ -429,6 +447,247 @@ object SafDriveManager {
       .put("accessSource", "saf")
       .put("items", arr)
       .toString()
+  }
+
+  fun galleryEntriesPayloadJson(
+    context: Context,
+    treeUri: Uri,
+    driveId: String,
+    kindFilter: String,
+    maxDepth: Int = 5,
+    maxResults: Int = 250,
+  ): String {
+    val startDir = resolveDocument(context, treeUri, "/")
+      ?: return JSONObject()
+        .put("ok", false)
+        .put("drive", driveId)
+        .put("path", "/")
+        .put("items", JSONArray())
+        .put("error", "Drive is unreadable.")
+        .toString()
+    val normKind = kindFilter.trim().lowercase(Locale.US)
+    val matches = ArrayList<SafDocEntry>()
+
+    fun matchesFilter(kind: String): Boolean {
+      return when (normKind) {
+        "image", "images", "photos" -> kind == "image"
+        "video", "videos" -> kind == "video"
+        "audio", "music" -> kind == "audio"
+        else -> kind == "image" || kind == "video" || kind == "audio"
+      }
+    }
+
+    fun walk(dir: SafDocEntry, depth: Int) {
+      if (depth > maxDepth || matches.size >= maxResults) return
+      val prefix = if (dir.relPath == "/") "" else dir.relPath
+      val children = listChildren(context, treeUri, dir.docId, prefix)
+      for (child in children) {
+        if (matches.size >= maxResults) return
+        if (child.isDirectory) {
+          if (depth < maxDepth) walk(child, depth + 1)
+        } else {
+          val kind = classifyKind(child.name, child.mimeType)
+          if (matchesFilter(kind)) {
+            matches.add(child)
+          }
+        }
+      }
+    }
+
+    walk(startDir, 0)
+    matches.sortByDescending { it.lastModifiedMs }
+    val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+    val arr = JSONArray()
+    for (entry in matches) {
+      val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.US)
+      val modLabel =
+        if (entry.lastModifiedMs > 0L) dateFormat.format(Date(entry.lastModifiedMs)) else "-"
+      val kind = classifyKind(entry.name, entry.mimeType)
+      arr.put(
+        JSONObject()
+          .put("name", entry.name)
+          .put("path", entry.relPath)
+          .put("isDirectory", false)
+          .put("size", entry.sizeBytes)
+          .put("modified", modLabel)
+          .put("ext", ext)
+          .put("mime", entry.mimeType)
+          .put("kind", kind)
+          .put("hasThumb", kind == "image" || kind == "video"),
+      )
+    }
+    return JSONObject()
+      .put("ok", true)
+      .put("drive", driveId)
+      .put("path", "/")
+      .put("kind", normKind)
+      .put("count", arr.length())
+      .put("accessSource", "saf")
+      .put("items", arr)
+      .toString()
+  }
+
+  fun getThumbnailBytes(
+    context: Context,
+    treeUri: Uri,
+    relPath: String,
+  ): ByteArray? {
+    val doc = resolveDocument(context, treeUri, relPath) ?: return null
+    if (doc.isDirectory) return null
+    val docThumb = runCatching {
+      DocumentsContract.getDocumentThumbnail(
+        context.contentResolver,
+        doc.docUri,
+        Point(256, 256),
+        null,
+      )
+    }.getOrNull()
+    if (docThumb != null) {
+      return runCatching {
+        val baos = ByteArrayOutputStream()
+        docThumb.compress(Bitmap.CompressFormat.JPEG, 78, baos)
+        docThumb.recycle()
+        baos.toByteArray()
+      }.getOrNull()
+    }
+    val kind = classifyKind(doc.name, doc.mimeType)
+    if (kind == "image" && doc.sizeBytes in 1L..(15L * 1024L * 1024L)) {
+      return runCatching {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(doc.docUri)?.use { input ->
+          BitmapFactory.decodeStream(input, null, boundsOpts)
+        }
+        val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+        var sample = 1
+        while (maxDim / sample > 512) sample *= 2
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = context.contentResolver.openInputStream(doc.docUri)?.use { input ->
+          BitmapFactory.decodeStream(input, null, decodeOpts)
+        } ?: return@runCatching null
+        val baos = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 78, baos)
+        bmp.recycle()
+        baos.toByteArray()
+      }.getOrNull()
+    }
+    return null
+  }
+
+  fun openDocumentRangeResponse(
+    context: Context,
+    treeUri: Uri,
+    relPath: String,
+    rangeHeader: String?,
+  ): SafRangeStreamResult {
+    val doc = resolveDocument(context, treeUri, relPath)
+    if (doc == null || doc.isDirectory) {
+      return SafRangeStreamResult(
+        statusCode = 404,
+        reasonPhrase = "Not Found",
+        mimeType = "text/plain",
+        fileName = "",
+        totalLength = 0L,
+        startByte = 0L,
+        endByte = 0L,
+        contentLength = 0L,
+      )
+    }
+    val pfd = runCatching { context.contentResolver.openFileDescriptor(doc.docUri, "r") }.getOrNull()
+      ?: return SafRangeStreamResult(
+        statusCode = 403,
+        reasonPhrase = "Forbidden",
+        mimeType = "text/plain",
+        fileName = doc.name,
+        totalLength = 0L,
+        startByte = 0L,
+        endByte = 0L,
+        contentLength = 0L,
+      )
+
+    val statSize = pfd.statSize
+    val totalLen = if (statSize >= 0L) statSize else doc.sizeBytes.coerceAtLeast(0L)
+    val mime =
+      doc.mimeType.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+        ?: guessMime(doc.name)
+    val parsedRange = parseByteRange(rangeHeader, totalLen)
+    if (parsedRange == null && !rangeHeader.isNullOrBlank()) {
+      runCatching { pfd.close() }
+      return SafRangeStreamResult(
+        statusCode = 416,
+        reasonPhrase = "Range Not Satisfiable",
+        mimeType = "text/plain",
+        fileName = doc.name,
+        totalLength = totalLen,
+        startByte = 0L,
+        endByte = 0L,
+        contentLength = 0L,
+      )
+    }
+    val isPartial = parsedRange != null
+    val startByte = parsedRange?.first ?: 0L
+    val endByte = parsedRange?.second ?: (totalLen - 1L).coerceAtLeast(0L)
+    val contentLen = if (totalLen == 0L) 0L else (endByte - startByte + 1L).coerceAtLeast(0L)
+    if (contentLen <= 0L) {
+      runCatching { pfd.close() }
+      return SafRangeStreamResult(
+        statusCode = if (isPartial) 206 else 200,
+        reasonPhrase = if (isPartial) "Partial Content" else "OK",
+        mimeType = mime,
+        fileName = doc.name,
+        totalLength = totalLen,
+        startByte = startByte,
+        endByte = endByte,
+        contentLength = 0L,
+        stream = java.io.ByteArrayInputStream(ByteArray(0)),
+      )
+    }
+
+    val fis = FileInputStream(pfd.fileDescriptor)
+    if (startByte > 0L) {
+      runCatching { fis.channel.position(startByte) }.onFailure {
+        var left = startByte
+        while (left > 0L) {
+          val s = fis.skip(left)
+          if (s <= 0L) break
+          left -= s
+        }
+      }
+    }
+    val wrapped = object : InputStream() {
+      private var remaining = contentLen
+      override fun read(): Int {
+        if (remaining <= 0L) return -1
+        val b = fis.read()
+        if (b >= 0) remaining--
+        return b
+      }
+
+      override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (remaining <= 0L) return -1
+        val toRead = minOf(len.toLong(), remaining).toInt()
+        val n = fis.read(b, off, toRead)
+        if (n > 0) remaining -= n.toLong()
+        return n
+      }
+
+      override fun available(): Int = minOf(fis.available().toLong(), remaining).toInt()
+
+      override fun close() {
+        runCatching { fis.close() }
+        runCatching { pfd.close() }
+      }
+    }
+    return SafRangeStreamResult(
+      statusCode = if (isPartial) 206 else 200,
+      reasonPhrase = if (isPartial) "Partial Content" else "OK",
+      mimeType = mime,
+      fileName = doc.name,
+      totalLength = totalLen,
+      startByte = startByte,
+      endByte = endByte,
+      contentLength = contentLen,
+      stream = wrapped,
+    )
   }
 
   fun getFileMeta(context: Context, treeUri: Uri, relPath: String): Pair<String, Long>? {

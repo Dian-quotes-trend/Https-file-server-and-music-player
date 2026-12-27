@@ -34,6 +34,11 @@ class BootReceiver : BroadcastReceiver() {
       } catch (e: Exception) {
         Log.e(TAG, "Failed to restore FSI reminder schedule on boot", e)
       }
+      try {
+        TrustedWifiMonitor.syncWithPrefs(context)
+      } catch (e: Exception) {
+        Log.e(TAG, "Failed to restore Trusted Wi-Fi monitor on boot", e)
+      }
     }
   }
 }

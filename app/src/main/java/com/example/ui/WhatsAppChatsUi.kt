@@ -1,11 +1,16 @@
 package com.example.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.media.MediaRecorder
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -35,15 +40,19 @@ import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PermMedia
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -56,30 +65,47 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.DeviceStats
+import com.example.R
+import com.example.ServerPreferences
+import com.example.lanfilebox.whatsapp.CachedMessageSearchHit
 import com.example.lanfilebox.whatsapp.WaChatSummary
 import com.example.lanfilebox.whatsapp.WaMessageItem
 import com.example.lanfilebox.whatsapp.WhatsAppUiState
 import com.example.lanfilebox.whatsapp.WhatsAppViewModel
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun WaChatsListView(
   chats: List<WaChatSummary>,
+  cachedSearchResults: List<CachedMessageSearchHit> = emptyList(),
+  onSearchMessages: (String) -> Unit = {},
+  onOpenSearchHit: (CachedMessageSearchHit) -> Unit = {},
   onOpenChat: (WaChatSummary) -> Unit,
   onRefresh: () -> Unit,
   modifier: Modifier = Modifier,
@@ -95,12 +121,16 @@ fun WaChatsListView(
           it.lastText.lowercase().contains(q)
       }
     }
+  val hasMsgQuery = search.trim().length >= 2
   Column(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       OutlinedTextField(
         value = search,
-        onValueChange = { search = it },
-        placeholder = { Text("Search chats…") },
+        onValueChange = { next ->
+          search = next
+          onSearchMessages(next)
+        },
+        placeholder = { Text(stringResource(R.string.wa_search_cached_messages)) },
         leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
         singleLine = true,
         shape = RoundedCornerShape(24.dp),
@@ -110,7 +140,7 @@ fun WaChatsListView(
         Icon(Icons.Outlined.Refresh, contentDescription = "Refresh chats")
       }
     }
-    if (filtered.isEmpty()) {
+    if (filtered.isEmpty() && (!hasMsgQuery || cachedSearchResults.isEmpty())) {
       OutlinedCard(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -125,7 +155,7 @@ fun WaChatsListView(
           Icon(Icons.AutoMirrored.Outlined.Chat, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(32.dp))
           Text(
             if (chats.isEmpty()) "No conversations yet. Link your WhatsApp account to load chats and receive live messages."
-            else "No chats match \"$search\".",
+            else "No chats or cached messages match \"$search\".",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -142,6 +172,45 @@ fun WaChatsListView(
           items(filtered, key = { it.id }) { chat ->
             WaChatListRow(chat = chat, onClick = { onOpenChat(chat) })
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), modifier = Modifier.padding(start = 74.dp))
+          }
+          if (hasMsgQuery && cachedSearchResults.isNotEmpty()) {
+            item {
+              Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                Text(
+                  text = "CACHED MESSAGES (${cachedSearchResults.size})",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.primary,
+                  fontWeight = FontWeight.Bold,
+                  modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+              }
+            }
+            items(cachedSearchResults, key = { "${it.chatJid}_${it.messageId}_${it.timestamp}" }) { hit ->
+              Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { onOpenSearchHit(hit) }.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                WaAvatar(name = hit.chatName, size = 36.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                  Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(hit.chatName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(formatWaTimestamp(hit.timestamp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  }
+                  Text(
+                    text = "${hit.senderName}: ${hit.snippet}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), modifier = Modifier.padding(start = 60.dp))
+            }
           }
         }
       }
@@ -227,14 +296,101 @@ fun WaChatThreadView(
 ) {
   BackHandler { viewModel.closeChat() }
 
+  val context = LocalContext.current
   val listState = rememberLazyListState()
   val scope = rememberCoroutineScope()
   var draft by remember { mutableStateOf("") }
   var showAttachMenu by remember { mutableStateOf(false) }
+  var showSharedStoragePicker by remember { mutableStateOf(false) }
   var previewImage by remember { mutableStateOf<Pair<File, WaMessageItem>?>(null) }
   var previewVideo by remember { mutableStateOf<Pair<File, WaMessageItem>?>(null) }
 
+  var isRecording by remember { mutableStateOf(false) }
+  var recordingSeconds by remember { mutableIntStateOf(0) }
+  var recordingFile by remember { mutableStateOf<File?>(null) }
+  var recordingOpus by remember { mutableStateOf(false) }
+  var activeRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+  var voiceErrorNotice by remember { mutableStateOf<String?>(null) }
+
   val msgById = remember(uiState.messages) { uiState.messages.associateBy { it.id } }
+
+  fun stopAndReleaseRecorder(deleteFile: Boolean) {
+    val rec = activeRecorder
+    activeRecorder = null
+    isRecording = false
+    runCatching { rec?.stop() }
+    runCatching { rec?.release() }
+    if (deleteFile) {
+      recordingFile?.let { runCatching { it.delete() } }
+      recordingFile = null
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  fun beginVoiceRecording() {
+    voiceErrorNotice = null
+    val supportsOpusOgg = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+    val outFile =
+      File(
+        context.cacheDir,
+        if (supportsOpusOgg) "wa_voice_${System.currentTimeMillis()}.ogg"
+        else "wa_voice_${System.currentTimeMillis()}.m4a",
+      )
+    val recorder =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context)
+      else MediaRecorder()
+    val started =
+      runCatching {
+        recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+        if (supportsOpusOgg) {
+          recorder.setOutputFormat(MediaRecorder.OutputFormat.OGG)
+          recorder.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
+        } else {
+          recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+          recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+          recorder.setAudioSamplingRate(44100)
+          recorder.setAudioEncodingBitRate(96_000)
+        }
+        recorder.setOutputFile(outFile.absolutePath)
+        recorder.prepare()
+        recorder.start()
+        true
+      }.getOrElse { err ->
+        runCatching { recorder.release() }
+        runCatching { outFile.delete() }
+        voiceErrorNotice = err.message ?: "Could not access microphone."
+        false
+      }
+    if (started) {
+      activeRecorder = recorder
+      recordingFile = outFile
+      recordingOpus = supportsOpusOgg
+      recordingSeconds = 0
+      isRecording = true
+    }
+  }
+
+  val micPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      if (granted) {
+        beginVoiceRecording()
+      } else {
+        voiceErrorNotice = "Microphone permission denied. Enable it in Settings to record voice notes."
+      }
+    }
+
+  DisposableEffect(activeJid) {
+    onDispose {
+      stopAndReleaseRecorder(deleteFile = true)
+    }
+  }
+
+  LaunchedEffect(isRecording) {
+    while (isRecording) {
+      delay(1_000L)
+      recordingSeconds += 1
+    }
+  }
 
   val mediaPicker =
     rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -386,70 +542,182 @@ fun WaChatThreadView(
       }
     }
 
-    // Composer bar
-    Row(
-      modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      Box {
-        IconButton(
-          onClick = { showAttachMenu = true },
-          modifier = Modifier.testTag("wa_attach_menu_btn"),
-        ) {
-          Icon(Icons.Outlined.AttachFile, contentDescription = "Attach media or file")
-        }
-        DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
-          DropdownMenuItem(
-            text = { Text("Photo or Video") },
-            leadingIcon = { Icon(Icons.Outlined.PermMedia, contentDescription = null) },
-            modifier = Modifier.testTag("wa_attach_photo_btn"),
-            onClick = {
-              showAttachMenu = false
-              mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-            },
-          )
-          DropdownMenuItem(
-            text = { Text("Audio") },
-            leadingIcon = { Icon(Icons.Outlined.AudioFile, contentDescription = null) },
-            modifier = Modifier.testTag("wa_attach_audio_btn"),
-            onClick = {
-              showAttachMenu = false
-              audioPicker.launch(arrayOf("audio/*"))
-            },
-          )
-          DropdownMenuItem(
-            text = { Text("Document / File") },
-            leadingIcon = { Icon(Icons.Outlined.Description, contentDescription = null) },
-            modifier = Modifier.testTag("wa_attach_doc_btn"),
-            onClick = {
-              showAttachMenu = false
-              docPicker.launch(arrayOf("*/*"))
-            },
-          )
-        }
-      }
-      OutlinedTextField(
-        value = draft,
-        onValueChange = { draft = it },
-        placeholder = { Text(if (replying != null) "Reply…" else "Message…") },
-        shape = RoundedCornerShape(24.dp),
-        maxLines = 4,
-        modifier = Modifier.weight(1f).testTag("wa_composer_input"),
-      )
-      FilledIconButton(
-        onClick = {
-          if (draft.isNotBlank()) {
-            viewModel.sendTextMessage(activeJid, draft)
-            draft = ""
-          }
-        },
-        enabled = draft.isNotBlank(),
-        modifier = Modifier.size(48.dp).testTag("wa_composer_send_btn"),
+    // Composer or Voice Recording bar
+    if (voiceErrorNotice != null) {
+      Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
       ) {
-        Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "Send message")
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(
+            text = voiceErrorNotice.orEmpty(),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.weight(1f),
+          )
+          IconButton(onClick = { voiceErrorNotice = null }) {
+            Icon(Icons.Outlined.Close, contentDescription = "Dismiss")
+          }
+        }
       }
     }
+
+    if (isRecording) {
+      Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp).testTag("wa_voice_recording_bar"),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Box(
+            modifier = Modifier.size(10.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error),
+          )
+          Text(
+            text = "${stringResource(R.string.wa_voice_recording)} (${formatWaDuration(recordingSeconds)})",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+          )
+          IconButton(
+            onClick = { stopAndReleaseRecorder(deleteFile = true) },
+            modifier = Modifier.testTag("wa_voice_cancel_btn"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.DeleteOutline,
+              contentDescription = stringResource(R.string.wa_voice_cancel),
+              tint = MaterialTheme.colorScheme.error,
+            )
+          }
+          FilledIconButton(
+            onClick = {
+              val file = recordingFile
+              val opus = recordingOpus
+              stopAndReleaseRecorder(deleteFile = false)
+              recordingFile = null
+              if (file != null) {
+                viewModel.sendVoiceNoteFile(activeJid, file, opus)
+              }
+            },
+            modifier = Modifier.size(48.dp).testTag("wa_voice_send_btn"),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Outlined.Send,
+              contentDescription = stringResource(R.string.wa_voice_send),
+            )
+          }
+        }
+      }
+    } else {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        Box {
+          IconButton(
+            onClick = { showAttachMenu = true },
+            modifier = Modifier.testTag("wa_attach_menu_btn"),
+          ) {
+            Icon(Icons.Outlined.AttachFile, contentDescription = "Attach media or file")
+          }
+          DropdownMenu(expanded = showAttachMenu, onDismissRequest = { showAttachMenu = false }) {
+            DropdownMenuItem(
+              text = { Text("Photo or Video") },
+              leadingIcon = { Icon(Icons.Outlined.PermMedia, contentDescription = null) },
+              modifier = Modifier.testTag("wa_attach_photo_btn"),
+              onClick = {
+                showAttachMenu = false
+                mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Audio") },
+              leadingIcon = { Icon(Icons.Outlined.AudioFile, contentDescription = null) },
+              modifier = Modifier.testTag("wa_attach_audio_btn"),
+              onClick = {
+                showAttachMenu = false
+                audioPicker.launch(arrayOf("audio/*"))
+              },
+            )
+            DropdownMenuItem(
+              text = { Text("Document / File") },
+              leadingIcon = { Icon(Icons.Outlined.Description, contentDescription = null) },
+              modifier = Modifier.testTag("wa_attach_doc_btn"),
+              onClick = {
+                showAttachMenu = false
+                docPicker.launch(arrayOf("*/*"))
+              },
+            )
+            DropdownMenuItem(
+              text = { Text(stringResource(R.string.wa_pick_shared_storage)) },
+              leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+              modifier = Modifier.testTag("wa_attach_shared_storage_btn"),
+              onClick = {
+                showAttachMenu = false
+                showSharedStoragePicker = true
+              },
+            )
+          }
+        }
+        OutlinedTextField(
+          value = draft,
+          onValueChange = { draft = it },
+          placeholder = { Text(if (replying != null) "Reply…" else "Message…") },
+          shape = RoundedCornerShape(24.dp),
+          maxLines = 4,
+          modifier = Modifier.weight(1f).testTag("wa_composer_input"),
+        )
+        if (draft.isNotBlank()) {
+          FilledIconButton(
+            onClick = {
+              viewModel.sendTextMessage(activeJid, draft)
+              draft = ""
+            },
+            modifier = Modifier.size(48.dp).testTag("wa_composer_send_btn"),
+          ) {
+            Icon(Icons.AutoMirrored.Outlined.Send, contentDescription = "Send message")
+          }
+        } else {
+          FilledIconButton(
+            onClick = {
+              val granted =
+                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                  PackageManager.PERMISSION_GRANTED
+              if (granted) {
+                beginVoiceRecording()
+              } else {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+              }
+            },
+            modifier = Modifier.size(48.dp).testTag("wa_composer_mic_btn"),
+          ) {
+            Icon(Icons.Outlined.Mic, contentDescription = stringResource(R.string.wa_record_voice_note))
+          }
+        }
+      }
+    }
+  }
+
+  if (showSharedStoragePicker) {
+    WaSharedStoragePickerDialog(
+      viewModel = viewModel,
+      onSelectFile = { file ->
+        showSharedStoragePicker = false
+        viewModel.sendSharedStorageFile(activeJid, file, caption = draft)
+        draft = ""
+      },
+      onDismiss = { showSharedStoragePicker = false },
+    )
   }
 
   previewImage?.let { (file, msg) ->
@@ -474,6 +742,88 @@ fun WaChatThreadView(
       onDismiss = { previewVideo = null },
     )
   }
+}
+
+@Composable
+private fun WaSharedStoragePickerDialog(
+  viewModel: WhatsAppViewModel,
+  onSelectFile: (File) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val context = LocalContext.current
+  val rootDir = remember(context) { ServerPreferences(context).getRootDirectory() }
+  var filter by remember { mutableStateOf("") }
+  var files by remember { mutableStateOf<List<File>>(emptyList()) }
+
+  LaunchedEffect(filter, rootDir.absolutePath) {
+    files =
+      withContext(Dispatchers.IO) {
+        viewModel.listSharedStorageCandidates(rootDir, filter)
+      }
+  }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    modifier = Modifier.testTag("wa_shared_storage_dialog"),
+    title = { Text(stringResource(R.string.wa_pick_shared_storage)) },
+    text = {
+      Column(
+        modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        OutlinedTextField(
+          value = filter,
+          onValueChange = { filter = it },
+          placeholder = { Text("Filter shared files…") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        if (files.isEmpty()) {
+          Text(
+            text = "No matching files under ${rootDir.name} (20 MB max).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        } else {
+          LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(files, key = { it.absolutePath }) { f ->
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
+                  onSelectFile(f)
+                },
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Icon(Icons.Outlined.Description, contentDescription = null, modifier = Modifier.size(20.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(f.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                      "${DeviceStats.formatBytes(f.length())} • ${f.parentFile?.name.orEmpty()}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {},
+    dismissButton = {
+      TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+        Text(stringResource(R.string.action_close))
+      }
+    },
+  )
 }
 
 @OptIn(ExperimentalFoundationApi::class)

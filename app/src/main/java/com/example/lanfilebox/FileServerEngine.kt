@@ -25,6 +25,10 @@ interface LanPinAuthenticator {
   fun isSessionCookieValid(cookieValue: String?): Boolean
   fun createSessionToken(): String
   fun invalidateSessions()
+  fun verifyPinWithRole(candidate: String): String? = if (verifyPin(candidate)) "admin" else null
+  fun createSessionTokenForRole(role: String): String = createSessionToken()
+  fun getSessionRole(cookieValue: String?): String? = if (isSessionCookieValid(cookieValue)) "admin" else null
+  fun isPublicGuestReadOnlyEnabled(): Boolean = false
 }
 
 class FileServerEngine(
@@ -238,6 +242,33 @@ class FileServerEngine(
     null,
   private val chessManager: com.example.lanfilebox.hub.ChessGameManager =
     com.example.lanfilebox.hub.ChessGameSession,
+  private val onRootHtmlWithRole: ((currentPath: String, userRole: String) -> String)? = null,
+  private val onDriveSearchJson: ((driveId: String, relPath: String, query: String) -> String?)? = null,
+  private val onGalleryJson: ((driveId: String, kind: String) -> String?)? = null,
+  private val onShareApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      bodyParams: Map<String, String>,
+    ) -> Pair<Int, String>)? =
+    null,
+  private val onShareRequest:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      headers: Map<String, String>,
+      out: BufferedOutputStream,
+    ) -> Pair<Int, Long>)? =
+    null,
+  private val onTransferStart:
+    ((id: String, direction: String, fileName: String, clientIp: String, totalBytes: Long) -> Unit)? =
+    null,
+  private val onTransferProgress:
+    ((id: String, bytesTransferred: Long, totalBytes: Long?, fileName: String?) -> Unit)? =
+    null,
+  private val onTransferFinish: ((id: String) -> Unit)? = null,
 ) {
   private val isRunning = AtomicBoolean(false)
   private val activeConnectionCount = AtomicInteger(0)
@@ -417,12 +448,13 @@ class FileServerEngine(
             finishMetric(429, sent)
             return
           }
-          if (auth.verifyPin(candidate)) {
+          val verifyRole = auth.verifyPinWithRole(candidate)
+          if (verifyRole != null) {
             synchronized(authLock) {
               failedPinAttempts = 0
               pinLockoutUntilMs = 0L
             }
-            val token = auth.createSessionToken()
+            val token = auth.createSessionTokenForRole(verifyRole)
             val secureAttr = if (sslContext != null) "; Secure" else ""
             val sent =
               sendUtf8Response(
@@ -430,7 +462,7 @@ class FileServerEngine(
                 200,
                 "OK",
                 "application/json; charset=utf-8",
-                """{"ok":true,"pinLockEnabled":true}""",
+                """{"ok":true,"pinLockEnabled":true,"role":"$verifyRole"}""",
                 listOf("Set-Cookie: $AUTH_COOKIE_NAME=$token; Path=/; HttpOnly; SameSite=Lax$secureAttr"),
               )
             finishMetric(200, sent)
@@ -476,32 +508,90 @@ class FileServerEngine(
           return
         }
 
+        // Scoped temporary guest share links (/s/<token>...) bypass session cookie gate because
+        // access is strictly limited by the unguessable token, expiry, and path containment.
+        if ((method == "GET" || method == "HEAD") && (path == "/s" || path.startsWith("/s/"))) {
+          val handler = onShareRequest
+          if (handler != null) {
+            val (code, sentBytes) = handler.invoke(method, path, queryParams, headers, out)
+            finishMetric(code, sentBytes)
+          } else {
+            val sent = sendUtf8Response(out, 404, "Not Found", "text/plain; charset=utf-8", "Share link not supported")
+            finishMetric(404, sent)
+          }
+          return
+        }
+
         val authGuard = pinAuthenticator
-        if (authGuard != null && authGuard.isPinLockEnabled()) {
-          val sessionCookie = extractCookieValue(headers["cookie"], AUTH_COOKIE_NAME)
-          if (!authGuard.isSessionCookieValid(sessionCookie)) {
-            when {
-              method == "HEAD" -> {
-                sendHeaderOnly(out, 401, "Unauthorized", listOf("Connection: close"))
-                finishMetric(401, 0L)
+        val effectiveRole: String =
+          if (authGuard != null && authGuard.isPinLockEnabled()) {
+            val sessionCookie = extractCookieValue(headers["cookie"], AUTH_COOKIE_NAME)
+            val tokenRole = authGuard.getSessionRole(sessionCookie)
+            if (tokenRole != null) {
+              tokenRole
+            } else if (authGuard.isPublicGuestReadOnlyEnabled()) {
+              "guest"
+            } else {
+              when {
+                method == "HEAD" -> {
+                  sendHeaderOnly(out, 401, "Unauthorized", listOf("Connection: close"))
+                  finishMetric(401, 0L)
+                }
+                method == "GET" && (path == "/" || path == "/whatsapp") -> {
+                  val gateHtml = WebUiTemplate.buildPinGateHtml()
+                  val sent = sendUtf8Response(out, 401, "Unauthorized", "text/html; charset=utf-8", gateHtml)
+                  finishMetric(401, sent)
+                }
+                else -> {
+                  val sent =
+                    sendUtf8Response(
+                      out,
+                      401,
+                      "Unauthorized",
+                      "application/json; charset=utf-8",
+                      """{"ok":false,"error":"PIN unlock required.","authRequired":true}""",
+                    )
+                  finishMetric(401, sent)
+                }
               }
-              method == "GET" && (path == "/" || path == "/whatsapp") -> {
-                val gateHtml = WebUiTemplate.buildPinGateHtml()
-                val sent = sendUtf8Response(out, 401, "Unauthorized", "text/html; charset=utf-8", gateHtml)
-                finishMetric(401, sent)
-              }
-              else -> {
-                val sent =
-                  sendUtf8Response(
-                    out,
-                    401,
-                    "Unauthorized",
-                    "application/json; charset=utf-8",
-                    """{"ok":false,"error":"PIN unlock required.","authRequired":true}""",
-                  )
-                finishMetric(401, sent)
-              }
+              return
             }
+          } else {
+            "admin"
+          }
+
+        if (effectiveRole == "guest") {
+          val guestAllowed =
+            when (method) {
+              "GET", "HEAD" ->
+                path == "/" ||
+                  path == "/api/drives" ||
+                  path == "/api/list" ||
+                  path == "/api/search" ||
+                  path == "/api/gallery" ||
+                  path == "/api/stats" ||
+                  path == "/api/telemetry" ||
+                  path == "/api/subtitles" ||
+                  path == "/thumb" ||
+                  path == "/preview" ||
+                  path == "/stream" ||
+                  path == "/download" ||
+                  path == "/download-zip" ||
+                  path == "/batch-zip" ||
+                  path == "/api/batch-zip"
+              "POST" -> path == "/batch-zip" || path == "/api/batch-zip"
+              else -> false
+            }
+          if (!guestAllowed) {
+            val sent =
+              sendUtf8Response(
+                out,
+                403,
+                "Forbidden",
+                "application/json; charset=utf-8",
+                """{"ok":false,"error":"Read-only guest access. Admin PIN required.","guestReadOnly":true}""",
+              )
+            finishMetric(403, sent)
             return
           }
         }
@@ -509,7 +599,7 @@ class FileServerEngine(
         when {
           method == "GET" && (path == "/" || path == "/whatsapp") -> {
             val reqPath = queryParams["path"] ?: "/"
-            val html = onRootHtml(reqPath)
+            val html = onRootHtmlWithRole?.invoke(reqPath, effectiveRole) ?: onRootHtml(reqPath)
             val sent = sendUtf8Response(out, 200, "OK", "text/html; charset=utf-8", html)
             finishMetric(200, sent)
           }
@@ -581,6 +671,90 @@ class FileServerEngine(
                   }
                 }
               }
+            }
+          }
+          method == "GET" && path == "/api/search" -> {
+            val driveId = queryParams["drive"]?.trim().orEmpty().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
+            val reqPath = queryParams["path"] ?: "/"
+            val q = queryParams["q"] ?: ""
+            val dirsOnly = queryParams["dirsOnly"] == "1" || queryParams["dirsOnly"].equals("true", ignoreCase = true)
+            val isDefaultInternal = driveId.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true)
+            val safJson = if (!isDefaultInternal) onDriveSearchJson?.invoke(driveId, reqPath, q) else null
+            if (safJson != null) {
+              val sent = sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", safJson)
+              finishMetric(200, sent)
+            } else {
+              val activeRoot = resolveDriveRoot(driveId)
+              if (activeRoot == null) {
+                val sent = sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"drive":"${StorageOperations.escapeJson(driveId)}","path":"/","items":[],"error":"Drive is not mounted or unavailable."}""",
+                )
+                finishMetric(404, sent)
+              } else {
+                val targetDir = resolveSafeForRoot(activeRoot, reqPath)
+                if (targetDir == null) {
+                  val sent = sendUtf8Response(
+                    out,
+                    403,
+                    "Forbidden",
+                    "application/json; charset=utf-8",
+                    """{"ok":false,"drive":"${StorageOperations.escapeJson(driveId)}","path":"/","items":[],"error":"Path is outside allowed storage root."}""",
+                  )
+                  finishMetric(403, sent)
+                } else {
+                  val json = StorageOperations.searchRecursivePayloadJson(activeRoot, targetDir, q, driveId, dirsOnly)
+                  val sent = sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", json)
+                  finishMetric(200, sent)
+                }
+              }
+            }
+          }
+          method == "GET" && path == "/api/gallery" -> {
+            val driveId = queryParams["drive"]?.trim().orEmpty().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
+            val kind = queryParams["kind"] ?: "all"
+            val customJson = onGalleryJson?.invoke(driveId, kind)
+            if (customJson != null) {
+              val sent = sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", customJson)
+              finishMetric(200, sent)
+            } else {
+              val activeRoot = resolveDriveRoot(driveId)
+              if (activeRoot == null) {
+                val sent = sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"drive":"${StorageOperations.escapeJson(driveId)}","path":"/","items":[],"error":"Drive is not mounted."}""",
+                )
+                finishMetric(404, sent)
+              } else {
+                val json = StorageOperations.listGalleryPayloadJson(activeRoot, activeRoot, kind, driveId)
+                val sent = sendUtf8Response(out, 200, "OK", "application/json; charset=utf-8", json)
+                finishMetric(200, sent)
+              }
+            }
+          }
+          (method == "GET" || method == "POST") && (path == "/api/shares" || path.startsWith("/api/shares/")) -> {
+            val bodyParams =
+              if (method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(32 * 1024))
+                parseBodyParams(String(bodyBytes, Charsets.UTF_8), headers["content-type"])
+              } else {
+                emptyMap()
+              }
+            val result = onShareApi?.invoke(method, path, queryParams, bodyParams)
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            } else {
+              val sent = sendUtf8Response(out, 404, "Not Found", "application/json; charset=utf-8", """{"ok":false,"error":"Share links endpoint not configured"}""")
+              finishMetric(404, sent)
             }
           }
           method == "GET" && (path == "/api/stats" || path == "/api/telemetry") -> {
@@ -845,7 +1019,7 @@ class FileServerEngine(
               finishMetric(404, sent)
               return
             }
-            val (code, sent) = streamFileWithRange(out, targetFile, rangeHeader, forceDownload)
+            val (code, sent) = streamFileWithRange(out, targetFile, rangeHeader, forceDownload, remoteIp ?: "")
             finishMetric(code, sent)
           }
           method == "GET" && path == "/download-zip" -> {
@@ -1579,6 +1753,7 @@ class FileServerEngine(
     file: File,
     rangeHeader: String?,
     forceDownload: Boolean,
+    clientIp: String = "",
   ): Pair<Int, Long> {
     val fileLength = file.length()
     val mime = guessMimeType(file.name)
@@ -1651,28 +1826,45 @@ class FileServerEngine(
       return statusCode to 0L
     }
     var bytesSent = 0L
-    FileInputStream(file).use { fis ->
-      if (start > 0L) {
-        runCatching { fis.channel.position(start) }.onFailure {
-          var skipped = 0L
-          while (skipped < start) {
-            val s = fis.skip(start - skipped)
-            if (s <= 0) break
-            skipped += s
+    val trackTransfer = contentLength >= 128L * 1024L || forceDownload
+    val transferId = if (trackTransfer) "dl_${System.nanoTime()}" else ""
+    if (trackTransfer) {
+      onTransferStart?.invoke(transferId, "download", file.name, clientIp, contentLength)
+    }
+    try {
+      FileInputStream(file).use { fis ->
+        if (start > 0L) {
+          runCatching { fis.channel.position(start) }.onFailure {
+            var skipped = 0L
+            while (skipped < start) {
+              val s = fis.skip(start - skipped)
+              if (s <= 0) break
+              skipped += s
+            }
           }
         }
+        val buffer = ByteArray(32 * 1024)
+        var remaining = contentLength
+        var sinceReport = 0L
+        while (remaining > 0L) {
+          val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+          val read = fis.read(buffer, 0, toRead)
+          if (read <= 0) break
+          out.write(buffer, 0, read)
+          remaining -= read
+          bytesSent += read
+          sinceReport += read
+          if (trackTransfer && sinceReport >= 128L * 1024L) {
+            onTransferProgress?.invoke(transferId, bytesSent, contentLength, file.name)
+            sinceReport = 0L
+          }
+        }
+        out.flush()
       }
-      val buffer = ByteArray(32 * 1024)
-      var remaining = contentLength
-      while (remaining > 0L) {
-        val toRead = minOf(buffer.size.toLong(), remaining).toInt()
-        val read = fis.read(buffer, 0, toRead)
-        if (read <= 0) break
-        out.write(buffer, 0, read)
-        remaining -= read
-        bytesSent += read
+    } finally {
+      if (trackTransfer) {
+        onTransferFinish?.invoke(transferId)
       }
-      out.flush()
     }
     return statusCode to bytesSent
   }

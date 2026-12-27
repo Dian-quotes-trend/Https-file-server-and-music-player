@@ -1,0 +1,526 @@
+package com.example.lanfilebox.hub
+
+import android.content.Context
+import android.net.Uri
+import android.webkit.MimeTypeMap
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import java.util.UUID
+
+data class BrowserBookmark(
+  val id: String,
+  val title: String,
+  val url: String,
+  val pinnedQuickLink: Boolean = true,
+  val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+data class BrowserHistoryEntry(
+  val id: String,
+  val title: String,
+  val url: String,
+  val visitedAtMs: Long = System.currentTimeMillis(),
+)
+
+data class BrowserDownloadResult(
+  val ok: Boolean,
+  val file: File? = null,
+  val fileName: String = "",
+  val relativePath: String = "",
+  val bytesWritten: Long = 0L,
+  val message: String = "",
+)
+
+object BrowserPreferences {
+  private const val PREFS_NAME = "lan_filebox_browser_prefs"
+  private const val KEY_BOOKMARKS_JSON = "bookmarks_json"
+  private const val KEY_HISTORY_JSON = "history_json"
+  private const val KEY_INCOGNITO = "incognito_enabled"
+  private const val MAX_BOOKMARKS = 60
+  private const val MAX_HISTORY = 50
+  const val MAX_DOWNLOAD_BYTES: Long = 512L * 1024L * 1024L
+
+  fun isIncognitoEnabled(context: Context): Boolean {
+    return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getBoolean(KEY_INCOGNITO, false)
+  }
+
+  fun setIncognitoEnabled(context: Context, enabled: Boolean) {
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putBoolean(KEY_INCOGNITO, enabled)
+      .apply()
+  }
+
+  fun getBookmarks(context: Context): List<BrowserBookmark> {
+    val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(KEY_BOOKMARKS_JSON, null) ?: return emptyList()
+    return runCatching {
+      val arr = JSONArray(raw)
+      buildList {
+        for (i in 0 until arr.length()) {
+          val o = arr.optJSONObject(i) ?: continue
+          val url = o.optString("url").trim()
+          if (url.isEmpty()) continue
+          add(
+            BrowserBookmark(
+              id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+              title = o.optString("title").ifBlank { url },
+              url = url,
+              pinnedQuickLink = o.optBoolean("pinnedQuickLink", true),
+              createdAtMs = o.optLong("createdAtMs", 0L),
+            ),
+          )
+        }
+      }
+    }.getOrDefault(emptyList())
+  }
+
+  fun isBookmarked(context: Context, url: String): Boolean {
+    val norm = normalizeBookmarkUrl(url)
+    if (norm.isEmpty()) return false
+    return getBookmarks(context).any { normalizeBookmarkUrl(it.url).equals(norm, ignoreCase = true) }
+  }
+
+  fun addOrUpdateBookmark(
+    context: Context,
+    title: String,
+    url: String,
+    pinnedQuickLink: Boolean = true,
+  ): List<BrowserBookmark> {
+    val cleanUrl = normalizeBookmarkUrl(url)
+    if (cleanUrl.isEmpty()) return getBookmarks(context)
+    val cleanTitle = title.trim().ifBlank { deriveTitleFromUrl(cleanUrl) }.take(80)
+    val current = getBookmarks(context).toMutableList()
+    val existingIdx = current.indexOfFirst { normalizeBookmarkUrl(it.url).equals(cleanUrl, ignoreCase = true) }
+    val updatedItem =
+      if (existingIdx >= 0) {
+        current[existingIdx].copy(
+          title = cleanTitle,
+          url = cleanUrl,
+          pinnedQuickLink = pinnedQuickLink,
+        )
+      } else {
+        BrowserBookmark(
+          id = UUID.randomUUID().toString(),
+          title = cleanTitle,
+          url = cleanUrl,
+          pinnedQuickLink = pinnedQuickLink,
+          createdAtMs = System.currentTimeMillis(),
+        )
+      }
+    if (existingIdx >= 0) {
+      current.removeAt(existingIdx)
+    }
+    current.add(0, updatedItem)
+    val trimmed = current.take(MAX_BOOKMARKS)
+    saveBookmarks(context, trimmed)
+    return trimmed
+  }
+
+  fun toggleQuickLinkPin(context: Context, id: String): List<BrowserBookmark> {
+    val updated = getBookmarks(context).map {
+      if (it.id == id) it.copy(pinnedQuickLink = !it.pinnedQuickLink) else it
+    }
+    saveBookmarks(context, updated)
+    return updated
+  }
+
+  fun removeBookmarkByUrl(context: Context, url: String): List<BrowserBookmark> {
+    val norm = normalizeBookmarkUrl(url)
+    val updated = getBookmarks(context).filterNot {
+      normalizeBookmarkUrl(it.url).equals(norm, ignoreCase = true)
+    }
+    saveBookmarks(context, updated)
+    return updated
+  }
+
+  fun removeBookmarkById(context: Context, id: String): List<BrowserBookmark> {
+    val updated = getBookmarks(context).filterNot { it.id == id }
+    saveBookmarks(context, updated)
+    return updated
+  }
+
+  private fun saveBookmarks(context: Context, list: List<BrowserBookmark>) {
+    val arr = JSONArray()
+    for (b in list) {
+      arr.put(
+        JSONObject()
+          .put("id", b.id)
+          .put("title", b.title)
+          .put("url", b.url)
+          .put("pinnedQuickLink", b.pinnedQuickLink)
+          .put("createdAtMs", b.createdAtMs),
+      )
+    }
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_BOOKMARKS_JSON, arr.toString())
+      .apply()
+  }
+
+  fun getHistory(context: Context): List<BrowserHistoryEntry> {
+    val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .getString(KEY_HISTORY_JSON, null) ?: return emptyList()
+    return runCatching {
+      val arr = JSONArray(raw)
+      buildList {
+        for (i in 0 until arr.length()) {
+          val o = arr.optJSONObject(i) ?: continue
+          val url = o.optString("url").trim()
+          if (url.isEmpty()) continue
+          add(
+            BrowserHistoryEntry(
+              id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+              title = o.optString("title").ifBlank { url },
+              url = url,
+              visitedAtMs = o.optLong("visitedAtMs", 0L),
+            ),
+          )
+        }
+      }
+    }.getOrDefault(emptyList())
+  }
+
+  fun recordHistoryVisit(context: Context, title: String, url: String): List<BrowserHistoryEntry> {
+    if (isIncognitoEnabled(context)) return getHistory(context)
+    val cleanUrl = normalizeBookmarkUrl(url)
+    if (cleanUrl.isEmpty() || cleanUrl.startsWith("about:")) return getHistory(context)
+    val cleanTitle = title.trim().ifBlank { deriveTitleFromUrl(cleanUrl) }.take(80)
+    val filtered = getHistory(context).filterNot {
+      normalizeBookmarkUrl(it.url).equals(cleanUrl, ignoreCase = true)
+    }.toMutableList()
+    filtered.add(
+      0,
+      BrowserHistoryEntry(
+        id = UUID.randomUUID().toString(),
+        title = cleanTitle,
+        url = cleanUrl,
+        visitedAtMs = System.currentTimeMillis(),
+      ),
+    )
+    val trimmed = filtered.take(MAX_HISTORY)
+    saveHistory(context, trimmed)
+    return trimmed
+  }
+
+  fun removeHistoryItem(context: Context, id: String): List<BrowserHistoryEntry> {
+    val updated = getHistory(context).filterNot { it.id == id }
+    saveHistory(context, updated)
+    return updated
+  }
+
+  fun clearHistory(context: Context) {
+    saveHistory(context, emptyList())
+  }
+
+  private fun saveHistory(context: Context, list: List<BrowserHistoryEntry>) {
+    val arr = JSONArray()
+    for (h in list) {
+      arr.put(
+        JSONObject()
+          .put("id", h.id)
+          .put("title", h.title)
+          .put("url", h.url)
+          .put("visitedAtMs", h.visitedAtMs),
+      )
+    }
+    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_HISTORY_JSON, arr.toString())
+      .apply()
+  }
+
+  fun sanitizeDownloadFilename(
+    rawFileName: String?,
+    url: String,
+    mimeType: String? = null,
+    contentDisposition: String? = null,
+  ): String {
+    val dispName = parseContentDispositionFilename(contentDisposition)
+    val urlLastSeg = runCatching {
+      Uri.parse(url).lastPathSegment?.substringAfterLast('/')
+    }.getOrNull()
+    val chosen =
+      listOfNotNull(rawFileName, dispName, urlLastSeg)
+        .map { it.trim() }
+        .firstOrNull { it.isNotEmpty() && it != "." && it != ".." }
+        ?: "download"
+    var sanitized = chosen
+      .replace('/', '_')
+      .replace('\\', '_')
+      .replace("\u0000", "")
+      .replace(Regex("[^A-Za-z0-9._ ()-]"), "_")
+      .replace(Regex("\\.{2,}"), ".")
+      .trim()
+      .trimStart('.')
+    if (sanitized.isEmpty() || sanitized == "." || sanitized == "..") {
+      sanitized = "download_${System.currentTimeMillis()}"
+    }
+    if (sanitized.length > 140) {
+      val ext = sanitized.substringAfterLast('.', "")
+      sanitized =
+        if (ext.isNotEmpty() && ext.length <= 10) {
+          sanitized.substring(0, 125) + "." + ext
+        } else {
+          sanitized.take(140)
+        }
+    }
+    if (!sanitized.contains('.') && !mimeType.isNullOrBlank()) {
+      val guessedExt = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType.substringBefore(';').trim())
+      if (!guessedExt.isNullOrBlank()) {
+        sanitized = "$sanitized.$guessedExt"
+      }
+    }
+    return sanitized
+  }
+
+  fun resolveSafeDownloadsDir(rootDir: File): File? {
+    val canonRoot = runCatching { rootDir.canonicalFile }.getOrNull() ?: return null
+    val candidate = File(canonRoot, "Downloads")
+    val canonCandidate = runCatching { candidate.canonicalFile }.getOrNull() ?: return null
+    val allowed = canonCandidate.path == canonRoot.path ||
+      canonCandidate.path.startsWith(canonRoot.path + File.separator)
+    if (!allowed) return null
+    if (!canonCandidate.exists() && !canonCandidate.mkdirs()) return null
+    if (!canonCandidate.isDirectory) return null
+    return canonCandidate
+  }
+
+  fun deduplicateDownloadFile(downloadsDir: File, desiredName: String): File {
+    var candidate = File(downloadsDir, desiredName)
+    if (!candidate.exists()) return candidate
+    val dot = desiredName.lastIndexOf('.')
+    val stem = if (dot > 0) desiredName.substring(0, dot) else desiredName
+    val ext = if (dot > 0) desiredName.substring(dot) else ""
+    var idx = 1
+    while (candidate.exists() && idx < 10_000) {
+      candidate = File(downloadsDir, "$stem ($idx)$ext")
+      idx++
+    }
+    return candidate
+  }
+
+  fun downloadUrlToSharedDownloads(
+    url: String,
+    rootDir: File,
+    userAgent: String? = null,
+    contentDisposition: String? = null,
+    mimeType: String? = null,
+    cookieHeader: String? = null,
+    maxBytes: Long = MAX_DOWNLOAD_BYTES,
+    onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
+  ): BrowserDownloadResult {
+    val parsed = runCatching { Uri.parse(url.trim()) }.getOrNull()
+    val scheme = parsed?.scheme?.lowercase(Locale.US).orEmpty()
+    if (scheme != "http" && scheme != "https") {
+      return BrowserDownloadResult(
+        ok = false,
+        message = "Only HTTP and HTTPS downloads can be saved to shared storage.",
+      )
+    }
+    val downloadsDir = resolveSafeDownloadsDir(rootDir)
+      ?: return BrowserDownloadResult(
+        ok = false,
+        message = "Shared Downloads folder is not accessible or writable.",
+      )
+
+    var currentUrl = url.trim()
+    var conn: HttpURLConnection? = null
+    try {
+      var redirects = 0
+      while (true) {
+        val u = URL(currentUrl)
+        val proto = u.protocol.lowercase(Locale.US)
+        if (proto != "http" && proto != "https") {
+          return BrowserDownloadResult(ok = false, message = "Blocked unsupported redirect protocol.")
+        }
+        conn = (u.openConnection() as HttpURLConnection).apply {
+          instanceFollowRedirects = false
+          connectTimeout = 15_000
+          readTimeout = 30_000
+          requestMethod = "GET"
+          if (!userAgent.isNullOrBlank()) setRequestProperty("User-Agent", userAgent)
+          if (!cookieHeader.isNullOrBlank()) setRequestProperty("Cookie", cookieHeader)
+        }
+        val code = conn.responseCode
+        if (code in 300..399) {
+          val loc = conn.getHeaderField("Location").orEmpty().trim()
+          conn.disconnect()
+          if (loc.isEmpty() || redirects >= 5) {
+            return BrowserDownloadResult(ok = false, message = "Too many redirects while downloading.")
+          }
+          currentUrl = URL(u, loc).toString()
+          redirects++
+          continue
+        }
+        if (code !in 200..299) {
+          conn.disconnect()
+          return BrowserDownloadResult(ok = false, message = "Download failed (HTTP $code).")
+        }
+        break
+      }
+
+      val activeConn = conn ?: return BrowserDownloadResult(ok = false, message = "Connection failed.")
+      val respContentLen = activeConn.contentLengthLong
+      if (respContentLen > maxBytes) {
+        activeConn.disconnect()
+        return BrowserDownloadResult(
+          ok = false,
+          message = "File exceeds ${maxBytes / (1024L * 1024L)} MB browser download limit.",
+        )
+      }
+
+      val serverDisposition = activeConn.getHeaderField("Content-Disposition") ?: contentDisposition
+      val serverMime = activeConn.contentType ?: mimeType
+      val safeName = sanitizeDownloadFilename(
+        rawFileName = null,
+        url = currentUrl,
+        mimeType = serverMime,
+        contentDisposition = serverDisposition,
+      )
+      val targetFile = deduplicateDownloadFile(downloadsDir, safeName)
+      val tempFile = File(downloadsDir, ".part_${System.nanoTime()}_$safeName")
+
+      var totalRead = 0L
+      try {
+        activeConn.inputStream.use { input ->
+          FileOutputStream(tempFile).use { output ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+              val read = input.read(buf)
+              if (read == -1) break
+              totalRead += read.toLong()
+              if (totalRead > maxBytes) {
+                throw IllegalStateException("File exceeds ${maxBytes / (1024L * 1024L)} MB limit.")
+              }
+              output.write(buf, 0, read)
+              onProgress?.invoke(totalRead, respContentLen)
+            }
+            output.flush()
+          }
+        }
+        if (!tempFile.renameTo(targetFile)) {
+          tempFile.copyTo(targetFile, overwrite = true)
+          tempFile.delete()
+        }
+      } catch (t: Throwable) {
+        runCatching { tempFile.delete() }
+        runCatching { targetFile.delete() }
+        return BrowserDownloadResult(
+          ok = false,
+          message = t.message?.takeIf { it.isNotBlank() } ?: "Download interrupted.",
+        )
+      } finally {
+        activeConn.disconnect()
+      }
+
+      return BrowserDownloadResult(
+        ok = true,
+        file = targetFile,
+        fileName = targetFile.name,
+        relativePath = "/Downloads/${targetFile.name}",
+        bytesWritten = totalRead,
+        message = "Saved ${targetFile.name} to /Downloads",
+      )
+    } catch (t: Throwable) {
+      runCatching { conn?.disconnect() }
+      return BrowserDownloadResult(
+        ok = false,
+        message = t.message?.takeIf { it.isNotBlank() } ?: "Could not download file.",
+      )
+    }
+  }
+
+  fun saveDataUriDownloadToSharedDownloads(
+    dataUri: String,
+    rootDir: File,
+    mimeTypeHint: String? = null,
+    contentDisposition: String? = null,
+    maxBytes: Long = 16L * 1024L * 1024L,
+  ): BrowserDownloadResult {
+    val trimmed = dataUri.trim()
+    if (!trimmed.startsWith("data:", ignoreCase = true)) {
+      return BrowserDownloadResult(ok = false, message = "Unsupported data link.")
+    }
+    val commaIdx = trimmed.indexOf(',')
+    if (commaIdx <= 5) {
+      return BrowserDownloadResult(ok = false, message = "Malformed export data link.")
+    }
+    val meta = trimmed.substring(5, commaIdx)
+    val payload = trimmed.substring(commaIdx + 1)
+    val isBase64 = meta.split(';').any { it.trim().equals("base64", ignoreCase = true) }
+    val declaredMime = meta.substringBefore(';').trim().ifBlank { mimeTypeHint ?: "application/octet-stream" }
+
+    val bytes =
+      try {
+        if (isBase64) {
+          android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+        } else {
+          java.net.URLDecoder.decode(payload, "UTF-8").toByteArray(Charsets.UTF_8)
+        }
+      } catch (_: Throwable) {
+        return BrowserDownloadResult(ok = false, message = "Could not decode exported file data.")
+      }
+    if (bytes.size.toLong() > maxBytes) {
+      return BrowserDownloadResult(
+        ok = false,
+        message = "Export exceeds ${maxBytes / (1024L * 1024L)} MB limit.",
+      )
+    }
+    val downloadsDir = resolveSafeDownloadsDir(rootDir)
+      ?: return BrowserDownloadResult(ok = false, message = "Shared Downloads folder is not accessible.")
+    val safeName =
+      sanitizeDownloadFilename(
+        rawFileName = null,
+        url = "https://local.export/export",
+        mimeType = declaredMime,
+        contentDisposition = contentDisposition,
+      )
+    val targetFile = deduplicateDownloadFile(downloadsDir, safeName)
+    return try {
+      FileOutputStream(targetFile).use { out ->
+        out.write(bytes)
+        out.flush()
+      }
+      BrowserDownloadResult(
+        ok = true,
+        file = targetFile,
+        fileName = targetFile.name,
+        relativePath = "/Downloads/${targetFile.name}",
+        bytesWritten = bytes.size.toLong(),
+        message = "Saved ${targetFile.name} to /Downloads",
+      )
+    } catch (t: Throwable) {
+      runCatching { targetFile.delete() }
+      BrowserDownloadResult(ok = false, message = t.message ?: "Failed to save export.")
+    }
+  }
+
+  private fun parseContentDispositionFilename(header: String?): String? {
+    if (header.isNullOrBlank()) return null
+    val match = Regex("filename\\*?=(?:UTF-8''|\"?)([^\";\\r\\n]+)", RegexOption.IGNORE_CASE).find(header)
+    val raw = match?.groupValues?.getOrNull(1)?.trim()?.trim('"') ?: return null
+    return runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+  }
+
+  private fun normalizeBookmarkUrl(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val lower = trimmed.lowercase(Locale.US)
+    return if (lower.startsWith("http://") || lower.startsWith("https://")) {
+      trimmed
+    } else {
+      ""
+    }
+  }
+
+  private fun deriveTitleFromUrl(url: String): String {
+    return runCatching { Uri.parse(url).host.orEmpty().ifBlank { url } }.getOrDefault(url)
+  }
+}

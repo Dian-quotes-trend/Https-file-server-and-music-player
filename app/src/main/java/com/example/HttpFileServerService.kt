@@ -48,6 +48,7 @@ import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.LanPinAuthenticator
 import com.example.lanfilebox.SafDriveManager
 import com.example.lanfilebox.ServerAddressAnnouncer
+import com.example.lanfilebox.ShareAccessManager
 import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.StorageVolumeRegistry
 import com.example.lanfilebox.TelemetryAndReportManager
@@ -55,7 +56,9 @@ import com.example.lanfilebox.ThumbnailManager
 import com.example.lanfilebox.TlsCertificateManager
 import com.example.lanfilebox.WebUiTemplate
 import com.example.lanfilebox.whatsapp.WhatsAppProxyHandler
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileInputStream
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -284,6 +287,18 @@ class HttpFileServerService : Service() {
       override fun createSessionToken(): String = prefs.createSessionToken()
 
       override fun invalidateSessions() = prefs.bumpAuthEpoch()
+
+      override fun verifyPinWithRole(candidate: String): String? =
+        prefs.verifyPinWithRole(candidate)
+
+      override fun createSessionTokenForRole(role: String): String =
+        prefs.createSessionTokenForRole(role)
+
+      override fun getSessionRole(cookieValue: String?): String? =
+        prefs.getSessionRole(cookieValue)
+
+      override fun isPublicGuestReadOnlyEnabled(): Boolean =
+        prefs.isPublicGuestReadOnlyEnabled()
     }
 
   override fun onCreate() {
@@ -479,6 +494,28 @@ class HttpFileServerService : Service() {
             geminiEnabled = prefs.isGeminiEnabled(),
           )
         },
+        onRootHtmlWithRole = { reqPath, userRole ->
+          val targetDir =
+            resolveSafeTarget(rootDir, reqPath)?.takeIf { it.exists() && it.isDirectory }
+              ?: rootDir
+          val webPath = StorageOperations.toRelativeWebPath(rootDir, targetDir)
+          val itemsJson = StorageOperations.listItemsJson(rootDir, targetDir, "")
+          val stats = statsProvider.getStats(rootDir)
+          WebUiTemplate.buildHtml(
+            currentPath = webPath,
+            batteryPercent = stats.batteryPercent,
+            isCharging = stats.isCharging,
+            usedText = DeviceStats.formatBytes(stats.usedBytes),
+            totalText = DeviceStats.formatBytes(stats.totalBytes),
+            freeText = DeviceStats.formatBytes(stats.freeBytes),
+            usedPercent = stats.usedPercent,
+            initialItemsJson = itemsJson,
+            deviceModel = stats.deviceModel,
+            pinLockEnabled = prefs.isPinLockActive(),
+            geminiEnabled = prefs.isGeminiEnabled(),
+            userRole = userRole,
+          )
+        },
         onListJson = { relPath, query ->
           val targetDir = resolveSafeTarget(rootDir, relPath)
           if (targetDir == null || !targetDir.exists() || !targetDir.isDirectory) {
@@ -504,15 +541,29 @@ class HttpFileServerService : Service() {
           if (targetDir == null) {
             403 to """{"ok":false,"error":"Path outside allowed root directory"}"""
           } else {
-            StorageOperations.handleMultipartUpload(
-              rootDir = rootDir,
-              initialTargetDir = targetDir,
-              resolveSafe = { path -> resolveSafeTarget(rootDir, path) },
-              stagingDir = cacheDir,
-              rawBodyStream = rawBodyStream,
-              contentTypeHeader = contentTypeHeader,
-              contentLength = contentLength,
-            )
+            val xferId = "ul_${System.nanoTime()}"
+            ServerRuntimeBus.startTransfer(xferId, "upload", "Upload", "LAN Client", contentLength.coerceAtLeast(0L))
+            var lastUiMs = 0L
+            try {
+              StorageOperations.handleMultipartUpload(
+                rootDir = rootDir,
+                initialTargetDir = targetDir,
+                resolveSafe = { path -> resolveSafeTarget(rootDir, path) },
+                stagingDir = cacheDir,
+                rawBodyStream = rawBodyStream,
+                contentTypeHeader = contentTypeHeader,
+                contentLength = contentLength,
+                onProgress = { fileName, bytes, total ->
+                  val now = SystemClock.elapsedRealtime()
+                  if (now - lastUiMs >= 180L || (total > 0L && bytes >= total)) {
+                    lastUiMs = now
+                    ServerRuntimeBus.updateTransfer(xferId, bytes, total.takeIf { it > 0L }, fileName)
+                  }
+                },
+              )
+            } finally {
+              ServerRuntimeBus.finishTransfer(xferId)
+            }
           }
         },
         bindAddress = targetBindIp,
@@ -767,15 +818,29 @@ class HttpFileServerService : Service() {
             if (targetDir == null) {
               403 to """{"ok":false,"error":"Path outside allowed storage root"}"""
             } else {
-              StorageOperations.handleMultipartUpload(
-                rootDir = vol.rootDir,
-                initialTargetDir = targetDir,
-                resolveSafe = { path -> StorageVolumeRegistry.resolveSafeTarget(vol, path) },
-                stagingDir = cacheDir,
-                rawBodyStream = rawBodyStream,
-                contentTypeHeader = contentTypeHeader,
-                contentLength = contentLength,
-              )
+              val xferId = "ul_${System.nanoTime()}"
+              ServerRuntimeBus.startTransfer(xferId, "upload", "Upload", "LAN Client", contentLength.coerceAtLeast(0L))
+              var lastUiMs = 0L
+              try {
+                StorageOperations.handleMultipartUpload(
+                  rootDir = vol.rootDir,
+                  initialTargetDir = targetDir,
+                  resolveSafe = { path -> StorageVolumeRegistry.resolveSafeTarget(vol, path) },
+                  stagingDir = cacheDir,
+                  rawBodyStream = rawBodyStream,
+                  contentTypeHeader = contentTypeHeader,
+                  contentLength = contentLength,
+                  onProgress = { fileName, bytes, total ->
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastUiMs >= 180L || (total > 0L && bytes >= total)) {
+                      lastUiMs = now
+                      ServerRuntimeBus.updateTransfer(xferId, bytes, total.takeIf { it > 0L }, fileName)
+                    }
+                  },
+                )
+              } finally {
+                ServerRuntimeBus.finishTransfer(xferId)
+              }
             }
           }
         },
@@ -862,6 +927,56 @@ class HttpFileServerService : Service() {
         },
         pinAuthenticator = pinAuthenticator,
         sslContext = sslContext,
+        onDriveSearchJson = { driveId, relPath, query ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          val tree =
+            if (vol != null && vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+              Uri.parse(vol.treeUri)
+            } else {
+              null
+            }
+          tree?.let {
+            SafDriveManager.searchDirectoryPayloadJson(
+              context = applicationContext,
+              treeUri = it,
+              driveId = vol!!.id,
+              relPathRaw = relPath,
+              query = query,
+            )
+          }
+        },
+        onGalleryJson = { driveId, kind ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          val tree =
+            if (vol != null && vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+              Uri.parse(vol.treeUri)
+            } else {
+              null
+            }
+          tree?.let {
+            SafDriveManager.galleryEntriesPayloadJson(
+              context = applicationContext,
+              treeUri = it,
+              driveId = vol!!.id,
+              kindFilter = kind,
+            )
+          }
+        },
+        onShareApi = { method, path, queryParams, bodyParams ->
+          handleShareApi(rootDir, method, path, queryParams, bodyParams)
+        },
+        onShareRequest = { method, path, queryParams, headers, out ->
+          handleShareRequest(rootDir, method, path, queryParams, headers, out)
+        },
+        onTransferStart = { id, direction, fileName, clientIp, totalBytes ->
+          ServerRuntimeBus.startTransfer(id, direction, fileName, clientIp, totalBytes)
+        },
+        onTransferProgress = { id, bytesTransferred, totalBytes, fileName ->
+          ServerRuntimeBus.updateTransfer(id, bytesTransferred, totalBytes, fileName)
+        },
+        onTransferFinish = { id ->
+          ServerRuntimeBus.finishTransfer(id)
+        },
       )
     }
 
@@ -1645,6 +1760,307 @@ class HttpFileServerService : Service() {
       }
       else -> {
         404 to """{"ok":false,"error":"Unknown Bluetooth endpoint"}"""
+      }
+    }
+  }
+
+  private fun handleShareApi(
+    rootDir: File,
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    fun param(key: String): String = bodyParams[key] ?: queryParams[key] ?: ""
+    val ctx = applicationContext
+    val baseUrl = ServerRuntimeBus.state.value.primaryUrl
+    return when {
+      method == "GET" && path == "/api/shares" -> {
+        val shares = ShareAccessManager.listShares(ctx)
+        val obj = JSONObject()
+          .put("ok", true)
+          .put("shares", ShareAccessManager.toJsonArray(shares, baseUrl))
+        200 to obj.toString()
+      }
+      method == "POST" && path == "/api/shares/create" -> {
+        val driveId = param("drive").ifBlank { StorageVolumeRegistry.INTERNAL_ID }
+        val relPath = param("path").ifBlank { "/" }
+        val expiresMinutes = param("expiresMinutes").toIntOrNull() ?: 60
+        val maxUses = param("maxUses").toIntOrNull() ?: 0
+        val vol = StorageVolumeRegistry.getVolume(driveId, ctx, rootDir)
+          ?: return 404 to """{"ok":false,"error":"Storage drive not found."}"""
+        var isDir = false
+        var label = param("label").trim()
+        if (vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+          val doc = SafDriveManager.resolveDocument(ctx, Uri.parse(vol.treeUri), relPath)
+            ?: return 404 to """{"ok":false,"error":"Shared item not found on drive."}"""
+          isDir = doc.isDirectory
+          if (label.isEmpty()) label = doc.name.ifBlank { vol.label }
+        } else {
+          val target = StorageVolumeRegistry.resolveSafeTarget(vol, relPath)
+            ?: return 403 to """{"ok":false,"error":"Path outside allowed root."}"""
+          if (!target.exists()) {
+            return 404 to """{"ok":false,"error":"Shared item not found."}"""
+          }
+          isDir = target.isDirectory
+          if (label.isEmpty()) label = if (relPath == "/") vol.label else target.name
+        }
+        val entry = ShareAccessManager.createShare(
+          context = ctx,
+          driveId = vol.id,
+          relPath = relPath,
+          isDirectory = isDir,
+          label = label,
+          expiresInMinutes = expiresMinutes.coerceIn(0, 30 * 24 * 60),
+          maxUses = maxUses.coerceIn(0, 10000),
+        )
+        val arr = ShareAccessManager.toJsonArray(listOf(entry), baseUrl)
+        val resp = JSONObject()
+          .put("ok", true)
+          .put("share", arr.getJSONObject(0))
+          .put("shareUrl", "${baseUrl.trimEnd('/')}/s/${entry.token}")
+        200 to resp.toString()
+      }
+      method == "POST" && path == "/api/shares/revoke" -> {
+        val token = param("token")
+        val revoked = ShareAccessManager.revokeShare(ctx, token)
+        200 to JSONObject().put("ok", revoked).toString()
+      }
+      else -> 404 to """{"ok":false,"error":"Unknown share endpoint"}"""
+    }
+  }
+
+  private fun handleShareRequest(
+    rootDir: File,
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    headers: Map<String, String>,
+    out: BufferedOutputStream,
+  ): Pair<Int, Long> {
+    fun sendHtml(code: Int, reason: String, html: String): Pair<Int, Long> {
+      val bytes = html.toByteArray(Charsets.UTF_8)
+      val hdrs = listOf(
+        "Content-Type: text/html; charset=utf-8",
+        "Content-Length: ${bytes.size}",
+        "Cache-Control: no-store",
+        "Connection: close",
+      )
+      val sb = StringBuilder("HTTP/1.1 $code $reason\r\n")
+      hdrs.forEach { sb.append(it).append("\r\n") }
+      sb.append("\r\n")
+      out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
+      if (method != "HEAD") out.write(bytes)
+      out.flush()
+      return code to (if (method == "HEAD") 0L else bytes.size.toLong())
+    }
+
+    val parts = path.removePrefix("/s").trim('/').split('/')
+    val token = parts.getOrNull(0).orEmpty().trim()
+    val action = parts.getOrNull(1).orEmpty().trim().lowercase()
+    val subPath = queryParams["sub"] ?: "/"
+    val ctx = applicationContext
+
+    val share =
+      if (action == "download" || action == "zip") {
+        ShareAccessManager.consumeShareUse(ctx, token)
+      } else {
+        ShareAccessManager.resolveActiveShare(ctx, token)
+      }
+        ?: return sendHtml(
+          410,
+          "Gone",
+          ShareAccessManager.buildShareErrorHtml(
+            "Share Link Unavailable",
+            "This temporary guest link has expired, reached its usage limit, or was revoked by the host.",
+          ),
+        )
+
+    val vol = StorageVolumeRegistry.getVolume(share.driveId, ctx, rootDir)
+      ?: return sendHtml(
+        404,
+        "Not Found",
+        ShareAccessManager.buildShareErrorHtml("Drive Offline", "The shared storage drive is currently disconnected."),
+      )
+
+    if (vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+      val treeUri = Uri.parse(vol.treeUri)
+      val rel = ShareAccessManager.resolveSafeShareRelForSaf(share, subPath)
+        ?: return sendHtml(403, "Forbidden", ShareAccessManager.buildShareErrorHtml("Access Denied", "Invalid subpath."))
+      val doc = SafDriveManager.resolveDocument(ctx, treeUri, rel)
+        ?: return sendHtml(404, "Not Found", ShareAccessManager.buildShareErrorHtml("Not Found", "Shared item was not found."))
+      return when (action) {
+        "download", "stream", "preview" -> {
+          if (doc.isDirectory) {
+            sendHtml(400, "Bad Request", ShareAccessManager.buildShareErrorHtml("Folder Share", "Use ZIP download for folders."))
+          } else {
+            SafDriveManager.streamFileWithRange(
+              context = ctx,
+              treeUri = treeUri,
+              relPath = doc.relPath,
+              rangeHeader = headers["range"],
+              forceDownload = (action == "download"),
+              out = out,
+            )
+          }
+        }
+        "zip" -> {
+          val safeZip = doc.name.replace("\"", "_").ifBlank { "shared" } + ".zip"
+          val sb = StringBuilder("HTTP/1.1 200 OK\r\n")
+          sb.append("Content-Type: application/zip\r\n")
+          sb.append("Content-Disposition: attachment; filename=\"$safeZip\"\r\n")
+          sb.append("Cache-Control: no-store\r\n")
+          sb.append("Connection: close\r\n\r\n")
+          out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
+          SafDriveManager.streamFolderAsZip(ctx, treeUri, doc.relPath, out)
+          out.flush()
+          200 to 0L
+        }
+        else -> {
+          val children =
+            if (doc.isDirectory) {
+              val rawJson = SafDriveManager.listDirectoryPayloadJson(ctx, treeUri, vol.id, doc.relPath, "", false)
+              val arr = runCatching { JSONObject(rawJson).optJSONArray("items") }.getOrNull() ?: JSONArray()
+              buildList {
+                for (i in 0 until arr.length()) {
+                  val o = arr.optJSONObject(i) ?: continue
+                  val cName = o.optString("name")
+                  val cDir = o.optBoolean("isDirectory", false)
+                  val cSize = o.optLong("size", 0L)
+                  val childSub = if (subPath == "/") "/$cName" else "${subPath.trimEnd('/')}/$cName"
+                  add(cName to Triple(cDir, cSize, childSub))
+                }
+              }
+            } else {
+              emptyList()
+            }
+          val html = ShareAccessManager.buildShareLandingHtml(
+            share = share,
+            subPath = subPath,
+            targetName = doc.name.ifBlank { share.label },
+            isTargetDir = doc.isDirectory,
+            fileSizeBytes = doc.sizeBytes,
+            children = children,
+          )
+          sendHtml(200, "OK", html)
+        }
+      }
+    }
+
+    val target = ShareAccessManager.resolveSafeShareTarget(share, vol.rootDir, subPath)
+      ?: return sendHtml(403, "Forbidden", ShareAccessManager.buildShareErrorHtml("Access Denied", "Requested path is outside the shared scope or no longer exists."))
+
+    return when (action) {
+      "download", "stream", "preview" -> {
+        if (!target.isFile) {
+          sendHtml(400, "Bad Request", ShareAccessManager.buildShareErrorHtml("Folder Share", "Use ZIP download for folders."))
+        } else {
+          val len = target.length()
+          val mime =
+            when (target.extension.lowercase()) {
+              "mp4", "m4v" -> "video/mp4"
+              "mov" -> "video/quicktime"
+              "webm" -> "video/webm"
+              "mp3" -> "audio/mpeg"
+              "m4a", "aac" -> "audio/mp4"
+              "wav" -> "audio/wav"
+              "jpg", "jpeg" -> "image/jpeg"
+              "png" -> "image/png"
+              "gif" -> "image/gif"
+              "webp" -> "image/webp"
+              "pdf" -> "application/pdf"
+              "txt", "md", "log", "json" -> "text/plain; charset=utf-8"
+              else -> "application/octet-stream"
+            }
+          val safeName = target.name.replace("\"", "_")
+          val disp = if (action == "download") "attachment; filename=\"$safeName\"" else "inline; filename=\"$safeName\""
+          val rangeHdr = if (action != "download") headers["range"] else null
+          var start = 0L
+          var end = (len - 1L).coerceAtLeast(0L)
+          var partial = false
+          if (!rangeHdr.isNullOrBlank() && rangeHdr.startsWith("bytes=", ignoreCase = true) && len > 0L) {
+            val spec = rangeHdr.substring(6).substringBefore(',').trim()
+            val dash = spec.indexOf('-')
+            if (dash >= 0) {
+              val sStr = spec.substring(0, dash).trim()
+              val eStr = spec.substring(dash + 1).trim()
+              val s = sStr.toLongOrNull()
+              val e = eStr.toLongOrNull()
+              if (s != null && s in 0L until len) {
+                start = s
+                end = if (e != null && e >= s) e.coerceAtMost(len - 1L) else (len - 1L)
+                partial = true
+              }
+            }
+          }
+          val contentLen = if (len == 0L) 0L else (end - start + 1L)
+          val statusCode = if (partial) 206 else 200
+          val statusText = if (partial) "Partial Content" else "OK"
+          val sb = StringBuilder("HTTP/1.1 $statusCode $statusText\r\n")
+          sb.append("Content-Type: $mime\r\n")
+          sb.append("Content-Disposition: $disp\r\n")
+          sb.append("Accept-Ranges: bytes\r\n")
+          if (partial) sb.append("Content-Range: bytes $start-$end/$len\r\n")
+          sb.append("Content-Length: $contentLen\r\n")
+          sb.append("Connection: close\r\n\r\n")
+          out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
+          var sent = 0L
+          if (method != "HEAD" && contentLen > 0L) {
+            FileInputStream(target).use { fis ->
+              if (start > 0L) fis.channel.position(start)
+              val buf = ByteArray(32 * 1024)
+              var rem = contentLen
+              while (rem > 0L) {
+                val n = fis.read(buf, 0, minOf(buf.size.toLong(), rem).toInt())
+                if (n <= 0) break
+                out.write(buf, 0, n)
+                rem -= n
+                sent += n
+              }
+            }
+          }
+          out.flush()
+          statusCode to sent
+        }
+      }
+      "zip" -> {
+        if (!target.isDirectory) {
+          sendHtml(400, "Bad Request", ShareAccessManager.buildShareErrorHtml("Not a Folder", "ZIP export is for shared folders."))
+        } else {
+          val safeZip = target.name.replace("\"", "_").ifBlank { "shared" } + ".zip"
+          val sb = StringBuilder("HTTP/1.1 200 OK\r\n")
+          sb.append("Content-Type: application/zip\r\n")
+          sb.append("Content-Disposition: attachment; filename=\"$safeZip\"\r\n")
+          sb.append("Cache-Control: no-store\r\n")
+          sb.append("Connection: close\r\n\r\n")
+          out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
+          StorageOperations.streamFolderAsZip(target, out)
+          out.flush()
+          200 to 0L
+        }
+      }
+      else -> {
+        val children =
+          if (target.isDirectory) {
+            target.listFiles().orEmpty()
+              .filter { it.name != ".android_secure" }
+              .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
+              .map { f ->
+                val childSub = if (subPath == "/" || subPath.isBlank()) "/${f.name}" else "${subPath.trimEnd('/')}/${f.name}"
+                f.name to Triple(f.isDirectory, if (f.isDirectory) 0L else f.length(), childSub)
+              }
+          } else {
+            emptyList()
+          }
+        val html = ShareAccessManager.buildShareLandingHtml(
+          share = share,
+          subPath = subPath,
+          targetName = target.name.ifBlank { share.label },
+          isTargetDir = target.isDirectory,
+          fileSizeBytes = if (target.isFile) target.length() else 0L,
+          children = children,
+        )
+        sendHtml(200, "OK", html)
       }
     }
   }

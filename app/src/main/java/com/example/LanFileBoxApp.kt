@@ -13,6 +13,7 @@ class LanFileBoxApp : Application() {
     // Initialize FirebaseApp without installing App Check here; MainActivity.onCreate installs App Check with the launch Intent.
     ensureFirebaseAppInitialized(this)
     StorageVolumeRegistry.init(this)
+    TrustedWifiMonitor.syncWithPrefs(this)
     registerActivityLifecycleCallbacks(
       object : ActivityLifecycleCallbacks {
         override fun onActivityStarted(activity: Activity) {

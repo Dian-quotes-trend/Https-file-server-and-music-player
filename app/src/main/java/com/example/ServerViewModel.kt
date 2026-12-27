@@ -25,6 +25,8 @@ import com.example.lanfilebox.HostSmsManager
 import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.HostUtilitiesStatus
 import com.example.lanfilebox.ReportDispatchResult
+import com.example.lanfilebox.ShareAccessManager
+import com.example.lanfilebox.ShareLinkEntry
 import com.example.lanfilebox.StorageVolumeInfo
 import com.example.lanfilebox.StorageVolumeRegistry
 import com.example.lanfilebox.TelemetryAndReportManager
@@ -87,6 +89,8 @@ data class MainUiState(
   val httpsPortError: String? = null,
   val tlsBusy: Boolean = false,
   val tlsRestartRequired: Boolean = false,
+  val currentWifiSsid: String? = null,
+  val activeShares: List<ShareLinkEntry> = emptyList(),
 ) {
   val isHttpsDisplayed: Boolean
     get() =
@@ -236,6 +240,8 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
       showWalkthrough = !settings.onboardingCompleted,
       isWalkthroughReplay = false,
       rootPresets = buildRootPresets(),
+      currentWifiSsid = TrustedWifiMonitor.readCurrentWifiSsid(appContext),
+      activeShares = ShareAccessManager.listShares(appContext),
     )
   }
 
@@ -249,6 +255,8 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     HostBluetoothManager.refreshStatus(appContext)
     val vols = StorageVolumeRegistry.refresh(appContext, File(currentSettings.rootPath))
     val notifSnap = HostNotificationManager.refreshSnapshot(appContext)
+    val wifiSsid = TrustedWifiMonitor.readCurrentWifiSsid(appContext)
+    val shares = ShareAccessManager.listShares(appContext)
     _uiState.update {
       it.copy(
         settings = currentSettings,
@@ -269,6 +277,8 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         fullScreenIntentGranted = FsiScheduler.canUseFullScreenIntent(appContext),
         exactAlarmGranted = FsiScheduler.canScheduleExactAlarms(appContext),
         storageVolumes = vols,
+        currentWifiSsid = wifiSsid,
+        activeShares = shares,
       )
     }
   }
@@ -580,6 +590,150 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
   fun setLowBatteryAction(action: String) {
     prefs.setLowBatteryAction(action)
     _uiState.update { it.copy(settings = prefs.load()) }
+  }
+
+  fun setTrustedWifiAutoEnabled(enabled: Boolean) {
+    prefs.setTrustedWifiAutoEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    TrustedWifiMonitor.syncWithPrefs(appContext)
+  }
+
+  fun setAutoStopOnUntrustedWifi(enabled: Boolean) {
+    prefs.setAutoStopOnUntrustedWifiEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    TrustedWifiMonitor.syncWithPrefs(appContext)
+  }
+
+  fun addTrustedWifiSsid(rawSsid: String): Pair<Boolean, String> {
+    val clean = TrustedWifiMonitor.normalizeSsid(rawSsid)
+      ?: return false to "Enter a valid Wi-Fi SSID."
+    prefs.addTrustedWifiSsid(clean)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    TrustedWifiMonitor.syncWithPrefs(appContext)
+    return true to "Added '$clean' to trusted Wi-Fi networks."
+  }
+
+  fun addCurrentWifiToTrusted(): String {
+    val ssid = TrustedWifiMonitor.readCurrentWifiSsid(appContext)
+    if (ssid == null) {
+      return "Current Wi-Fi SSID unavailable. Grant Location access or enter the SSID manually."
+    }
+    prefs.addTrustedWifiSsid(ssid)
+    _uiState.update { it.copy(settings = prefs.load(), currentWifiSsid = ssid) }
+    TrustedWifiMonitor.syncWithPrefs(appContext)
+    return "Added '$ssid' to trusted Wi-Fi networks."
+  }
+
+  fun removeTrustedWifiSsid(ssid: String) {
+    prefs.removeTrustedWifiSsid(ssid)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    TrustedWifiMonitor.syncWithPrefs(appContext)
+  }
+
+  fun setGuestModeEnabled(enabled: Boolean): Boolean {
+    if (enabled && !prefs.isGuestPinConfigured()) {
+      return false
+    }
+    prefs.setGuestModeEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    return true
+  }
+
+  fun setPublicGuestReadOnly(enabled: Boolean) {
+    prefs.setPublicGuestReadOnlyEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+  }
+
+  fun saveGuestPinCode(rawPin: String): Pair<Boolean, String> {
+    val clean = rawPin.trim()
+    if (clean.length !in ServerPreferences.MIN_PIN_LEN..ServerPreferences.MAX_PIN_LEN) {
+      return false to
+        "Guest PIN must be ${ServerPreferences.MIN_PIN_LEN}–${ServerPreferences.MAX_PIN_LEN} characters."
+    }
+    val ok = prefs.setGuestPinCode(clean)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    return if (ok) {
+      true to "Read-only Guest PIN enabled."
+    } else {
+      false to "Unable to save Guest PIN."
+    }
+  }
+
+  fun clearGuestPinCode() {
+    prefs.clearGuestPinCode()
+    _uiState.update { it.copy(settings = prefs.load()) }
+  }
+
+  fun refreshShares() {
+    _uiState.update { it.copy(activeShares = ShareAccessManager.listShares(appContext)) }
+  }
+
+  fun createShareLink(
+    relPath: String,
+    isDirectory: Boolean? = null,
+    ttlMinutes: Int = 60,
+    maxUses: Int = 0,
+  ): Pair<ShareLinkEntry?, String> {
+    val root = prefs.getRootDirectory()
+    val cleanRel =
+      relPath.trim().let {
+        when {
+          it.isEmpty() || it == "/" -> "/"
+          it.startsWith("/") -> it
+          else -> "/$it"
+        }
+      }
+    val target =
+      if (cleanRel == "/") root
+      else File(root, cleanRel.trimStart('/'))
+    val canonRoot = runCatching { root.canonicalFile }.getOrNull()
+    val canonTarget = runCatching { target.canonicalFile }.getOrNull()
+    val inside =
+      canonRoot != null &&
+        canonTarget != null &&
+        (canonTarget.path == canonRoot.path ||
+          canonTarget.path.startsWith(canonRoot.path + File.separator))
+    if (!inside || canonTarget?.exists() != true) {
+      return null to "Path not found inside shared folder: $cleanRel"
+    }
+    val dirFlag = isDirectory ?: canonTarget.isDirectory
+    val created =
+      ShareAccessManager.createShare(
+        context = appContext,
+        driveId = "internal",
+        relPath = cleanRel,
+        isDirectory = dirFlag,
+        expiresInMinutes = ttlMinutes,
+        maxUses = maxUses,
+      )
+    refreshShares()
+    return created to "Created temporary share link for ${created.label}."
+  }
+
+  fun revokeShareLink(token: String) {
+    ShareAccessManager.revokeShare(appContext, token)
+    refreshShares()
+  }
+
+  fun clearInactiveShares(): Int {
+    val removed = ShareAccessManager.clearInactiveShares(appContext)
+    refreshShares()
+    return removed
+  }
+
+  fun listShareBrowseCandidates(): List<Pair<String, Boolean>> {
+    val root = prefs.getRootDirectory()
+    if (!root.exists() || !root.isDirectory) return listOf("/" to true)
+    val items = mutableListOf<Pair<String, Boolean>>("/" to true)
+    val children =
+      root.listFiles()
+        ?.filter { !it.name.startsWith(".") }
+        ?.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() }))
+        .orEmpty()
+    for (child in children.take(20)) {
+      items.add("/${child.name}" to child.isDirectory)
+    }
+    return items
   }
 
   fun onHttpsPortInputChanged(raw: String) {

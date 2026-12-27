@@ -9,7 +9,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,19 +24,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccessibilityNew
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.BrightnessHigh
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FastForward
@@ -44,6 +50,7 @@ import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.MusicNote
@@ -67,9 +74,11 @@ import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Vibration
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
@@ -87,9 +96,11 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -101,6 +112,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -127,6 +139,7 @@ import com.example.ServerStatus
 import com.example.lanfilebox.HostAudioStatus
 import com.example.lanfilebox.HostPlaybackState
 import com.example.lanfilebox.HostUtilitiesStatus
+import com.example.lanfilebox.ShareLinkEntry
 import com.example.lanfilebox.RepeatMode as AudioRepeatMode
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.EmeraldOnline
@@ -1825,6 +1838,537 @@ fun LanSecurityAndBatteryCard(
             )
           }
         }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TrustedWifiCard(
+  uiState: MainUiState,
+  onToggleAutoStart: (Boolean) -> Unit,
+  onToggleAutoStop: (Boolean) -> Unit,
+  onAddSsid: (String) -> Unit,
+  onAddCurrentWifi: () -> Unit,
+  onRemoveSsid: (String) -> Unit,
+) {
+  var ssidInput by rememberSaveable { mutableStateOf("") }
+  val settings = uiState.settings
+  val currentSsid = uiState.currentWifiSsid
+
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth().testTag("trusted_wifi_card"),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Wifi,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+          )
+          Text(
+            text = stringResource(R.string.section_trusted_wifi),
+            style = MaterialTheme.typography.titleMedium,
+          )
+        }
+        StatusMiniPill(
+          label =
+            if (settings.trustedWifiAutoEnabled && settings.trustedWifiSsids.isNotEmpty())
+              "${settings.trustedWifiSsids.size} saved"
+            else "Off",
+          active = settings.trustedWifiAutoEnabled && settings.trustedWifiSsids.isNotEmpty(),
+        )
+      }
+
+      ToggleSettingRow(
+        icon = Icons.Outlined.PowerSettingsNew,
+        title = stringResource(R.string.label_trusted_wifi_auto),
+        subtitle = stringResource(R.string.desc_trusted_wifi_auto),
+        checked = settings.trustedWifiAutoEnabled,
+        onCheckedChange = onToggleAutoStart,
+        testTag = "trusted_wifi_auto_switch",
+      )
+
+      ToggleSettingRow(
+        icon = Icons.Outlined.Stop,
+        title = stringResource(R.string.label_trusted_wifi_autostop),
+        subtitle = stringResource(R.string.desc_trusted_wifi_autostop),
+        checked = settings.autoStopOnUntrustedWifi,
+        onCheckedChange = onToggleAutoStop,
+        testTag = "trusted_wifi_autostop_switch",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text =
+            if (!currentSsid.isNullOrBlank()) "Current Wi-Fi: $currentSsid"
+            else "Current Wi-Fi: Unavailable (type SSID or allow Location)",
+          style = MaterialTheme.typography.labelMedium,
+          color =
+            if (!currentSsid.isNullOrBlank()) EmeraldOnline
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        OutlinedButton(
+          onClick = onAddCurrentWifi,
+          enabled = !currentSsid.isNullOrBlank(),
+          modifier = Modifier.testTag("add_current_wifi_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Add,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(stringResource(R.string.trusted_wifi_add_current))
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top,
+      ) {
+        OutlinedTextField(
+          value = ssidInput,
+          onValueChange = { ssidInput = it.take(64) },
+          label = { Text(stringResource(R.string.trusted_wifi_ssid_hint)) },
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+          keyboardActions =
+            KeyboardActions(
+              onDone = {
+                if (ssidInput.isNotBlank()) {
+                  onAddSsid(ssidInput)
+                  ssidInput = ""
+                }
+              }
+            ),
+          modifier = Modifier.weight(1f).testTag("trusted_wifi_ssid_input"),
+        )
+        Button(
+          onClick = {
+            if (ssidInput.isNotBlank()) {
+              onAddSsid(ssidInput)
+              ssidInput = ""
+            }
+          },
+          modifier = Modifier.padding(top = 6.dp).testTag("add_trusted_wifi_button"),
+        ) {
+          Text("Add")
+        }
+      }
+
+      if (settings.trustedWifiSsids.isNotEmpty()) {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          settings.trustedWifiSsids.sorted().forEach { ssid ->
+            FilterChip(
+              selected = currentSsid != null && currentSsid.equals(ssid, ignoreCase = true),
+              onClick = { onRemoveSsid(ssid) },
+              label = { Text(ssid) },
+              trailingIcon = {
+                Icon(
+                  imageVector = Icons.Outlined.Close,
+                  contentDescription = "Remove $ssid",
+                  modifier = Modifier.size(16.dp),
+                )
+              },
+              modifier = Modifier.testTag("trusted_ssid_chip_$ssid"),
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun GuestModeAndSharesCard(
+  uiState: MainUiState,
+  baseUrl: String,
+  browseCandidates: List<Pair<String, Boolean>>,
+  onTogglePublicGuestReadOnly: (Boolean) -> Unit,
+  onToggleGuestPinMode: (Boolean) -> Unit,
+  onSaveGuestPin: (String) -> Unit,
+  onClearGuestPin: () -> Unit,
+  onCreateShare: (relPath: String, isDir: Boolean?, ttlMinutes: Int, maxUses: Int) -> Unit,
+  onRevokeShare: (String) -> Unit,
+  onClearInactiveShares: () -> Unit,
+  onCopyShareUrl: (String) -> Unit,
+) {
+  val settings = uiState.settings
+  var guestPinInput by rememberSaveable { mutableStateOf("") }
+  var sharePathInput by rememberSaveable { mutableStateOf("/") }
+  var selectedTtlMinutes by rememberSaveable { mutableIntStateOf(60) }
+  var selectedMaxUses by rememberSaveable { mutableIntStateOf(0) }
+  var qrShareUrl by remember { mutableStateOf<String?>(null) }
+  val cleanBaseUrl = baseUrl.trimEnd('/')
+
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth().testTag("guest_mode_shares_card"),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Visibility,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+          )
+          Text(
+            text = stringResource(R.string.section_guest_mode),
+            style = MaterialTheme.typography.titleMedium,
+          )
+        }
+      }
+
+      ToggleSettingRow(
+        icon = Icons.Outlined.Visibility,
+        title = stringResource(R.string.label_public_guest_readonly),
+        subtitle = stringResource(R.string.desc_public_guest_readonly),
+        checked = settings.publicGuestReadOnly,
+        onCheckedChange = onTogglePublicGuestReadOnly,
+        testTag = "public_guest_readonly_switch",
+      )
+
+      if (settings.pinLockEnabled && settings.pinConfigured) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+        ToggleSettingRow(
+          icon = Icons.Outlined.Lock,
+          title = stringResource(R.string.label_guest_pin_enable),
+          subtitle = stringResource(R.string.desc_guest_pin_enable),
+          checked = settings.guestModeEnabled && settings.guestPinConfigured,
+          onCheckedChange = onToggleGuestPinMode,
+          testTag = "guest_pin_switch",
+        )
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.Top,
+        ) {
+          OutlinedTextField(
+            value = guestPinInput,
+            onValueChange = { raw -> guestPinInput = raw.filter { it.isDigit() || it.isLetter() }.take(12) },
+            label = { Text(if (settings.guestPinConfigured) "New Guest PIN (4–12)" else "Guest PIN (4–12)") },
+            singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+            keyboardActions =
+              KeyboardActions(
+                onDone = {
+                  if (guestPinInput.isNotBlank()) {
+                    onSaveGuestPin(guestPinInput)
+                    guestPinInput = ""
+                  }
+                }
+              ),
+            modifier = Modifier.weight(1f).testTag("guest_pin_input"),
+          )
+          Button(
+            onClick = {
+              onSaveGuestPin(guestPinInput)
+              if (guestPinInput.trim().length >= com.example.ServerPreferences.MIN_PIN_LEN) {
+                guestPinInput = ""
+              }
+            },
+            modifier = Modifier.padding(top = 6.dp).testTag("save_guest_pin_button"),
+          ) {
+            Text("Save")
+          }
+        }
+
+        if (settings.guestPinConfigured) {
+          OutlinedButton(
+            onClick = onClearGuestPin,
+            modifier = Modifier.testTag("clear_guest_pin_button"),
+          ) {
+            Text("Clear Guest PIN")
+          }
+        }
+      }
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Link,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.secondary,
+            modifier = Modifier.size(18.dp),
+          )
+          Text(
+            text = stringResource(R.string.share_links_title),
+            style = MaterialTheme.typography.titleMedium,
+          )
+        }
+        if (uiState.activeShares.any { !it.isActive() }) {
+          TextButton(onClick = onClearInactiveShares) {
+            Text("Clear Expired")
+          }
+        }
+      }
+
+      if (browseCandidates.isNotEmpty()) {
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          browseCandidates.take(12).forEach { (relPath, isDir) ->
+            FilterChip(
+              selected = sharePathInput == relPath,
+              onClick = { sharePathInput = relPath },
+              label = {
+                Text(
+                  text = if (relPath == "/") "Root (/)" else if (isDir) "${relPath.trimStart('/')}/" else relPath.trimStart('/'),
+                  maxLines = 1,
+                )
+              },
+            )
+          }
+        }
+      }
+
+      OutlinedTextField(
+        value = sharePathInput,
+        onValueChange = { sharePathInput = it },
+        label = { Text("Shared path (e.g. / or /Downloads/video.mp4)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("share_path_input"),
+      )
+
+      Text(
+        text = "Link Expiration",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        val ttlOptions = listOf(15 to "15m", 60 to "1h", 1440 to "24h", 10080 to "7d", 0 to "No expiry")
+        ttlOptions.forEach { (mins, label) ->
+          FilterChip(
+            selected = selectedTtlMinutes == mins,
+            onClick = { selectedTtlMinutes = mins },
+            label = { Text(label) },
+          )
+        }
+      }
+
+      Text(
+        text = "Max Uses",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        val useOptions = listOf(0 to "Unlimited", 1 to "1 use", 5 to "5 uses", 20 to "20 uses")
+        useOptions.forEach { (uses, label) ->
+          FilterChip(
+            selected = selectedMaxUses == uses,
+            onClick = { selectedMaxUses = uses },
+            label = { Text(label) },
+          )
+        }
+      }
+
+      Button(
+        onClick = {
+          val match = browseCandidates.firstOrNull { it.first == sharePathInput }
+          onCreateShare(sharePathInput, match?.second, selectedTtlMinutes, selectedMaxUses)
+        },
+        modifier = Modifier.fillMaxWidth().testTag("create_share_link_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.Link,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(stringResource(R.string.share_links_create))
+      }
+
+      if (uiState.activeShares.isNotEmpty()) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+        uiState.activeShares.take(10).forEach { entry ->
+          ShareLinkRow(
+            entry = entry,
+            shareUrl = if (cleanBaseUrl.isNotEmpty()) "$cleanBaseUrl/s/${entry.token}" else "/s/${entry.token}",
+            onCopy = onCopyShareUrl,
+            onShowQr = { url -> qrShareUrl = url },
+            onRevoke = { onRevokeShare(entry.token) },
+          )
+        }
+      }
+    }
+  }
+
+  val activeQrUrl = qrShareUrl
+  if (!activeQrUrl.isNullOrBlank()) {
+    val qrBitmap = remember(activeQrUrl) { QrCodeGenerator.renderBitmap(activeQrUrl, 512) }
+    AlertDialog(
+      onDismissRequest = { qrShareUrl = null },
+      title = { Text("Share Link QR") },
+      text = {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Surface(color = Color.White, shape = RoundedCornerShape(12.dp)) {
+            Image(
+              bitmap = qrBitmap.asImageBitmap(),
+              contentDescription = stringResource(R.string.cd_qr_code),
+              modifier = Modifier.size(210.dp).padding(10.dp),
+            )
+          }
+          Text(
+            text = activeQrUrl,
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      },
+      confirmButton = {
+        Button(onClick = { onCopyShareUrl(activeQrUrl) }) {
+          Text("Copy Link")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { qrShareUrl = null }) {
+          Text("Close")
+        }
+      },
+    )
+  }
+}
+
+@Composable
+private fun ShareLinkRow(
+  entry: ShareLinkEntry,
+  shareUrl: String,
+  onCopy: (String) -> Unit,
+  onShowQr: (String) -> Unit,
+  onRevoke: () -> Unit,
+) {
+  val now = System.currentTimeMillis()
+  val isActive = entry.isActive(now)
+  val statusLabel =
+    when {
+      entry.isExpired(now) -> "Expired"
+      entry.isExhausted() -> "Limit reached"
+      entry.expiresAtMs > 0L -> {
+        val remMin = ((entry.expiresAtMs - now + 59_999L) / 60_000L).coerceAtLeast(1L)
+        if (remMin >= 60L) "${remMin / 60L}h left" else "${remMin}m left"
+      }
+      else -> "Active"
+    }
+  val usesLabel =
+    if (entry.maxUses > 0) "${entry.useCount}/${entry.maxUses} uses"
+    else "${entry.useCount} uses"
+
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    modifier = Modifier.fillMaxWidth().testTag("share_row_${entry.token}"),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = entry.label,
+          style = MaterialTheme.typography.bodyMedium,
+          fontWeight = FontWeight.SemiBold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = "${entry.relPath} • $statusLabel • $usesLabel",
+          style = MaterialTheme.typography.labelSmall,
+          color = if (isActive) MaterialTheme.colorScheme.onSurfaceVariant else RoseError,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      IconButton(onClick = { onCopy(shareUrl) }) {
+        Icon(
+          imageVector = Icons.Outlined.ContentCopy,
+          contentDescription = "Copy share link",
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+      IconButton(onClick = { onShowQr(shareUrl) }) {
+        Icon(
+          imageVector = Icons.Outlined.QrCode2,
+          contentDescription = "Show QR code for share link",
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+      IconButton(onClick = onRevoke) {
+        Icon(
+          imageVector = Icons.Outlined.DeleteOutline,
+          contentDescription = "Revoke share link",
+          tint = RoseError,
+          modifier = Modifier.size(18.dp),
+        )
       }
     }
   }

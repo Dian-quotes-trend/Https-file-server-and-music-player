@@ -60,6 +60,86 @@ object StorageOperations {
     return """{"drive":"${escapeJson(driveId)}","path":"${escapeJson(webPath)}","items":$itemsJson}"""
   }
 
+  fun searchRecursivePayloadJson(
+    rootDir: File,
+    targetDir: File,
+    query: String,
+    driveId: String = StorageVolumeRegistry.INTERNAL_ID,
+    dirsOnly: Boolean = false,
+    maxResults: Int = MAX_SEARCH_RESULTS,
+  ): String {
+    if (!targetDir.exists() || !targetDir.isDirectory) {
+      return """{"ok":false,"drive":"${escapeJson(driveId)}","path":"/","items":[],"error":"Folder not found"}"""
+    }
+    val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+    val results = ArrayList<FileEntry>()
+    val lowerQuery = query.trim().lowercase(Locale.US)
+    searchRecursive(rootDir, targetDir, lowerQuery, dateFormat, results, 0, dirsOnly)
+    val trimmed = if (results.size > maxResults) results.subList(0, maxResults) else results
+    val webPath = toRelativeWebPath(rootDir, targetDir)
+    val itemsJson = buildItemsJsonArray(trimmed)
+    return """{"ok":true,"drive":"${escapeJson(driveId)}","path":"${escapeJson(webPath)}","count":${trimmed.size},"items":$itemsJson}"""
+  }
+
+  fun listGalleryPayloadJson(
+    rootDir: File,
+    startDir: File,
+    kindFilter: String,
+    driveId: String = StorageVolumeRegistry.INTERNAL_ID,
+    maxResults: Int = 300,
+  ): String {
+    if (!startDir.exists() || !startDir.isDirectory) {
+      return """{"ok":false,"drive":"${escapeJson(driveId)}","path":"/","kind":"${escapeJson(kindFilter)}","items":[],"error":"Folder not found"}"""
+    }
+    val normKind = kindFilter.trim().lowercase(Locale.US)
+    val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+    val collected = ArrayList<Pair<Long, FileEntry>>()
+
+    fun matchesFilter(kind: String): Boolean {
+      return when (normKind) {
+        "image", "images", "photos" -> kind == "image"
+        "video", "videos" -> kind == "video"
+        "audio", "music" -> kind == "audio"
+        else -> kind == "image" || kind == "video" || kind == "audio"
+      }
+    }
+
+    fun walk(dir: File, depth: Int) {
+      if (depth > 8 || collected.size >= maxResults) return
+      val children = dir.listFiles() ?: return
+      for (file in children) {
+        if (collected.size >= maxResults) return
+        val name = file.name
+        if (name == ".android_secure" || name.startsWith(".")) continue
+        if (file.isDirectory) {
+          walk(file, depth + 1)
+        } else if (file.isFile) {
+          val kind = classifyKind(name, false)
+          if (matchesFilter(kind)) {
+            val modMs = file.lastModified()
+            collected.add(
+              modMs to
+                FileEntry(
+                  name = name,
+                  path = toRelativeWebPath(rootDir, file),
+                  isDirectory = false,
+                  size = file.length(),
+                  modified = dateFormat.format(Date(modMs)),
+                ),
+            )
+          }
+        }
+      }
+    }
+
+    walk(startDir, 0)
+    collected.sortByDescending { it.first }
+    val items = collected.map { it.second }
+    val webPath = toRelativeWebPath(rootDir, startDir)
+    val itemsJson = buildItemsJsonArray(items)
+    return """{"ok":true,"drive":"${escapeJson(driveId)}","path":"${escapeJson(webPath)}","kind":"${escapeJson(normKind)}","count":${items.size},"items":$itemsJson}"""
+  }
+
   fun listEntries(
     rootDir: File,
     directory: File,
@@ -749,6 +829,7 @@ object StorageOperations {
     rawBodyStream: BufferedInputStream,
     contentTypeHeader: String,
     contentLength: Long,
+    onProgress: ((fileName: String, bytesTransferred: Long, totalBytes: Long) -> Unit)? = null,
   ): Pair<Int, String> {
     val boundary =
       extractBoundary(contentTypeHeader)
@@ -768,6 +849,7 @@ object StorageOperations {
     var targetDir = initialTargetDir
     val uploadedFiles = ArrayList<String>()
     val pendingTempFiles = ArrayList<Pair<File, String>>()
+    var totalUploadBytesRead = 0L
 
     try {
       while (true) {
@@ -802,10 +884,16 @@ object StorageOperations {
         if (rawFileName != null) {
           val cleanName = sanitizeUploadFilename(rawFileName)
           if (cleanName.isNotEmpty()) {
+            onProgress?.invoke(cleanName, totalUploadBytesRead, contentLength.coerceAtLeast(0L))
             val tempFile = File.createTempFile("lanbox_upload_", ".part", stagingDir)
             try {
               FileOutputStream(tempFile).use { fos ->
-                streamPartBodyUntilBoundary(input, crlfDelimiterBytes, fos)
+                val partWritten =
+                  streamPartBodyUntilBoundary(input, crlfDelimiterBytes, fos) { chunkBytes ->
+                    totalUploadBytesRead += chunkBytes
+                    onProgress?.invoke(cleanName, totalUploadBytesRead, contentLength.coerceAtLeast(0L))
+                  }
+                totalUploadBytesRead += partWritten.coerceAtLeast(0L) * 0L
               }
               pendingTempFiles.add(Pair(tempFile, cleanName))
             } catch (e: Exception) {
@@ -958,32 +1046,49 @@ object StorageOperations {
     input: PushbackInputStream,
     crlfBoundary: ByteArray,
     out: OutputStream,
-  ) {
+    onChunkWritten: ((Long) -> Unit)? = null,
+  ): Long {
     val bLen = crlfBoundary.size
     val buf = ByteArray(STREAM_BUFFER_SIZE + bLen)
     var valid = 0
+    var totalWritten = 0L
+    var sinceReport = 0L
 
     while (true) {
       val toRead = buf.size - valid
       val n = input.read(buf, valid, toRead)
       if (n == -1) {
-        if (valid > 0) out.write(buf, 0, valid)
-        return
+        if (valid > 0) {
+          out.write(buf, 0, valid)
+          totalWritten += valid.toLong()
+          onChunkWritten?.invoke(valid.toLong())
+        }
+        return totalWritten
       }
       valid += n
 
       val matchIdx = indexOfBytes(buf, valid, crlfBoundary)
       if (matchIdx >= 0) {
-        if (matchIdx > 0) out.write(buf, 0, matchIdx)
+        if (matchIdx > 0) {
+          out.write(buf, 0, matchIdx)
+          totalWritten += matchIdx.toLong()
+          onChunkWritten?.invoke(matchIdx.toLong())
+        }
         val afterMatch = matchIdx + bLen
         val leftover = valid - afterMatch
         if (leftover > 0) input.unread(buf, afterMatch, leftover)
-        return
+        return totalWritten
       }
 
       val safeWrite = valid - (bLen - 1)
       if (safeWrite > 0) {
         out.write(buf, 0, safeWrite)
+        totalWritten += safeWrite.toLong()
+        sinceReport += safeWrite.toLong()
+        if (sinceReport >= 64 * 1024L) {
+          onChunkWritten?.invoke(sinceReport)
+          sinceReport = 0L
+        }
         System.arraycopy(buf, safeWrite, buf, 0, valid - safeWrite)
         valid -= safeWrite
       }

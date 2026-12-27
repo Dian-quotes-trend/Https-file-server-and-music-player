@@ -1,11 +1,14 @@
 package com.example.lanfilebox.hub
 
+import android.content.Intent
+import android.net.Uri
 import java.net.URLEncoder
 import java.util.Locale
 
 /**
  * Validates and normalizes user-entered URLs or search queries for the embedded Web Browser.
- * Restricts WebView navigation strictly to http/https schemes and converts plain queries to search URLs.
+ * Restricts WebView navigation strictly to http/https schemes, safely resolves modern site intent://
+ * handoffs with browser_fallback_url support, and builds modern Chrome-compatible User-Agents.
  */
 object BrowserUrlHelper {
 
@@ -13,6 +16,13 @@ object BrowserUrlHelper {
     data object Empty : UrlResolution()
     data class Valid(val url: String) : UrlResolution()
     data class Blocked(val reason: String) : UrlResolution()
+  }
+
+  sealed class WebIntentResolution {
+    data class LaunchExternal(val intent: Intent) : WebIntentResolution()
+    data class LoadFallback(val url: String) : WebIntentResolution()
+    data class Blocked(val reason: String) : WebIntentResolution()
+    data object SuppressSilently : WebIntentResolution()
   }
 
   private val BLOCKED_SCHEMES =
@@ -28,6 +38,35 @@ object BrowserUrlHelper {
       "chrome",
       "market",
     )
+
+  private val SUBFRAME_ALLOWED_SCHEMES =
+    setOf("http", "https", "about", "blob", "data")
+
+  private val SAFE_APP_DEEP_LINK_SCHEMES =
+    setOf(
+      "mailto",
+      "tel",
+      "sms",
+      "smsto",
+      "youtube",
+      "vnd.youtube",
+      "tiktok",
+      "snssdk1233",
+      "snssdk1180",
+      "github",
+      "whatsapp",
+      "tg",
+      "market",
+    )
+
+  private val DANGEROUS_INTENT_DATA_SCHEMES =
+    setOf("javascript", "file", "content", "data", "blob", "vbscript")
+
+  private const val DESKTOP_CHROME_UA =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+  private const val FALLBACK_MOBILE_CHROME_UA =
+    "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
   private val IPV4_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}(:\d+)?(/.*)?$""")
   private val SCHEME_REGEX = Regex("""^([a-zA-Z][a-zA-Z0-9+.\-]*):""")
@@ -87,9 +126,165 @@ object BrowserUrlHelper {
     return clean == "http" || clean == "https"
   }
 
+  fun isSubframeAllowedScheme(scheme: String?): Boolean {
+    val clean = scheme?.lowercase(Locale.US).orEmpty()
+    return clean in SUBFRAME_ALLOWED_SCHEMES
+  }
+
   fun isExternalLaunchScheme(scheme: String?): Boolean {
     val clean = scheme?.lowercase(Locale.US).orEmpty()
     return clean == "mailto" || clean == "tel"
+  }
+
+  fun isSafeAppDeepLinkScheme(scheme: String?): Boolean {
+    val clean = scheme?.lowercase(Locale.US).orEmpty()
+    return clean in SAFE_APP_DEEP_LINK_SCHEMES
+  }
+
+  fun buildModernUserAgent(defaultUa: String?, desktopMode: Boolean): String {
+    if (desktopMode) return DESKTOP_CHROME_UA
+    val raw = defaultUa?.trim().orEmpty()
+    if (raw.isEmpty()) return FALLBACK_MOBILE_CHROME_UA
+    val stripped =
+      raw
+        .replace("; wv)", ")", ignoreCase = true)
+        .replace("; wv;", ";", ignoreCase = true)
+        .replace("; wv ", " ", ignoreCase = true)
+        .replace(Regex("""\s+Version/\d+\.\d+(?:\.\d+)?(?=\s|$)"""), " ")
+        .replace(Regex("""\s{2,}"""), " ")
+        .trim()
+    return if (stripped.contains("Chrome/", ignoreCase = true)) {
+      stripped
+    } else {
+      FALLBACK_MOBILE_CHROME_UA
+    }
+  }
+
+  /**
+   * Decides how WebView should handle non-HTTP(S) navigations while rendering modern web apps.
+   * Automatic (non-gesture) deep-link probes like TikTok/YouTube auto-redirects are suppressed
+   * silently instead of interrupting page rendering or flashing error banners.
+   */
+  fun decideIntentNavigation(
+    rawUrl: String,
+    currentPageUrl: String?,
+    hostPackageName: String,
+    hasUserGesture: Boolean,
+    isForMainFrame: Boolean,
+    isActivityResolvable: (Intent) -> Boolean,
+  ): WebIntentResolution {
+    val trimmed = rawUrl.trim()
+    val scheme = runCatching { Uri.parse(trimmed).scheme?.lowercase(Locale.US) }.getOrNull().orEmpty()
+    if (isAllowedNavigationScheme(scheme)) {
+      return WebIntentResolution.LoadFallback(trimmed)
+    }
+    if (!hasUserGesture) {
+      if (scheme == "intent" && isForMainFrame) {
+        val parsed = runCatching { Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME) }.getOrNull()
+        val fallbackRaw = parsed?.getStringExtra("browser_fallback_url")?.trim()
+        val safeFallback =
+          fallbackRaw?.takeIf { fb ->
+            val fbScheme = runCatching { Uri.parse(fb).scheme }.getOrNull()
+            isAllowedNavigationScheme(fbScheme) &&
+              !fb.equals(currentPageUrl.orEmpty().trim(), ignoreCase = true)
+          }
+        if (safeFallback != null) {
+          return WebIntentResolution.LoadFallback(safeFallback)
+        }
+      }
+      return WebIntentResolution.SuppressSilently
+    }
+    return parseWebIntentUrl(
+      rawUrl = trimmed,
+      hostPackageName = hostPackageName,
+      isActivityResolvable = isActivityResolvable,
+    )
+  }
+
+  /**
+   * Resolves intent:// and safe app deep-link URLs triggered from inside WebView pages
+   * (e.g., YouTube, TikTok, GitHub SSO/app links) without exposing internal components or local URIs.
+   */
+  fun parseWebIntentUrl(
+    rawUrl: String,
+    hostPackageName: String,
+    isActivityResolvable: (Intent) -> Boolean,
+  ): WebIntentResolution {
+    val trimmed = rawUrl.trim()
+    val scheme = runCatching { Uri.parse(trimmed).scheme?.lowercase(Locale.US) }.getOrNull().orEmpty()
+    if (isAllowedNavigationScheme(scheme)) {
+      return WebIntentResolution.LoadFallback(trimmed)
+    }
+
+    if (scheme == "intent") {
+      val parsedIntent =
+        runCatching { Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME) }.getOrNull()
+          ?: return WebIntentResolution.Blocked("Malformed app link.")
+
+      // Strip explicit component/selector to prevent intent redirection to arbitrary non-browsable targets
+      parsedIntent.component = null
+      parsedIntent.selector = null
+      parsedIntent.addCategory(Intent.CATEGORY_BROWSABLE)
+      parsedIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+      val fallbackRaw = parsedIntent.getStringExtra("browser_fallback_url")?.trim()
+      val safeFallback =
+        fallbackRaw?.takeIf { fb ->
+          val fbScheme = runCatching { Uri.parse(fb).scheme }.getOrNull()
+          isAllowedNavigationScheme(fbScheme)
+        }
+
+      val targetPkg = parsedIntent.`package`?.trim().orEmpty()
+      if (targetPkg.isNotEmpty() && targetPkg == hostPackageName) {
+        return if (safeFallback != null) {
+          WebIntentResolution.LoadFallback(safeFallback)
+        } else {
+          WebIntentResolution.Blocked("Blocked self-targeting app link.")
+        }
+      }
+
+      val dataScheme = parsedIntent.data?.scheme?.lowercase(Locale.US).orEmpty()
+      if (dataScheme in DANGEROUS_INTENT_DATA_SCHEMES) {
+        return if (safeFallback != null) {
+          WebIntentResolution.LoadFallback(safeFallback)
+        } else {
+          WebIntentResolution.Blocked("Blocked unsafe link scheme ($dataScheme:)")
+        }
+      }
+
+      if (dataScheme.isNotEmpty() && !isAllowedNavigationScheme(dataScheme) && !isSafeAppDeepLinkScheme(dataScheme)) {
+        return if (safeFallback != null) {
+          WebIntentResolution.LoadFallback(safeFallback)
+        } else {
+          WebIntentResolution.Blocked("Blocked unsupported link type ($dataScheme:)")
+        }
+      }
+
+      return if (isActivityResolvable(parsedIntent)) {
+        WebIntentResolution.LaunchExternal(parsedIntent)
+      } else if (safeFallback != null) {
+        WebIntentResolution.LoadFallback(safeFallback)
+      } else {
+        WebIntentResolution.Blocked("No installed app can open this link.")
+      }
+    }
+
+    if (isSafeAppDeepLinkScheme(scheme)) {
+      val uri = runCatching { Uri.parse(trimmed) }.getOrNull()
+        ?: return WebIntentResolution.Blocked("Invalid app link.")
+      val extIntent =
+        Intent(Intent.ACTION_VIEW, uri).apply {
+          addCategory(Intent.CATEGORY_BROWSABLE)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      return if (isActivityResolvable(extIntent)) {
+        WebIntentResolution.LaunchExternal(extIntent)
+      } else {
+        WebIntentResolution.Blocked("No app installed to open $scheme links.")
+      }
+    }
+
+    return WebIntentResolution.Blocked("Blocked unsupported link type (${scheme.ifBlank { "unknown" }}:)")
   }
 
   fun isSafeHttps(url: String?): Boolean {
