@@ -32,7 +32,7 @@ jobs:
           test -n "$BACKUP_PASSPHRASE" || { echo "::error::SIGNING_BACKUP_PASSPHRASE is missing."; exit 1; }
 
           sudo apt-get update -qq
-          sudo apt-get install -y -qq python3-cryptography python3-nacl
+          sudo apt-get install -y -qq python3-cryptography python3-nacl python3-requests
 
           STORE_PASSWORD="$(openssl rand -hex 32)"
           KEY_PASSWORD="$(openssl rand -hex 32)"
