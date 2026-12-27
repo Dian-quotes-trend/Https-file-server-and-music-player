@@ -12,11 +12,69 @@
   "compatibility": {
     "minimumAndroidApi": 24,
     "targetAndroidApi": 36,
-    "architectures": [],
+    "architectures": [
+      "arm64-v8a"
+    ],
     "notes": "Architecture support must be recorded from the exact APK being published. Do not infer it from the WhatsApp runtime archive."
   },
   "channels": {
-    "stable": null,
+    "stable": {
+      "versionName": "4.7",
+      "versionCode": 11,
+      "channel": "stable",
+      "status": "published",
+      "tag": "lan-filebox-v4.7",
+      "releaseUrl": "https://github.com/Dian-quotes-trend/Https-file-server-and-music-player/actions/runs/52124611180",
+      "publishedAt": "2026-12-27T14:48:10Z",
+      "commit": "62a146b242a39447a248e98dde851417e1ab8a14",
+      "apk": {
+        "fileName": "app-release.apk",
+        "artifactName": "lan-filebox-release-apk-wa-1.1.0",
+        "artifactDownloadPage": "https://github.com/Dian-quotes-trend/Https-file-server-and-music-player/actions/runs/52124611180",
+        "sizeBytes": 62899825,
+        "sha256": null,
+        "signing": "Permanent release keystore; signed APK signature verification passed in CI."
+      },
+      "artifactArchive": {
+        "sha256": "9ca9f6a04e18c6ba15d70263624a102bd8f21852abfa8a51b180ece1cc0060bd",
+        "checksumScope": "GitHub Actions artifact archive (ZIP), not the extracted APK."
+      },
+      "compatibility": {
+        "minimumAndroidApi": 24,
+        "targetAndroidApi": 36,
+        "architectures": [
+          "arm64-v8a"
+        ]
+      },
+      "update": {
+        "mandatory": false,
+        "minimumSupportedVersionCode": 11,
+        "signingKeyContinuity": "Verified by user: installed successfully and accepted subsequent app updates."
+      },
+      "summary": "First stable LAN FileBox release. User-confirmed successful installation, normal operation, and in-app update compatibility.",
+      "features": [
+        "LAN file server with browser-based file access, uploads, downloads, file previews, and media streaming.",
+        "File browsing, recursive search, image/video/audio gallery filters, and storage management.",
+        "PIN-protected access, session authentication, and controlled expiring/limited-use share links.",
+        "Built-in music player with queue and sleep timer.",
+        "Local WhatsApp engine installation and lifecycle controls, health checks, repair, and runtime update checks; requires compatible ARM64 hardware.",
+        "Server hub with host/device integrations and trusted-Wi-Fi automation.",
+        "Built-in chess functionality."
+      ],
+      "fixes": [
+        "Permanent release signing configuration used for future update compatibility.",
+        "CI verifies APK signature and packaged ARM64 WhatsApp native runtime alignment."
+      ],
+      "knownIssues": [
+        "WhatsApp engine requires an arm64-v8a Android device.",
+        "The downloadable build is currently attached to the GitHub Actions run artifact; it is not yet a standalone GitHub Release asset."
+      ],
+      "installationNotes": [
+        "Open the GitHub Actions run page and download the lan-filebox-release-apk-wa-1.1.0 artifact.",
+        "Extract the downloaded ZIP and install app-release.apk.",
+        "Future updates must be signed with the same permanent release key."
+      ]
+    },
     "testing": null,
     "prerelease": null
   },
@@ -27,5 +85,17 @@
     "automaticPromotion": false,
     "preservePreviousReleases": true
   },
-  "history": []
+  "history": [
+    {
+      "versionName": "4.7",
+      "versionCode": 11,
+      "channel": "stable",
+      "tag": "lan-filebox-v4.7",
+      "publishedAt": "2026-12-27T14:48:10Z",
+      "releaseUrl": "https://github.com/Dian-quotes-trend/Https-file-server-and-music-player/actions/runs/52124611180",
+      "commit": "62a146b242a39447a248e98dde851417e1ab8a14",
+      "artifactName": "lan-filebox-release-apk-wa-1.1.0",
+      "artifactArchiveSha256": "9ca9f6a04e18c6ba15d70263624a102bd8f21852abfa8a51b180ece1cc0060bd"
+    }
+  ]
 }
