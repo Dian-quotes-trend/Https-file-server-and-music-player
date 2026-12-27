@@ -24,7 +24,15 @@ function createServer({ wa, cfg, apiKey, log = console.log }) {
     wa.on(ev, (data) => {
       webhook.emit(ev, data ?? {});
       const frame = `event: ${ev}\ndata: ${JSON.stringify(data ?? {})}\n\n`;
-      for (const res of sse) res.write(frame);
+      for (const res of Array.from(sse)) {
+        try {
+          if (res.writableEnded || res.destroyed) { sse.delete(res); continue; }
+          res.write(frame);
+        } catch {
+          sse.delete(res);
+          try { res.end(); } catch {}
+        }
+      }
     });
   }
 
@@ -117,11 +125,28 @@ function createServer({ wa, cfg, apiKey, log = console.log }) {
     return { handled: true, ext };
   });
   route('GET', '/v1/events', ({ req, res }) => {
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
-    res.write(`event: ready\ndata: ${JSON.stringify(wa.status())}\n\n`);
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+    try { res.write(`event: ready\ndata: ${JSON.stringify(wa.status())}\n\n`); } catch { return { handled: true }; }
     sse.add(res);
-    const beat = setInterval(() => res.write(': ping\n\n'), 20_000);
-    req.on('close', () => { clearInterval(beat); sse.delete(res); });
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearInterval(beat);
+      sse.delete(res);
+    };
+    const beat = setInterval(() => {
+      try {
+        if (res.writableEnded || res.destroyed) return cleanup();
+        res.write(': ping\n\n');
+      } catch {
+        cleanup();
+      }
+    }, 20_000);
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+    res.on('error', cleanup);
     return { handled: true };
   });
 

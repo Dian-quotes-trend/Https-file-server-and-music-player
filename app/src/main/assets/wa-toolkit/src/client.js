@@ -24,7 +24,7 @@ const withTimeout = (p, ms, label) => {
   ]);
 };
 const RECEIPT = { 0: 'error', 1: 'pending', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'played', ERROR: 'error', PENDING: 'pending', SERVER_ACK: 'sent', DELIVERY_ACK: 'delivered', READ: 'read', PLAYED: 'played' };
-const FRESH_APPEND_S = 180;   // a live message can arrive labelled 'append'; only truly old ones are backlog
+const FRESH_APPEND_S = 300;   // a live message can arrive labelled 'append'; allow brief clock skew/reconnect
 const CONTACT_RESYNC_MS = 24 * 3600 * 1000;
 
 async function loadBaileys() {
@@ -78,6 +78,7 @@ class WhatsApp extends EventEmitter {
     this._diagLog = [];
     this._onDiag = typeof deps.onDiag === 'function' ? deps.onDiag : null;
     this._retried405 = false;
+    this._retried405Count = 0;
     this._skipVersionSource = null;
     this._autoRecover401Count = 0;
     this.versionInfo = null;
@@ -179,6 +180,7 @@ class WhatsApp extends EventEmitter {
     this.stopped = false;
     this.attempt = 0;
     this._retried405 = false;
+    this._retried405Count = 0;
     this._skipVersionSource = null;
     this._startWatchdog();
     await this._connect();
@@ -228,6 +230,11 @@ class WhatsApp extends EventEmitter {
 
   async _resolveWaVersion(B) {
     const candidates = [];
+    if (this._skipVersionSource === 'both') {
+      this.versionInfo = { version: null, source: 'default', isLatest: null };
+      this._recordDiag('version_lookup', 'skipping remote version lookups; using Baileys built-in default version');
+      return undefined;
+    }
     if (typeof B.fetchLatestWaWebVersion === 'function' && this._skipVersionSource !== 'waWeb') {
       candidates.push({ source: 'waWeb', fn: () => B.fetchLatestWaWebVersion(), requireLatest: true });
     } else if (typeof B.fetchLatestWaWebVersion !== 'function') {
@@ -375,7 +382,7 @@ class WhatsApp extends EventEmitter {
     if (u.connection === 'open') {
       this._clearReconnectTimer();
       this.attempt = 0; this.qr = null; this.pairing = null; this._pairedFor = null; this.openedAt = Date.now();
-      this._retried405 = false; this._skipVersionSource = null; this._autoRecover401Count = 0;
+      this._retried405 = false; this._retried405Count = 0; this._skipVersionSource = null; this._autoRecover401Count = 0;
       this._lastError = null; this._initError = null; this._lastDisconnect = null;
       this._lastPhase = 'open';
       const user = sock.user || {};
@@ -438,7 +445,7 @@ class WhatsApp extends EventEmitter {
               fs.mkdirSync(this.cfg.authDir, { recursive: true, mode: 0o700 });
               this.own = null; this.ownLid = null;
               this.qr = null; this.pairing = null; this._pairedFor = null;
-              this._retried405 = false; this._skipVersionSource = null;
+              this._retried405 = false; this._retried405Count = 0; this._skipVersionSource = null;
               this.attempt = 0;
               this._connect();
             } catch (recErr) {
@@ -451,10 +458,12 @@ class WhatsApp extends EventEmitter {
         return;
       }
       if (code === 405) {
-        if (!this._retried405) {
+        const retry405 = this._retried405Count || 0;
+        if (retry405 < 2) {
           this._retried405 = true;
-          this._skipVersionSource = this.versionInfo?.source || 'waWeb';
-          this._lastError = `WhatsApp returned HTTP 405 for version source "${this._skipVersionSource}". Retrying once with fallback version.`;
+          this._retried405Count = retry405 + 1;
+          this._skipVersionSource = retry405 === 0 ? (this.versionInfo?.source || 'waWeb') : 'both';
+          this._lastError = `WhatsApp returned HTTP 405 for version source "${this.versionInfo?.source || 'unknown'}". Retrying with fallback (${this._retried405Count}/2: skip=${this._skipVersionSource}).`;
           this._lastDisconnect = { code: 405, reason: 'VERSION_OUTDATED', errName: errName || null, errCode: errCode || null, message: errMsg || this._lastError, data: dataRaw ? String(dataRaw).slice(0, 200) : null, fatal: false, retryingFallback: true, at: Date.now() };
           this._recordDiag('close', this._lastError);
           this.log('!', this._lastError);
@@ -464,7 +473,7 @@ class WhatsApp extends EventEmitter {
         }
         this._clearReconnectTimer();
         this._setState('closed');
-        this._lastError = 'WhatsApp rejected client version (HTTP 405) after fallback retry. Automatic reconnect stopped — restart after checking WhatsApp Web version or Baileys compatibility.';
+        this._lastError = 'WhatsApp rejected client version (HTTP 405) after fallback retries. Automatic reconnect stopped — restart after checking WhatsApp Web version or Baileys compatibility.';
         this._lastDisconnect = { code: 405, reason: 'VERSION_OUTDATED', errName: errName || null, errCode: errCode || null, message: errMsg || this._lastError, data: dataRaw ? String(dataRaw).slice(0, 200) : null, fatal: true, retryingFallback: false, at: Date.now() };
         this._recordDiag('close', this._lastError);
         this.log('!', this._lastError);
@@ -575,7 +584,7 @@ class WhatsApp extends EventEmitter {
     this.store?.reset();
     this.own = null; this.ownLid = null;
     this.qr = null; this.pairing = null; this._pairedFor = null;
-    this._lastError = null; this._retried405 = false; this._skipVersionSource = null; this._autoRecover401Count = 0;
+    this._lastError = null; this._retried405 = false; this._retried405Count = 0; this._skipVersionSource = null; this._autoRecover401Count = 0;
     this._setState('logged_out');
   }
 
@@ -705,10 +714,15 @@ class WhatsApp extends EventEmitter {
     if (!this.store.addMessage(raw, { incrementUnread: fresh && !raw.key.fromMe })) return;                   // duplicate delivery
     if (!fresh) return;                                        // history / offline backlog: stored, not announced
     const n0 = M.normalize(raw, this.store, this.own);
+    this.emit('message', n0);
     if (M.hasMedia(content) && this.cfg.autoDownloadMedia && (!n0.viewOnce || this.cfg.saveViewOnce)) {
-      try { await this._download(raw); } catch (e) { this.log('!', `media download failed (${raw.key.id}): ${e.message}`); }
+      // Download media asynchronously so slow or failing transfers never block live message delivery.
+      this._download(raw)
+        .then(() => {
+          this.emit('message-edited', M.normalize(raw, this.store, this.own));
+        })
+        .catch((e) => this.log('!', `media download failed (${raw.key.id}): ${e.message}`));
     }
-    this.emit('message', M.normalize(raw, this.store, this.own));
   }
 
   _protocol(raw, p) {
@@ -762,9 +776,12 @@ class WhatsApp extends EventEmitter {
 
   // ── statuses ────────────────────────────────────────────────────────
   _poster(raw) {
-    if (raw.key.fromMe) return this.own;
-    if (raw.key.participant && raw.key.participantAlt) this.store.link(raw.key.participant, raw.key.participantAlt);
-    return raw.key.participant || raw.key.participantAlt || null;
+    if (raw?.key?.fromMe) return this.own;
+    const p1 = raw?.key?.participant || raw?.participant || null;
+    const p2 = raw?.key?.participantAlt || null;
+    if (p1 && p2) this.store.link(p1, p2);
+    const chosen = p1 || p2 || null;
+    return chosen ? (this.store.canonical(chosen) || chosen) : null;
   }
 
   async _status(raw) {
@@ -780,7 +797,13 @@ class WhatsApp extends EventEmitter {
       return;
     }
     if (content.reactionMessage) return;
-    if (!raw.key.fromMe) this.store.notePushName(poster, raw.pushName);
+    if (!raw.key.fromMe) {
+      const pn = typeof raw.pushName === 'string' ? raw.pushName.trim() : '';
+      if (pn) {
+        raw._pushName = pn;
+        this.store.notePushName(poster, pn);
+      }
+    }
     const added = this.store.addStatus(raw, poster);
     if (!added) return;
     if (M.hasMedia(content) && this.cfg.autoDownloadStatus) { try { await this._download(raw, { status: true, poster: added.poster }); } catch (e) { this.log('!', `status download failed: ${e.message}`); } }
@@ -790,7 +813,29 @@ class WhatsApp extends EventEmitter {
 
   statusView(s) {
     const { chat, chatName, ...n } = M.normalize(s.raw, this.store, this.own);
-    return { ...n, poster: s.poster, from: s.poster, fromName: s.poster === this.own ? 'me' : this.store.displayName(s.poster), fromMe: s.poster === this.own, expiresAt: n.timestamp + 86400 };
+    const rawPoster = s.poster || s.raw?.key?.participant || s.raw?.key?.participantAlt || s.raw?.participant || null;
+    const canonicalPoster = rawPoster ? (this.store.canonical(rawPoster) || rawPoster) : null;
+    const isMe = !!(s.raw?.key?.fromMe || (this.own && canonicalPoster === this.own));
+    const desc = (!isMe && canonicalPoster) ? this.store.describe(canonicalPoster) : null;
+    const phone = desc?.phone || (canonicalPoster && J.isPn(canonicalPoster) ? J.phoneOf(canonicalPoster) : null);
+    const rawPush = (typeof s.raw?.pushName === 'string' && s.raw.pushName.trim())
+      || (typeof s.raw?._pushName === 'string' && s.raw._pushName.trim())
+      || null;
+    const resolvedName = isMe
+      ? 'me'
+      : (desc?.savedName || desc?.verifiedName || desc?.pushName || rawPush || (phone ? `+${phone}` : (canonicalPoster || 'Unknown')));
+    const ts = n.timestamp || s.receivedAt || Math.floor(Date.now() / 1000);
+    return {
+      ...n,
+      timestamp: ts,
+      poster: canonicalPoster,
+      posterPhone: phone || null,
+      posterName: resolvedName,
+      from: canonicalPoster,
+      fromName: resolvedName,
+      fromMe: isMe,
+      expiresAt: ts + 86400,
+    };
   }
 
   listStatuses({ poster } = {}) { return this.store.listStatuses({ poster }).map((s) => this.statusView(s)); }
@@ -955,7 +1000,8 @@ class WhatsApp extends EventEmitter {
     if (!raw.key.fromMe) throw new UserError('You can only edit your own messages.', 'NOT_OWN_MESSAGE', 403);
     if (!String(text || '').trim()) throw new UserError('"text" is required.');
     await sock.sendMessage(raw.key.remoteJid, { text: String(text), edit: raw.key });
-    this.store.updateMessage(chat, id, (m) => { m.message = { conversation: String(text) }; m._edited = true; });
+    const updated = this.store.updateMessage(chat, id, (m) => { m.message = { conversation: String(text) }; m._edited = true; });
+    if (updated) this.emit('message-edited', M.normalize(updated, this.store, this.own));
     return { id, edited: true };
   }
 
@@ -965,6 +1011,7 @@ class WhatsApp extends EventEmitter {
     if (!raw.key.fromMe) throw new UserError('You can only delete your own messages for everyone.', 'NOT_OWN_MESSAGE', 403);
     await sock.sendMessage(raw.key.remoteJid, { delete: raw.key });
     this.store.updateMessage(chat, id, (m) => { m._deleted = true; });
+    this.emit('message-deleted', { chat: this.store.canonical(chat), id, byMe: true });
     return { id, deleted: true };
   }
 

@@ -203,6 +203,58 @@ class AppBackupManagerTest {
     assertTrue(extractionRules.contains("""path="lan_filebox_wa_prefs.xml""""))
   }
 
+  @Test
+  fun exportAndImport_succeedsBeyondLegacy5000EntryCap_andFormatsByteSizes() {
+    assertEquals("1 KB", AppBackupManager.formatByteSize(512L))
+    assertEquals("2 KB", AppBackupManager.formatByteSize(2048L))
+    assertEquals("1.50 MB", AppBackupManager.formatByteSize(1536L * 1024L))
+    assertEquals("2.00 GB", AppBackupManager.formatByteSize(2L * 1024L * 1024L * 1024L))
+
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val layout = WhatsAppKeystoreManager.ensureStorageLayout(context)
+    layout.storeDir.deleteRecursively()
+    layout.storeDir.mkdirs()
+
+    val mediaDir = File(layout.storeDir, "many").apply { mkdirs() }
+    val totalFiles = 5_050
+    for (i in 0 until totalFiles) {
+      File(mediaDir, "f_$i.txt").writeText("x")
+    }
+
+    val archiveFile = File(context.cacheDir, "unlimited_backup_test.lfbbk")
+    try {
+      val exportRes = archiveFile.outputStream().use { out ->
+        AppBackupManager.exportToStream(
+          context = context,
+          out = out,
+          password = "unlimited-password",
+          options = BackupOptions(
+            includeSettings = false,
+            includeWhatsAppAuth = false,
+            includeWhatsAppStore = true,
+          ),
+        )
+      }
+      assertTrue("Expected export success over 5,000 files but got $exportRes", exportRes is BackupOutcome.Success)
+
+      layout.storeDir.deleteRecursively()
+      layout.storeDir.mkdirs()
+
+      val importRes = archiveFile.inputStream().use { input ->
+        AppBackupManager.importFromStream(
+          context = context,
+          input = input,
+          password = "unlimited-password",
+        )
+      }
+      assertTrue("Expected import success over 5,000 files but got $importRes", importRes is BackupOutcome.Success)
+      assertEquals(totalFiles, File(layout.storeDir, "many").listFiles()?.size ?: 0)
+    } finally {
+      archiveFile.delete()
+      layout.storeDir.deleteRecursively()
+    }
+  }
+
   private fun encryptTestEnvelope(plainZip: ByteArray, password: String): ByteArray {
     val magic = byteArrayOf('L'.code.toByte(), 'F'.code.toByte(), 'B'.code.toByte(), 'B'.code.toByte(), 'K'.code.toByte(), '1'.code.toByte(), 0, 1)
     val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }

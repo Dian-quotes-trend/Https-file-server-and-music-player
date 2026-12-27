@@ -490,6 +490,37 @@ object ChessEngine {
     return false
   }
 
+  /**
+   * Returns true if the given side has enough material on the board to theoretically deliver
+   * checkmate (pawn, rook, queen, 2+ bishops on opposite colors, bishop+knight, or 2+ knights
+   * against non-lone king; conservative FIDE-friendly check used for clock timeouts).
+   */
+  fun hasSufficientMatingMaterial(board: List<List<ChessPiece?>>, color: ChessColor): Boolean {
+    var bishops = 0
+    var knights = 0
+    var lightBishop = false
+    var darkBishop = false
+    for (r in 0..7) {
+      for (c in 0..7) {
+        val p = board[r][c] ?: continue
+        if (p.color != color) continue
+        when (p.type) {
+          ChessPieceType.PAWN, ChessPieceType.ROOK, ChessPieceType.QUEEN -> return true
+          ChessPieceType.BISHOP -> {
+            bishops++
+            if ((r + c) % 2 == 0) lightBishop = true else darkBishop = true
+          }
+          ChessPieceType.KNIGHT -> knights++
+          ChessPieceType.KING -> Unit
+        }
+      }
+    }
+    if (bishops >= 1 && knights >= 1) return true
+    if (lightBishop && darkBishop) return true
+    if (knights >= 2) return true
+    return false
+  }
+
   fun toPositionKey(state: ChessState): String {
     val sb = StringBuilder(64)
     for (r in 0..7) {
@@ -555,6 +586,10 @@ object ChessEngine {
       }
       require(c == 8) { "Invalid FEN row length at row $r" }
     }
+
+    val whiteKings = grid.sumOf { row -> row.count { it?.type == ChessPieceType.KING && it.color == ChessColor.WHITE } }
+    val blackKings = grid.sumOf { row -> row.count { it?.type == ChessPieceType.KING && it.color == ChessColor.BLACK } }
+    require(whiteKings == 1 && blackKings == 1) { "Invalid FEN: must contain exactly one king per side" }
 
     val turn = if (parts[1].lowercase() == "b") ChessColor.BLACK else ChessColor.WHITE
     val castling = parts[2]

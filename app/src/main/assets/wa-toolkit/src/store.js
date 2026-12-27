@@ -323,28 +323,50 @@ class Store {
     if (!p || !raw?.key?.id) return null;
     const k = `${p}|${raw.key.id}`;
     if (this.statuses.has(k)) return null;
-    this.statuses.set(k, { poster: p, raw });
+    const entry = { poster: p, raw, receivedAt: Math.floor(this.now() / 1000) };
+    this.statuses.set(k, entry);
     this.pruneStatuses();
     this._touch('statuses');
-    return { poster: p, raw };
+    return entry;
   }
   pruneStatuses() {
     const cut = this.now() / 1000 - DAY_S;
-    for (const [k, s] of this.statuses) if (tsOf(s.raw) && tsOf(s.raw) < cut) this.statuses.delete(k);
+    for (const [k, s] of this.statuses) {
+      const ts = tsOf(s.raw) || s.receivedAt || 0;
+      if (ts && ts < cut) this.statuses.delete(k);
+    }
   }
   findStatus(id, poster) {
     const p = poster ? this.canonical(poster) : null;
-    for (const s of this.statuses.values()) if (s.raw.key.id === id && (!p || s.poster === p)) return s;
+    for (const s of this.statuses.values()) {
+      const sp = this.canonical(s.poster) || s.poster;
+      if (s.raw.key.id === id && (!p || sp === p || s.poster === poster)) {
+        return sp === s.poster ? s : { ...s, poster: sp };
+      }
+    }
     return null;
   }
   listStatuses({ poster } = {}) {
     this.pruneStatuses();
     const p = poster ? this.canonical(poster) : null;
-    return [...this.statuses.values()].filter((s) => !p || s.poster === p).sort((a, b) => tsOf(b.raw) - tsOf(a.raw));
+    const out = [];
+    for (const s of this.statuses.values()) {
+      const sp = this.canonical(s.poster) || s.poster;
+      if (p && sp !== p) continue;
+      out.push(sp === s.poster ? s : { ...s, poster: sp });
+    }
+    return out.sort((a, b) => (tsOf(b.raw) || b.receivedAt || 0) - (tsOf(a.raw) || a.receivedAt || 0));
   }
   removeStatus(id, poster) {
     const s = this.findStatus(id, poster);
-    if (s) { this.statuses.delete(`${s.poster}|${id}`); this._touch('statuses'); }
+    if (s) {
+      for (const [k, v] of this.statuses) {
+        if (v.raw?.key?.id === id && (this.canonical(v.poster) === s.poster || v.poster === s.poster)) {
+          this.statuses.delete(k);
+        }
+      }
+      this._touch('statuses');
+    }
     return !!s;
   }
 
@@ -360,7 +382,7 @@ class Store {
   // ── persistence ─────────────────────────────────────────────────────
   _touch(what) {
     this.dirty.add(what);
-    if (!this.timer) { this.timer = setTimeout(() => { this.timer = null; this.flush(); }, 2000); this.timer.unref?.(); }
+    if (!this.timer) { this.timer = setTimeout(() => { this.timer = null; this.flush(); }, 500); this.timer.unref?.(); }
   }
   _write(file, data) {
     const tmp = `${file}.${process.pid}.tmp`;

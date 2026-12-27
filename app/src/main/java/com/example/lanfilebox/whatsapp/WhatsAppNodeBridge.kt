@@ -280,7 +280,7 @@ object WhatsAppNodeBridge {
 
   fun extractToolkitAssetsIfNeeded(context: Context): File {
     val layout = WhatsAppKeystoreManager.ensureStorageLayout(context)
-    val marker = File(layout.configDir, "engine_extracted_v9")
+    val marker = File(layout.configDir, "engine_extracted_v11")
     val entryFile = File(layout.engineDir, "android-entry.js")
     val configFile = File(layout.engineDir, "src/config.js")
     if (!marker.exists() || !entryFile.exists() || !configFile.exists()) {
@@ -334,7 +334,11 @@ object WhatsAppNodeBridge {
     // node::Start() in libnode.so (V8/libuv) can only execute once per OS process.
     // On restart after pause, resume the already-running loopback engine instead.
     if (nodeProcessLaunched.get()) {
-      val (code, _) = WhatsAppApiClient.resumeEngine(appCtx)
+      var (code, _) = WhatsAppApiClient.resumeEngine(appCtx)
+      if (code !in 200..299) {
+        val (recCode, _) = WhatsAppApiClient.recoverEngine(appCtx)
+        code = recCode
+      }
       return if (code in 200..299) {
         WhatsAppStartupDiagnostics.markHealthy(appCtx)
         true to "Resumed local WhatsApp engine on 127.0.0.1:$port"

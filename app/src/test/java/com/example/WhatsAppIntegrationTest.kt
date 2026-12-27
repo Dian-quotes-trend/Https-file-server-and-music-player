@@ -102,7 +102,7 @@ class WhatsAppIntegrationTest {
     val defaults = info.getJSONObject("privacyDefaults")
     assertTrue(defaults.getBoolean("personalOnly"))
     assertTrue(defaults.getBoolean("syncFullHistory"))
-    assertTrue(defaults.getBoolean("autoDownloadMedia"))
+    assertFalse(defaults.getBoolean("autoDownloadMedia"))
     assertFalse(defaults.getBoolean("saveViewOnce"))
     assertFalse(defaults.getBoolean("autoViewStatus"))
     assertFalse(defaults.getBoolean("autoDownloadStatus"))

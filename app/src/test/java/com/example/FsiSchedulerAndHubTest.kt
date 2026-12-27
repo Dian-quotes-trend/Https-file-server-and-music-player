@@ -370,4 +370,27 @@ class FsiSchedulerAndHubTest {
     // Strong single spike triggers once cooldown elapsed and hub hidden
     assertTrue(tracker.onAccelerationSample(-35f, 0f, 0f, nowMs = 8_000L, hubAlreadyVisible = false, enabled = true))
   }
+
+  @Test
+  fun onServerStarted_fromBoot_postsImmediateAlarmCategoryFsiNotificationAndBypassesThrottle() {
+    notificationManager.cancelAll()
+    FsiScheduler.setIntervalMinutes(context, 10)
+    // First trigger immediately at boot
+    FsiScheduler.onServerStarted(context, fromBoot = true, fromHub = false)
+    val first = shadowOf(notificationManager).getNotification(FsiScheduler.NOTIFICATION_ID)
+    assertNotNull("Expected immediate FSI notification on server start from boot", first)
+    assertEquals(android.app.Notification.CATEGORY_ALARM, first!!.category)
+    assertEquals(NotificationCompat.VISIBILITY_PUBLIC, first.visibility)
+    assertNotNull("Expected contentIntent on boot FSI notification", first.contentIntent)
+    if (FsiScheduler.canUseFullScreenIntent(context)) {
+      assertNotNull("Expected fullScreenIntent when FSI permission is granted", first.fullScreenIntent)
+    }
+
+    // Cancel and re-fire right away to verify forceImmediate bypasses duplicate window
+    notificationManager.cancelAll()
+    FsiScheduler.onServerStarted(context, fromBoot = true, fromHub = false)
+    val second = shadowOf(notificationManager).getNotification(FsiScheduler.NOTIFICATION_ID)
+    assertNotNull("Expected forceImmediate boot FSI to bypass duplicate window", second)
+    assertEquals(android.app.Notification.CATEGORY_ALARM, second!!.category)
+  }
 }

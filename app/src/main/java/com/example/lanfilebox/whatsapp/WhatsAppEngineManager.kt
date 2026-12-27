@@ -451,7 +451,7 @@ object WhatsAppEngineManager {
         JSONObject()
           .put("personalOnly", true)
           .put("syncFullHistory", true)
-          .put("autoDownloadMedia", true)
+          .put("autoDownloadMedia", false)
           .put("saveViewOnce", false)
           .put("autoViewStatus", false)
           .put("autoDownloadStatus", false)

@@ -326,4 +326,33 @@ class ChessEngineTest {
       openingMoves.size >= 2,
     )
   }
+
+  @Test
+  fun hasSufficientMatingMaterial_andFromFenKingValidation() {
+    val loneKing = ChessEngine.fromFen("4k3/8/8/8/8/8/8/4K3 w - - 0 1")
+    assertFalse(ChessEngine.hasSufficientMatingMaterial(loneKing.board, ChessColor.WHITE))
+    assertFalse(ChessEngine.hasSufficientMatingMaterial(loneKing.board, ChessColor.BLACK))
+
+    val minorOnly = ChessEngine.fromFen("4k1b1/8/8/8/8/8/8/4K1N1 w - - 0 1")
+    assertFalse(ChessEngine.hasSufficientMatingMaterial(minorOnly.board, ChessColor.WHITE))
+    assertFalse(ChessEngine.hasSufficientMatingMaterial(minorOnly.board, ChessColor.BLACK))
+
+    val pawnOrRook = ChessEngine.fromFen("4k2r/8/8/8/8/8/4P3/4K3 w - - 0 1")
+    assertTrue(ChessEngine.hasSufficientMatingMaterial(pawnOrRook.board, ChessColor.WHITE))
+    assertTrue(ChessEngine.hasSufficientMatingMaterial(pawnOrRook.board, ChessColor.BLACK))
+
+    val bishopAndKnight = ChessEngine.fromFen("4k3/8/8/8/8/8/8/4KBN1 w - - 0 1")
+    assertTrue(ChessEngine.hasSufficientMatingMaterial(bishopAndKnight.board, ChessColor.WHITE))
+
+    val twoOppositeBishops = ChessEngine.fromFen("4k3/8/8/8/8/8/8/4KBB1 w - - 0 1")
+    assertTrue(ChessEngine.hasSufficientMatingMaterial(twoOppositeBishops.board, ChessColor.WHITE))
+
+    var threw = false
+    try {
+      ChessEngine.fromFen("8/8/8/8/8/8/8/4K3 w - - 0 1")
+    } catch (_: IllegalArgumentException) {
+      threw = true
+    }
+    assertTrue("fromFen must reject positions missing a king", threw)
+  }
 }

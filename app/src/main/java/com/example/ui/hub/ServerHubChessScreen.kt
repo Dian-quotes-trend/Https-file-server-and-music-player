@@ -1,5 +1,6 @@
 package com.example.ui.hub
 
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -17,7 +18,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -32,14 +32,19 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.Flag
+import androidx.compose.material.icons.outlined.Handshake
 import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,9 +53,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,6 +72,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -72,7 +81,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
+import com.example.lanfilebox.hub.ChessAppSettings
 import com.example.lanfilebox.hub.ChessColor
 import com.example.lanfilebox.hub.ChessColorChoice
 import com.example.lanfilebox.hub.ChessEngine
@@ -88,7 +101,9 @@ import com.example.lanfilebox.hub.ChessState
 import com.example.lanfilebox.hub.OpeningBook
 import java.util.Locale
 import kotlin.random.Random
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -99,30 +114,43 @@ fun ServerHubChessScreen(
 ) {
   val context = LocalContext.current
   val view = LocalView.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   val coroutineScope = rememberCoroutineScope()
   val chessPrefs = remember(context) { ChessPreferences(context) }
 
   var settings by remember { mutableStateOf(chessPrefs.load()) }
   var mode by remember { mutableStateOf(ChessGameMode.VS_AI) }
-  var humanColor by remember {
-    mutableStateOf(resolveHumanColor(settings.colorChoice))
-  }
+  var humanColor by remember { mutableStateOf(resolveHumanColor(settings.colorChoice)) }
   var isFlipped by remember {
     mutableStateOf(settings.autoFlipBlack && humanColor == ChessColor.BLACK)
   }
   var gameState by remember { mutableStateOf(ChessEngine.initialState()) }
   var history by remember { mutableStateOf(listOf<ChessState>()) }
+  var reviewIndex by remember { mutableStateOf<Int?>(null) }
   var selectedSquare by remember { mutableStateOf<ChessSquare?>(null) }
   var legalTargets by remember { mutableStateOf(emptyList<ChessMove>()) }
   var pendingPromotion by remember { mutableStateOf<Pair<ChessSquare, ChessSquare>?>(null) }
   var isAiThinking by remember { mutableStateOf(false) }
   var activeHint by remember { mutableStateOf<ChessSearchResult?>(null) }
   var lastAiSummary by remember { mutableStateOf<String?>(null) }
+  var engineError by remember { mutableStateOf<String?>(null) }
   var showSettingsSheet by remember { mutableStateOf(false) }
+  var pendingResetMode by remember { mutableStateOf<ChessGameMode?>(null) }
+  var showResignDialog by remember { mutableStateOf(false) }
 
-  var whiteClockSec by remember { mutableIntStateOf(settings.timeControl.initialSeconds) }
-  var blackClockSec by remember { mutableIntStateOf(settings.timeControl.initialSeconds) }
+  // Generation counter + active coroutine jobs ensure stale AI/hint work never commits after reset/undo
+  var gameGeneration by remember { mutableIntStateOf(0) }
+  var activeAiJob by remember { mutableStateOf<Job?>(null) }
+  var activeHintJob by remember { mutableStateOf<Job?>(null) }
+
+  // Lifecycle-safe monotonic clocks in milliseconds
+  var whiteClockMs by remember { mutableLongStateOf(settings.timeControl.initialSeconds * 1000L) }
+  var blackClockMs by remember { mutableLongStateOf(settings.timeControl.initialSeconds * 1000L) }
+  var isAppForeground by remember { mutableStateOf(true) }
   var flaggedWinner by remember { mutableStateOf<ChessColor?>(null) }
+  var timeoutDrawn by remember { mutableStateOf(false) }
+  var resignedSide by remember { mutableStateOf<ChessColor?>(null) }
+  var drawAgreed by remember { mutableStateOf(false) }
 
   var wins by remember { mutableIntStateOf(chessPrefs.getWins()) }
   var losses by remember { mutableIntStateOf(chessPrefs.getLosses()) }
@@ -130,13 +158,46 @@ fun ServerHubChessScreen(
   var resultRecorded by remember { mutableStateOf(false) }
   var showEndGameDialog by remember { mutableStateOf(false) }
 
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> isAppForeground = true
+        Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isAppForeground = false
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+      activeAiJob?.cancel()
+      activeHintJob?.cancel()
+    }
+  }
+
+  val isGameEnded =
+    flaggedWinner != null ||
+      timeoutDrawn ||
+      resignedSide != null ||
+      drawAgreed ||
+      gameState.status == ChessGameStatus.CHECKMATE ||
+      gameState.status == ChessGameStatus.STALEMATE ||
+      gameState.status == ChessGameStatus.DRAW
+
+  val displayedState =
+    remember(gameState, history, reviewIndex) {
+      val idx = reviewIndex
+      if (idx != null && idx in history.indices) history[idx] else gameState
+    }
+  val isReviewingPast = reviewIndex != null
+
   BackHandler {
-    if (showSettingsSheet) {
-      showSettingsSheet = false
-    } else if (showEndGameDialog) {
-      showEndGameDialog = false
-    } else {
-      onBackToHub()
+    when {
+      pendingResetMode != null -> pendingResetMode = null
+      showResignDialog -> showResignDialog = false
+      showSettingsSheet -> showSettingsSheet = false
+      showEndGameDialog -> showEndGameDialog = false
+      isReviewingPast -> reviewIndex = null
+      else -> onBackToHub()
     }
   }
 
@@ -146,32 +207,41 @@ fun ServerHubChessScreen(
     }
   }
 
-  val isGameEnded =
-    flaggedWinner != null ||
-      gameState.status == ChessGameStatus.CHECKMATE ||
-      gameState.status == ChessGameStatus.STALEMATE ||
-      gameState.status == ChessGameStatus.DRAW
+  fun cancelInFlightWork() {
+    gameGeneration += 1
+    activeAiJob?.cancel()
+    activeAiJob = null
+    activeHintJob?.cancel()
+    activeHintJob = null
+    isAiThinking = false
+  }
 
-  LaunchedEffect(isGameEnded) {
+  LaunchedEffect(isGameEnded, mode) {
     if (isGameEnded && !resultRecorded) {
       resultRecorded = true
-      val outcome = when {
-        flaggedWinner != null -> if (flaggedWinner == humanColor) "win" else "loss"
-        gameState.status == ChessGameStatus.CHECKMATE -> if (gameState.winner == humanColor) "win" else "loss"
-        else -> "draw"
+      if (mode == ChessGameMode.VS_AI) {
+        val outcome =
+          when {
+            timeoutDrawn || drawAgreed -> "draw"
+            resignedSide != null -> if (resignedSide == humanColor) "loss" else "win"
+            flaggedWinner != null -> if (flaggedWinner == humanColor) "win" else "loss"
+            gameState.status == ChessGameStatus.CHECKMATE -> if (gameState.winner == humanColor) "win" else "loss"
+            else -> "draw"
+          }
+        chessPrefs.recordResult(outcome)
+        wins = chessPrefs.getWins()
+        losses = chessPrefs.getLosses()
+        draws = chessPrefs.getDraws()
       }
-      chessPrefs.recordResult(outcome)
-      wins = chessPrefs.getWins()
-      losses = chessPrefs.getLosses()
-      draws = chessPrefs.getDraws()
       showEndGameDialog = true
     }
   }
 
   fun resetGame(
     newMode: ChessGameMode = mode,
-    overrideSettings: com.example.lanfilebox.hub.ChessAppSettings = settings,
+    overrideSettings: ChessAppSettings = settings,
   ) {
+    cancelInFlightWork()
     mode = newMode
     val resolvedColor =
       if (newMode == ChessGameMode.VS_AI) resolveHumanColor(overrideSettings.colorChoice)
@@ -180,20 +250,34 @@ fun ServerHubChessScreen(
     isFlipped = newMode == ChessGameMode.VS_AI && overrideSettings.autoFlipBlack && resolvedColor == ChessColor.BLACK
     gameState = ChessEngine.initialState()
     history = emptyList()
+    reviewIndex = null
     selectedSquare = null
     legalTargets = emptyList()
     pendingPromotion = null
-    isAiThinking = false
     activeHint = null
     lastAiSummary = null
-    whiteClockSec = overrideSettings.timeControl.initialSeconds
-    blackClockSec = overrideSettings.timeControl.initialSeconds
+    engineError = null
+    whiteClockMs = overrideSettings.timeControl.initialSeconds * 1000L
+    blackClockMs = overrideSettings.timeControl.initialSeconds * 1000L
     flaggedWinner = null
+    timeoutDrawn = false
+    resignedSide = null
+    drawAgreed = false
     resultRecorded = false
     showEndGameDialog = false
+    pendingResetMode = null
+    showResignDialog = false
     wins = chessPrefs.getWins()
     losses = chessPrefs.getLosses()
     draws = chessPrefs.getDraws()
+  }
+
+  fun requestResetGame(targetMode: ChessGameMode = mode) {
+    if (gameState.uciHistory.isNotEmpty() && !isGameEnded) {
+      pendingResetMode = targetMode
+    } else {
+      resetGame(targetMode)
+    }
   }
 
   fun commitMove(move: ChessMove, aiSummary: String? = null) {
@@ -202,62 +286,83 @@ fun ServerHubChessScreen(
     val nextRaw = ChessEngine.applyMove(gameState, move)
     val opening = OpeningBook.detectOpeningName(nextRaw)
     gameState = nextRaw.copy(openingName = opening)
+    reviewIndex = null
     selectedSquare = null
     legalTargets = emptyList()
     activeHint = null
+    engineError = null
     if (aiSummary != null) {
       lastAiSummary = aiSummary
     }
     if (settings.timeControl.initialSeconds > 0 && settings.timeControl.incrementSeconds > 0) {
+      val incMs = settings.timeControl.incrementSeconds * 1000L
       if (mover == ChessColor.WHITE) {
-        whiteClockSec += settings.timeControl.incrementSeconds
+        whiteClockMs += incMs
       } else {
-        blackClockSec += settings.timeControl.incrementSeconds
+        blackClockMs += incMs
       }
     }
     performMoveHaptic()
   }
 
   fun undoMove() {
-    if (history.isEmpty() || isAiThinking) return
+    if (history.isEmpty()) return
+    cancelInFlightWork()
     val stepsBack = if (mode == ChessGameMode.VS_AI && gameState.turn == humanColor && history.size >= 2) 2 else 1
     val targetIdx = (history.size - stepsBack).coerceAtLeast(0)
     gameState = history[targetIdx]
     history = history.take(targetIdx)
+    reviewIndex = null
     selectedSquare = null
     legalTargets = emptyList()
     activeHint = null
+    engineError = null
     flaggedWinner = null
+    timeoutDrawn = false
+    resignedSide = null
+    drawAgreed = false
+    resultRecorded = false
+    showEndGameDialog = false
   }
 
-
-
-  // Live chess clock countdown when a timed game is active and at least 1 move has been made (or AI turn)
-  LaunchedEffect(gameState.turn, gameState.uciHistory.size, settings.timeControl, isGameEnded) {
+  // Lifecycle-safe monotonic clock countdown
+  LaunchedEffect(gameState.turn, gameState.uciHistory.size, settings.timeControl, isGameEnded, isAppForeground, gameGeneration) {
     val tc = settings.timeControl
-    if (tc.initialSeconds <= 0 || isGameEnded) return@LaunchedEffect
+    if (tc.initialSeconds <= 0 || isGameEnded || !isAppForeground) return@LaunchedEffect
     if (gameState.uciHistory.isEmpty() && !(mode == ChessGameMode.VS_AI && humanColor == ChessColor.BLACK)) {
       return@LaunchedEffect
     }
-    while (!isGameEnded) {
-      delay(1000L)
+    var lastTickMs = SystemClock.elapsedRealtime()
+    while (!isGameEnded && isAppForeground) {
+      delay(200L)
+      val nowMs = SystemClock.elapsedRealtime()
+      val elapsed = (nowMs - lastTickMs).coerceIn(0L, 1_500L)
+      lastTickMs = nowMs
       if (gameState.turn == ChessColor.WHITE) {
-        if (whiteClockSec > 0) whiteClockSec -= 1
-        if (whiteClockSec <= 0) {
-          flaggedWinner = ChessColor.BLACK
+        whiteClockMs = (whiteClockMs - elapsed).coerceAtLeast(0L)
+        if (whiteClockMs <= 0L) {
+          if (ChessEngine.hasSufficientMatingMaterial(gameState.board, ChessColor.BLACK)) {
+            flaggedWinner = ChessColor.BLACK
+          } else {
+            timeoutDrawn = true
+          }
           break
         }
       } else {
-        if (blackClockSec > 0) blackClockSec -= 1
-        if (blackClockSec <= 0) {
-          flaggedWinner = ChessColor.WHITE
+        blackClockMs = (blackClockMs - elapsed).coerceAtLeast(0L)
+        if (blackClockMs <= 0L) {
+          if (ChessEngine.hasSufficientMatingMaterial(gameState.board, ChessColor.WHITE)) {
+            flaggedWinner = ChessColor.WHITE
+          } else {
+            timeoutDrawn = true
+          }
           break
         }
       }
     }
   }
 
-  // Trigger offline human-like AI reply whenever it is AI's turn
+  // Trigger offline human-like AI reply off the UI thread with explicit generation guard
   LaunchedEffect(
     gameState,
     mode,
@@ -266,53 +371,74 @@ fun ServerHubChessScreen(
     settings.useOpeningBook,
     settings.humanLikeStyle,
     settings.thinkingPaceEnabled,
-    flaggedWinner,
+    isGameEnded,
+    gameGeneration,
   ) {
     val aiColor = humanColor.opposite()
     if (
       mode == ChessGameMode.VS_AI &&
-        flaggedWinner == null &&
+        !isGameEnded &&
         gameState.turn == aiColor &&
         (gameState.status == ChessGameStatus.PLAYING || gameState.status == ChessGameStatus.CHECK)
     ) {
-      isAiThinking = true
+      activeAiJob?.cancel()
       val snapshot = gameState
       val activeSettings = settings
-      try {
-        val startedNs = System.nanoTime()
-        val result =
-          withContext(Dispatchers.Default) {
-            ChessEngine.searchBestMove(
-              state = snapshot,
-              difficulty = activeSettings.difficulty,
-              allowBook = activeSettings.useOpeningBook,
-              humanStyle = activeSettings.humanLikeStyle,
-            )
-          }
-        if (activeSettings.thinkingPaceEnabled) {
-          val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
-          val minPauseMs =
-            if (result?.isBook == true) 360L
-            else if (snapshot.uciHistory.size < 8) 480L
-            else 580L
-          val remainingPause = minPauseMs - elapsedMs
-          if (remainingPause > 30L) {
-            delay(remainingPause)
+      val expectedGen = gameGeneration
+      isAiThinking = true
+      engineError = null
+      val job =
+        coroutineScope.launch {
+          try {
+            val startedNs = System.nanoTime()
+            val result =
+              withContext(Dispatchers.Default) {
+                ChessEngine.searchBestMove(
+                  state = snapshot,
+                  difficulty = activeSettings.difficulty,
+                  allowBook = activeSettings.useOpeningBook,
+                  humanStyle = activeSettings.humanLikeStyle,
+                )
+              }
+            if (activeSettings.thinkingPaceEnabled) {
+              val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+              val minPauseMs =
+                if (result?.isBook == true) 320L
+                else if (snapshot.uciHistory.size < 8) 440L
+                else 520L
+              val remainingPause = minPauseMs - elapsedMs
+              if (remainingPause > 30L) {
+                delay(remainingPause)
+              }
+            }
+            if (gameGeneration == expectedGen && gameState === snapshot && !isGameEnded) {
+              if (result != null) {
+                commitMove(result.move, aiSummary = "${result.san} \u2022 ${result.reason}")
+              } else {
+                engineError = "AI could not find a legal move for this position."
+              }
+            }
+          } catch (ce: CancellationException) {
+            throw ce
+          } catch (e: Exception) {
+            if (gameGeneration == expectedGen) {
+              engineError = e.localizedMessage ?: "Chess engine error while searching."
+            }
+          } finally {
+            if (gameGeneration == expectedGen) {
+              isAiThinking = false
+              activeAiJob = null
+            }
           }
         }
-        if (result != null && gameState === snapshot && flaggedWinner == null) {
-          commitMove(result.move, aiSummary = "${result.san} \u2022 ${result.reason}")
-        }
-      } finally {
-        isAiThinking = false
-      }
-    } else {
+      activeAiJob = job
+    } else if (activeAiJob == null) {
       isAiThinking = false
     }
   }
 
   fun handleSquareTap(square: ChessSquare) {
-    if (isAiThinking || pendingPromotion != null || isGameEnded) return
+    if (isReviewingPast || isAiThinking || pendingPromotion != null || isGameEnded) return
     if (mode == ChessGameMode.VS_AI && gameState.turn != humanColor) return
 
     val currentSelected = selectedSquare
@@ -348,9 +474,25 @@ fun ServerHubChessScreen(
   }
 
   val kingInCheckSquare =
-    remember(gameState) {
-      if (gameState.status == ChessGameStatus.CHECK || gameState.status == ChessGameStatus.CHECKMATE) {
-        ChessEngine.findKing(gameState.board, gameState.turn)
+    remember(displayedState) {
+      if (displayedState.status == ChessGameStatus.CHECK || displayedState.status == ChessGameStatus.CHECKMATE) {
+        ChessEngine.findKing(displayedState.board, displayedState.turn)
+      } else {
+        null
+      }
+    }
+  val isTrueCheckmate =
+    !isReviewingPast &&
+      resignedSide == null &&
+      flaggedWinner == null &&
+      !timeoutDrawn &&
+      !drawAgreed &&
+      gameState.status == ChessGameStatus.CHECKMATE
+  val winningKingSquare =
+    remember(displayedState, isTrueCheckmate) {
+      val winColor = displayedState.winner
+      if (isTrueCheckmate && winColor != null) {
+        ChessEngine.findKing(displayedState.board, winColor)
       } else {
         null
       }
@@ -358,6 +500,11 @@ fun ServerHubChessScreen(
 
   val statusText =
     when {
+      isReviewingPast -> "Reviewing move ${(reviewIndex ?: 0) + 1} (live game paused)"
+      timeoutDrawn -> "Time Out \u2022 Draw (insufficient material)"
+      drawAgreed -> "Draw by agreement"
+      resignedSide != null ->
+        "${if (resignedSide == ChessColor.WHITE) "White" else "Black"} resigned \u2022 ${if (resignedSide == ChessColor.WHITE) "Black" else "White"} wins!"
       flaggedWinner != null ->
         "Time Out \u2022 ${if (flaggedWinner == ChessColor.WHITE) "White" else "Black"} wins!"
       gameState.status == ChessGameStatus.CHECKMATE ->
@@ -365,7 +512,7 @@ fun ServerHubChessScreen(
       gameState.status == ChessGameStatus.STALEMATE -> "Stalemate \u2022 Draw"
       gameState.status == ChessGameStatus.DRAW ->
         "Draw \u2022 ${gameState.drawReason ?: "Game drawn"}"
-      isAiThinking -> "${settings.difficulty.label} AI (${settings.difficulty.approxElo}) thinking\u2026"
+      isAiThinking -> "${settings.difficulty.label} AI (${settings.aiElo}) thinking\u2026"
       gameState.status == ChessGameStatus.CHECK ->
         "Check! ${if (gameState.turn == ChessColor.WHITE) "White" else "Black"} to move"
       gameState.turn == ChessColor.WHITE -> "White to move"
@@ -374,10 +521,12 @@ fun ServerHubChessScreen(
 
   val statusColor =
     when {
-      flaggedWinner != null || gameState.status == ChessGameStatus.CHECKMATE -> MaterialTheme.colorScheme.tertiary
-      gameState.status == ChessGameStatus.CHECK -> MaterialTheme.colorScheme.error
-      gameState.status == ChessGameStatus.STALEMATE || gameState.status == ChessGameStatus.DRAW ->
+      isReviewingPast -> MaterialTheme.colorScheme.secondary
+      timeoutDrawn || drawAgreed || gameState.status == ChessGameStatus.STALEMATE || gameState.status == ChessGameStatus.DRAW ->
         MaterialTheme.colorScheme.secondary
+      resignedSide != null || flaggedWinner != null || gameState.status == ChessGameStatus.CHECKMATE ->
+        MaterialTheme.colorScheme.tertiary
+      gameState.status == ChessGameStatus.CHECK -> MaterialTheme.colorScheme.error
       isAiThinking -> MaterialTheme.colorScheme.secondary
       else -> MaterialTheme.colorScheme.primary
     }
@@ -396,22 +545,44 @@ fun ServerHubChessScreen(
     else Color(boardTheme.frameBorderHex)
 
   val selectedBorder = MaterialTheme.colorScheme.primary
-  val checkTint = MaterialTheme.colorScheme.error.copy(alpha = 0.62f)
+  val checkTint = MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+  val winnerTint = Color(0xFF22C55E).copy(alpha = 0.42f)
   val targetDotColor =
     if (boardTheme.usesAppThemeColors) MaterialTheme.colorScheme.primary.copy(alpha = 0.78f)
     else Color(0xCC0284C7)
   val hintHighlightColor = Color(0xFF22C55E)
   val targetSquares = remember(legalTargets) { legalTargets.map { it.to }.toSet() }
 
+  val matBalancePoints = remember(displayedState) { computeMaterialPointsBalance(displayedState) }
   val topSideIsWhite = isFlipped
-  val topCaptured = if (topSideIsWhite) gameState.capturedByWhite else gameState.capturedByBlack
-  val botCaptured = if (topSideIsWhite) gameState.capturedByBlack else gameState.capturedByWhite
-  val topLabel = if (topSideIsWhite) "White" else "Black"
-  val botLabel = if (topSideIsWhite) "Black" else "White"
-  val topClock = if (topSideIsWhite) whiteClockSec else blackClockSec
-  val botClock = if (topSideIsWhite) blackClockSec else whiteClockSec
-  val topClockActive = !isGameEnded && ((topSideIsWhite && gameState.turn == ChessColor.WHITE) || (!topSideIsWhite && gameState.turn == ChessColor.BLACK))
-  val botClockActive = !isGameEnded && ((topSideIsWhite && gameState.turn == ChessColor.BLACK) || (!topSideIsWhite && gameState.turn == ChessColor.WHITE))
+  val topIsAi = mode == ChessGameMode.VS_AI && (if (topSideIsWhite) humanColor != ChessColor.WHITE else humanColor != ChessColor.BLACK)
+  val botIsAi = mode == ChessGameMode.VS_AI && !topIsAi
+  val topName =
+    when {
+      topIsAi -> "Bot \u2022 ${settings.difficulty.label} (${settings.aiElo})"
+      mode == ChessGameMode.VS_AI -> "You (${if (topSideIsWhite) "White" else "Black"})"
+      topSideIsWhite -> "White"
+      else -> "Black"
+    }
+  val botName =
+    when {
+      botIsAi -> "Bot \u2022 ${settings.difficulty.label} (${settings.aiElo})"
+      mode == ChessGameMode.VS_AI -> "You (${if (topSideIsWhite) "Black" else "White"})"
+      topSideIsWhite -> "Black"
+      else -> "White"
+    }
+  val topCaptured = if (topSideIsWhite) displayedState.capturedByWhite else displayedState.capturedByBlack
+  val botCaptured = if (topSideIsWhite) displayedState.capturedByBlack else displayedState.capturedByWhite
+  val topAdv = if (topSideIsWhite) matBalancePoints else -matBalancePoints
+  val botAdv = -topAdv
+  val topClockSec = ((if (topSideIsWhite) whiteClockMs else blackClockMs) / 1000L).toInt()
+  val botClockSec = ((if (topSideIsWhite) blackClockMs else whiteClockMs) / 1000L).toInt()
+  val topClockActive =
+    !isReviewingPast && !isGameEnded &&
+      ((topSideIsWhite && gameState.turn == ChessColor.WHITE) || (!topSideIsWhite && gameState.turn == ChessColor.BLACK))
+  val botClockActive =
+    !isReviewingPast && !isGameEnded &&
+      ((topSideIsWhite && gameState.turn == ChessColor.BLACK) || (!topSideIsWhite && gameState.turn == ChessColor.WHITE))
 
   Surface(
     modifier = Modifier.fillMaxSize().testTag("hub_chess_screen"),
@@ -472,16 +643,29 @@ fun ServerHubChessScreen(
           Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
             IconButton(
               onClick = {
-                if (isGameEnded || isAiThinking) return@IconButton
+                if (isReviewingPast || isGameEnded || isAiThinking) return@IconButton
+                activeHintJob?.cancel()
                 val snap = gameState
-                coroutineScope.launch {
-                  val hint = withContext(Dispatchers.Default) { ChessEngine.computeHint(snap) }
-                  if (gameState === snap) {
-                    activeHint = hint
+                val expectedGen = gameGeneration
+                activeHintJob =
+                  coroutineScope.launch {
+                    try {
+                      val hint = withContext(Dispatchers.Default) { ChessEngine.computeHint(snap) }
+                      if (gameGeneration == expectedGen && gameState === snap && !isGameEnded) {
+                        activeHint = hint
+                      }
+                    } catch (ce: CancellationException) {
+                      throw ce
+                    } catch (e: Exception) {
+                      if (gameGeneration == expectedGen) {
+                        engineError = e.localizedMessage ?: "Hint calculation failed."
+                      }
+                    } finally {
+                      activeHintJob = null
+                    }
                   }
-                }
               },
-              enabled = !isGameEnded && !isAiThinking,
+              enabled = !isReviewingPast && !isGameEnded && !isAiThinking,
               modifier = Modifier.testTag("chess_hint_button"),
             ) {
               Icon(
@@ -501,7 +685,7 @@ fun ServerHubChessScreen(
             }
             IconButton(
               onClick = ::undoMove,
-              enabled = history.isNotEmpty() && !isAiThinking,
+              enabled = history.isNotEmpty(),
               modifier = Modifier.testTag("chess_undo_button"),
             ) {
               Icon(
@@ -522,7 +706,7 @@ fun ServerHubChessScreen(
           }
         }
 
-        // Mode switcher + Quick Settings Summary Chip
+        // Mode switcher + Quick Elo/Theme Pill
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -530,7 +714,7 @@ fun ServerHubChessScreen(
         ) {
           FilterChip(
             selected = mode == ChessGameMode.VS_AI,
-            onClick = { resetGame(ChessGameMode.VS_AI) },
+            onClick = { if (mode != ChessGameMode.VS_AI) requestResetGame(ChessGameMode.VS_AI) },
             label = { Text("vs ${settings.difficulty.label}") },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("chess_mode_ai"),
             colors =
@@ -541,7 +725,9 @@ fun ServerHubChessScreen(
           )
           FilterChip(
             selected = mode == ChessGameMode.PASS_AND_PLAY,
-            onClick = { resetGame(ChessGameMode.PASS_AND_PLAY) },
+            onClick = {
+              if (mode != ChessGameMode.PASS_AND_PLAY) requestResetGame(ChessGameMode.PASS_AND_PLAY)
+            },
             label = { Text("Pass & Play") },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("chess_mode_pvp"),
             colors =
@@ -566,7 +752,7 @@ fun ServerHubChessScreen(
             ) {
               Text(
                 text =
-                  if (mode == ChessGameMode.VS_AI) "${settings.difficulty.approxElo}"
+                  if (mode == ChessGameMode.VS_AI) "${settings.aiElo} Elo"
                   else boardTheme.label.substringBefore(" ("),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
@@ -576,7 +762,7 @@ fun ServerHubChessScreen(
           }
         }
 
-        // Opening Name / Hint / AI explanation strip
+        // Opening Name / AI summary strip
         if (settings.showOpeningAndEval) {
           Row(
             modifier = Modifier.fillMaxWidth(),
@@ -590,7 +776,7 @@ fun ServerHubChessScreen(
               modifier = Modifier.weight(1f).testTag("chess_opening_pill"),
             ) {
               Text(
-                text = gameState.openingName.ifBlank { "Starting Position" },
+                text = displayedState.openingName.ifBlank { "Starting Position" },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold,
@@ -599,7 +785,7 @@ fun ServerHubChessScreen(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
               )
             }
-            if (lastAiSummary != null) {
+            if (lastAiSummary != null && !isReviewingPast) {
               Spacer(modifier = Modifier.width(8.dp))
               Text(
                 text = lastAiSummary.orEmpty(),
@@ -613,7 +799,50 @@ fun ServerHubChessScreen(
           }
         }
 
-        AnimatedVisibility(visible = activeHint != null) {
+        AnimatedVisibility(visible = isReviewingPast) {
+          Surface(
+            modifier = Modifier.fillMaxWidth().testTag("chess_review_banner"),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer,
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                text = "Viewing move ${(reviewIndex ?: 0) + 1} of ${history.size}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+              )
+              TextButton(
+                onClick = { reviewIndex = null },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("chess_return_live_button"),
+              ) {
+                Text("Return to Live", fontWeight = FontWeight.Bold)
+              }
+            }
+          }
+        }
+
+        AnimatedVisibility(visible = engineError != null) {
+          engineError?.let { err ->
+            Surface(
+              modifier = Modifier.fillMaxWidth().testTag("chess_error_banner"),
+              shape = RoundedCornerShape(10.dp),
+              color = MaterialTheme.colorScheme.errorContainer,
+            ) {
+              Text(
+                text = err,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              )
+            }
+          }
+        }
+
+        AnimatedVisibility(visible = activeHint != null && !isReviewingPast) {
           activeHint?.let { hint ->
             Surface(
               modifier = Modifier.fillMaxWidth().testTag("chess_hint_banner"),
@@ -631,18 +860,20 @@ fun ServerHubChessScreen(
           }
         }
 
-        // Top captured pieces + optional clock
-        CapturedPiecesStrip(
-          label = topLabel,
-          symbols = topCaptured.joinToString(" ") { it.symbol },
-          clockSeconds = if (settings.timeControl.initialSeconds > 0) topClock else null,
+        // Top player bar (avatar, name, captured pieces, material estimate, clock)
+        PlayerBarStrip(
+          name = topName,
+          isBot = topIsAi,
+          symbols = topCaptured.joinToString("") { it.symbol },
+          materialAdvantage = topAdv,
+          clockSeconds = if (settings.timeControl.initialSeconds > 0) topClockSec else null,
           clockActive = topClockActive,
           clockTag = "chess_top_clock",
         )
 
-        // 8x8 Chess Board with optional Coordinate References (1–8 & a–h)
+        // 8x8 Chess Board with Coordinates (1–8 & a–h) and Checkmate/Winner overlays
         Surface(
-          shape = RoundedCornerShape(14.dp),
+          shape = RoundedCornerShape(12.dp),
           border = BorderStroke(2.dp, frameBorderColor),
           color =
             if (boardTheme.usesAppThemeColors) MaterialTheme.colorScheme.surface
@@ -650,7 +881,7 @@ fun ServerHubChessScreen(
           modifier = Modifier.fillMaxWidth().testTag("chess_board"),
         ) {
           Column(
-            modifier = Modifier.fillMaxWidth().padding(if (settings.showCoordinates) 6.dp else 0.dp),
+            modifier = Modifier.fillMaxWidth().padding(if (settings.showCoordinates) 5.dp else 0.dp),
           ) {
             for (dr in 0..7) {
               val r = if (isFlipped) 7 - dr else dr
@@ -666,31 +897,46 @@ fun ServerHubChessScreen(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.width(18.dp).testTag("chess_rank_$rankLabel"),
+                    modifier = Modifier.width(16.dp).testTag("chess_rank_$rankLabel"),
                   )
                 }
                 for (dc in 0..7) {
                   val c = if (isFlipped) 7 - dc else dc
                   val sq = ChessSquare(r, c)
-                  val piece = gameState.board[r][c]
+                  val piece = displayedState.board[r][c]
                   val isLight = (r + c) % 2 == 0
-                  val isSelected = selectedSquare == sq
-                  val isTarget = settings.showLegalMoves && (sq in targetSquares)
+                  val isSelected = !isReviewingPast && selectedSquare == sq
+                  val isTarget = !isReviewingPast && settings.showLegalMoves && (sq in targetSquares)
                   val isLastMove =
                     settings.highlightLastMove &&
-                      gameState.lastMove?.let { it.from == sq || it.to == sq } == true
+                      displayedState.lastMove?.let { it.from == sq || it.to == sq } == true
                   val isCheckedKing = settings.highlightCheck && (kingInCheckSquare == sq)
+                  val isWinningKing = winningKingSquare == sq
                   val isHintSquare =
-                    activeHint?.move?.let { it.from == sq || it.to == sq } == true
+                    !isReviewingPast && activeHint?.move?.let { it.from == sq || it.to == sq } == true
 
                   val bgColor =
                     when {
                       isCheckedKing -> checkTint
+                      isWinningKing -> winnerTint
                       isSelected -> selectedBorder.copy(alpha = 0.48f)
                       isLastMove -> if (isLight) lastLightSq else lastDarkSq
                       isLight -> lightSq
                       else -> darkSq
                     }
+
+                  val a11yDesc = buildString {
+                    append(sq.toAlgebraic())
+                    if (piece != null) {
+                      append(", ${if (piece.color == ChessColor.WHITE) "White" else "Black"} ${piece.type.name.lowercase()}")
+                    } else {
+                      append(", empty")
+                    }
+                    if (isSelected) append(", selected")
+                    if (isTarget) append(if (piece != null) ", legal capture" else ", legal move")
+                    if (isCheckedKing) append(if (isTrueCheckmate) ", checkmate" else ", in check")
+                    if (isWinningKing) append(", winner")
+                  }
 
                   Box(
                     modifier =
@@ -704,6 +950,7 @@ fun ServerHubChessScreen(
                             else -> Modifier
                           }
                         )
+                        .semantics { contentDescription = a11yDesc }
                         .clickable { handleSquareTap(sq) }
                         .testTag("chess_sq_${r}_${c}"),
                     contentAlignment = Alignment.Center,
@@ -731,6 +978,19 @@ fun ServerHubChessScreen(
                         )
                       }
                     }
+                    if (isWinningKing) {
+                      KingOutcomePill(
+                        label = "Winner",
+                        accent = Color(0xFF15803D),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 1.dp),
+                      )
+                    } else if (isTrueCheckmate && isCheckedKing) {
+                      KingOutcomePill(
+                        label = "Mate",
+                        accent = Color(0xFFB91C1C),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 1.dp),
+                      )
+                    }
                   }
                 }
               }
@@ -738,10 +998,10 @@ fun ServerHubChessScreen(
 
             if (settings.showCoordinates) {
               Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
-                Spacer(modifier = Modifier.width(18.dp))
+                Spacer(modifier = Modifier.width(16.dp))
                 for (dc in 0..7) {
                   val c = if (isFlipped) 7 - dc else dc
                   val fileLabel = ('a'.code + c).toChar().toString()
@@ -759,16 +1019,18 @@ fun ServerHubChessScreen(
           }
         }
 
-        // Bottom captured pieces + optional clock
-        CapturedPiecesStrip(
-          label = botLabel,
-          symbols = botCaptured.joinToString(" ") { it.symbol },
-          clockSeconds = if (settings.timeControl.initialSeconds > 0) botClock else null,
+        // Bottom player bar
+        PlayerBarStrip(
+          name = botName,
+          isBot = botIsAi,
+          symbols = botCaptured.joinToString("") { it.symbol },
+          materialAdvantage = botAdv,
+          clockSeconds = if (settings.timeControl.initialSeconds > 0) botClockSec else null,
           clockActive = botClockActive,
           clockTag = "chess_bottom_clock",
         )
 
-        // Move History strip (SAN)
+        // Move History strip (SAN) — tap any move to review position without mutating live game
         if (gameState.moveHistorySan.isNotEmpty()) {
           Surface(
             modifier = Modifier.fillMaxWidth().testTag("chess_move_history"),
@@ -780,8 +1042,8 @@ fun ServerHubChessScreen(
               modifier =
                 Modifier.fillMaxWidth()
                   .horizontalScroll(rememberScrollState())
-                  .padding(horizontal = 10.dp, vertical = 7.dp),
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  .padding(horizontal = 8.dp, vertical = 2.dp),
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
               val hist = gameState.moveHistorySan
@@ -790,26 +1052,37 @@ fun ServerHubChessScreen(
                 val wSan = hist[i]
                 val bSan = hist.getOrNull(i + 1)
                 val pairText = if (bSan != null) "$moveNum. $wSan $bSan" else "$moveNum. $wSan"
+                val isSelectedPair =
+                  reviewIndex?.let { it == i || it == i + 1 }
+                    ?: (i + 1 >= hist.lastIndex)
                 Text(
                   text = pairText,
                   style = MaterialTheme.typography.labelSmall,
                   fontFamily = FontFamily.Monospace,
                   color =
-                    if (i + 1 >= hist.lastIndex) MaterialTheme.colorScheme.primary
+                    if (isSelectedPair) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant,
-                  fontWeight = if (i + 1 >= hist.lastIndex) FontWeight.Bold else FontWeight.Normal,
+                  fontWeight = if (isSelectedPair) FontWeight.Bold else FontWeight.Normal,
+                  modifier =
+                    Modifier.heightIn(min = 48.dp)
+                      .clip(RoundedCornerShape(6.dp))
+                      .clickable {
+                        reviewIndex = if (i + 1 < history.size) i + 1 else if (i < history.size) i else null
+                      }
+                      .padding(horizontal = 6.dp, vertical = 14.dp),
                 )
               }
             }
           }
         }
 
+        // Primary action controls
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           OutlinedButton(
-            onClick = { resetGame() },
+            onClick = { requestResetGame() },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("chess_new_game_button"),
             shape = RoundedCornerShape(12.dp),
           ) {
@@ -817,18 +1090,94 @@ fun ServerHubChessScreen(
             Spacer(modifier = Modifier.width(6.dp))
             Text("New Game")
           }
+          if (!isGameEnded && gameState.uciHistory.isNotEmpty()) {
+            OutlinedButton(
+              onClick = { showResignDialog = true },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("chess_resign_button"),
+              shape = RoundedCornerShape(12.dp),
+            ) {
+              Icon(imageVector = Icons.Outlined.Flag, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(modifier = Modifier.width(6.dp))
+              Text("Resign")
+            }
+          }
+          if (!isGameEnded && mode == ChessGameMode.PASS_AND_PLAY && gameState.uciHistory.isNotEmpty()) {
+            OutlinedButton(
+              onClick = {
+                cancelInFlightWork()
+                drawAgreed = true
+              },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("chess_draw_button"),
+              shape = RoundedCornerShape(12.dp),
+            ) {
+              Icon(imageVector = Icons.Outlined.Handshake, contentDescription = "Agree draw", modifier = Modifier.size(18.dp))
+            }
+          }
           OutlinedButton(
             onClick = { showSettingsSheet = true },
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("chess_open_settings_button"),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("chess_open_settings_button"),
             shape = RoundedCornerShape(12.dp),
           ) {
-            Icon(imageVector = Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Settings")
+            Icon(imageVector = Icons.Outlined.Settings, contentDescription = "Settings", modifier = Modifier.size(18.dp))
           }
         }
       }
     }
+  }
+
+  pendingResetMode?.let { targetMode ->
+    AlertDialog(
+      onDismissRequest = { pendingResetMode = null },
+      title = { Text("Discard active game?") },
+      text = { Text("Starting a new game or switching modes will end your current match.") },
+      confirmButton = {
+        TextButton(
+          onClick = { resetGame(targetMode) },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("chess_discard_confirm_btn"),
+        ) {
+          Text("New Game", fontWeight = FontWeight.Bold)
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { pendingResetMode = null },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("chess_discard_cancel_btn"),
+        ) {
+          Text("Keep Playing")
+        }
+      },
+    )
+  }
+
+  if (showResignDialog) {
+    val resignLabel =
+      if (mode == ChessGameMode.VS_AI) "Resign this match against the AI?"
+      else "Resign for ${if (gameState.turn == ChessColor.WHITE) "White" else "Black"}?"
+    AlertDialog(
+      onDismissRequest = { showResignDialog = false },
+      title = { Text("Resign Game") },
+      text = { Text(resignLabel) },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showResignDialog = false
+            cancelInFlightWork()
+            resignedSide = if (mode == ChessGameMode.VS_AI) humanColor else gameState.turn
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("chess_resign_confirm_btn"),
+        ) {
+          Text("Resign", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showResignDialog = false },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("chess_resign_cancel_btn"),
+        ) {
+          Text("Cancel")
+        }
+      },
+    )
   }
 
   if (showSettingsSheet) {
@@ -839,11 +1188,8 @@ fun ServerHubChessScreen(
         chessPrefs.save(updated)
         if (restartNeeded) {
           resetGame(mode, updated)
-        } else {
-          // Live orientation update when toggling auto-flip
-          if (mode == ChessGameMode.VS_AI && humanColor == ChessColor.BLACK) {
-            isFlipped = updated.autoFlipBlack
-          }
+        } else if (mode == ChessGameMode.VS_AI && humanColor == ChessColor.BLACK) {
+          isFlipped = updated.autoFlipBlack
         }
       },
       onDismiss = { showSettingsSheet = false },
@@ -853,11 +1199,30 @@ fun ServerHubChessScreen(
   if (showEndGameDialog) {
     val totalGames = wins + losses + draws
     val winRate = if (totalGames > 0) (wins * 100) / totalGames else 0
-    val outcomeTitle = when {
-      flaggedWinner != null -> if (flaggedWinner == humanColor) "Victory by Time Out!" else "Time Out Defeat"
-      gameState.status == ChessGameStatus.CHECKMATE -> if (gameState.winner == humanColor) "Checkmate Victory!" else "Checkmate Defeat"
-      else -> "Game Drawn"
-    }
+    val outcomeTitle =
+      when {
+        timeoutDrawn -> "Draw (Insufficient Material)"
+        drawAgreed -> "Draw by Agreement"
+        resignedSide != null ->
+          if (mode == ChessGameMode.VS_AI) {
+            if (resignedSide == humanColor) "You Resigned" else "Opponent Resigned"
+          } else {
+            "${if (resignedSide == ChessColor.WHITE) "Black" else "White"} Wins by Resignation"
+          }
+        flaggedWinner != null ->
+          if (mode == ChessGameMode.VS_AI) {
+            if (flaggedWinner == humanColor) "Victory by Time Out!" else "Time Out Defeat"
+          } else {
+            "${if (flaggedWinner == ChessColor.WHITE) "White" else "Black"} Wins on Time"
+          }
+        gameState.status == ChessGameStatus.CHECKMATE ->
+          if (mode == ChessGameMode.VS_AI) {
+            if (gameState.winner == humanColor) "Checkmate Victory!" else "Checkmate Defeat"
+          } else {
+            "${if (gameState.winner == ChessColor.WHITE) "White" else "Black"} Wins by Checkmate"
+          }
+        else -> "Game Drawn"
+      }
     AlertDialog(
       onDismissRequest = { showEndGameDialog = false },
       title = { Text(outcomeTitle, fontWeight = FontWeight.Bold) },
@@ -865,8 +1230,13 @@ fun ServerHubChessScreen(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text("Opening: ${gameState.openingName}")
           Text("Total Moves: ${gameState.fullmoveNumber}")
-          androidx.compose.material3.HorizontalDivider()
-          Text("Match Record: ${wins} Wins \u2022 ${losses} Losses \u2022 ${draws} Draws ($winRate% Win Rate)", fontWeight = FontWeight.SemiBold)
+          if (mode == ChessGameMode.VS_AI) {
+            HorizontalDivider()
+            Text(
+              "vs AI Record: $wins Wins \u2022 $losses Losses \u2022 $draws Draws ($winRate% Win Rate)",
+              fontWeight = FontWeight.SemiBold,
+            )
+          }
         }
       },
       confirmButton = {
@@ -921,10 +1291,36 @@ fun ServerHubChessScreen(
       },
       confirmButton = {},
       dismissButton = {
-        TextButton(onClick = { pendingPromotion = null }) {
+        TextButton(
+          onClick = { pendingPromotion = null },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
           Text("Cancel")
         }
       },
+    )
+  }
+}
+
+@Composable
+private fun KingOutcomePill(
+  label: String,
+  accent: Color,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    modifier = modifier,
+    shape = RoundedCornerShape(999.dp),
+    color = Color.White,
+    shadowElevation = 2.dp,
+  ) {
+    Text(
+      text = label,
+      color = accent,
+      fontSize = 8.sp,
+      fontWeight = FontWeight.ExtraBold,
+      maxLines = 1,
+      modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
     )
   }
 }
@@ -944,7 +1340,6 @@ private fun ChessBoardPieceGlyph(
         else MaterialTheme.colorScheme.secondary,
     )
   } else {
-    // Solid crisp piece silhouettes with contrast shadows for wood/green/blue chessboards
     val solidGlyph = ChessPiece(piece.type, ChessColor.BLACK).symbol + "\uFE0E"
     val pieceColor = if (piece.color == ChessColor.WHITE) Color(0xFFFFFDF5) else Color(0xFF151821)
     val shadowColor = if (piece.color == ChessColor.WHITE) Color(0xCC000000) else Color(0x55FFFFFF)
@@ -962,13 +1357,16 @@ private fun ChessBoardPieceGlyph(
 }
 
 @Composable
-private fun CapturedPiecesStrip(
-  label: String,
+private fun PlayerBarStrip(
+  name: String,
+  isBot: Boolean,
   symbols: String,
+  materialAdvantage: Int,
   clockSeconds: Int? = null,
   clockActive: Boolean = false,
   clockTag: String = "",
 ) {
+  val lowTime = clockSeconds != null && clockSeconds <= 20
   Surface(
     modifier = Modifier.fillMaxWidth(),
     shape = RoundedCornerShape(10.dp),
@@ -976,46 +1374,82 @@ private fun CapturedPiecesStrip(
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
   ) {
     Row(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-      Text(
-        text = label,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
-      Text(
-        text = symbols.ifBlank { "\u2014" },
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurface,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.weight(1f),
-      )
+      Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        modifier = Modifier.size(30.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = if (isBot) Icons.Outlined.SmartToy else Icons.Outlined.Person,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(18.dp),
+          )
+        }
+      }
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(
+          text = name,
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Text(
+            text = symbols.ifBlank { "\u2014" },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          if (materialAdvantage > 0) {
+            Text(
+              text = "+$materialAdvantage (est.)",
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+        }
+      }
       if (clockSeconds != null) {
+        val clockBg =
+          when {
+            lowTime && clockActive -> MaterialTheme.colorScheme.errorContainer
+            clockActive -> MaterialTheme.colorScheme.primaryContainer
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+          }
+        val clockFg =
+          when {
+            lowTime && clockActive -> MaterialTheme.colorScheme.error
+            clockActive -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurface
+          }
         Surface(
           shape = RoundedCornerShape(8.dp),
-          color =
-            if (clockActive) MaterialTheme.colorScheme.primaryContainer
-            else MaterialTheme.colorScheme.surfaceContainerHigh,
-          border =
-            BorderStroke(
-              1.dp,
-              if (clockActive) MaterialTheme.colorScheme.primary
-              else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
-            ),
+          color = clockBg,
+          border = BorderStroke(1.dp, if (clockActive) clockFg else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
           modifier = if (clockTag.isNotBlank()) Modifier.testTag(clockTag) else Modifier,
         ) {
           Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
           ) {
             Icon(
               imageVector = Icons.Outlined.Timer,
               contentDescription = null,
-              tint = if (clockActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+              tint = clockFg,
               modifier = Modifier.size(13.dp),
             )
             Text(
@@ -1023,13 +1457,33 @@ private fun CapturedPiecesStrip(
               style = MaterialTheme.typography.labelMedium,
               fontFamily = FontFamily.Monospace,
               fontWeight = FontWeight.Bold,
-              color = if (clockActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+              color = clockFg,
             )
           }
         }
       }
     }
   }
+}
+
+private fun computeMaterialPointsBalance(state: ChessState): Int {
+  var white = 0
+  var black = 0
+  for (r in 0..7) {
+    for (c in 0..7) {
+      val p = state.board[r][c] ?: continue
+      val pts =
+        when (p.type) {
+          ChessPieceType.PAWN -> 1
+          ChessPieceType.KNIGHT, ChessPieceType.BISHOP -> 3
+          ChessPieceType.ROOK -> 5
+          ChessPieceType.QUEEN -> 9
+          ChessPieceType.KING -> 0
+        }
+      if (p.color == ChessColor.WHITE) white += pts else black += pts
+    }
+  }
+  return white - black
 }
 
 private fun resolveHumanColor(choice: ChessColorChoice): ChessColor =

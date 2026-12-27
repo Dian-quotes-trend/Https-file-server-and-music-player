@@ -127,6 +127,7 @@ data class WaStatusItem(
   val id: String,
   val poster: String,
   val posterName: String,
+  val posterPhone: String = "",
   val fromMe: Boolean,
   val type: String,
   val text: String,
@@ -134,8 +135,14 @@ data class WaStatusItem(
   val mediaPath: String? = null,
   val mediaUrl: String? = null,
   val mimetype: String? = null,
+  val fileName: String? = null,
+  val mediaSizeBytes: Long = 0L,
   val durationSeconds: Int = 0,
-)
+  val isDownloadingMedia: Boolean = false,
+) {
+  val hasMediaType: Boolean
+    get() = type in setOf("image", "video", "gif", "audio", "voice", "sticker", "document", "video_note")
+}
 
 sealed interface WaQrState {
   data object Idle : WaQrState
@@ -278,24 +285,52 @@ internal object WhatsAppJsonParser {
     return out
   }
 
+  private fun optCleanString(o: JSONObject?, key: String): String {
+    if (o == null || !o.has(key) || o.isNull(key)) return ""
+    val value = o.optString(key, "").trim()
+    return if (value.equals("null", ignoreCase = true)) "" else value
+  }
+
   fun parseStatuses(body: String): List<WaStatusItem> {
     val arr = runCatching { JSONObject(body).optJSONArray("statuses") }.getOrNull() ?: return emptyList()
     val out = ArrayList<WaStatusItem>(arr.length())
     for (i in 0 until arr.length()) {
       val o = arr.optJSONObject(i) ?: continue
       val media = o.optJSONObject("media")
+      val poster = optCleanString(o, "poster").ifBlank { optCleanString(o, "from") }
+      val phoneFromJid =
+        if (poster.endsWith("@s.whatsapp.net")) poster.substringBefore("@").filter { it.isDigit() }
+        else ""
+      val posterPhone = optCleanString(o, "posterPhone").ifBlank { phoneFromJid }
+      val rawName =
+        optCleanString(o, "fromName")
+          .ifBlank { optCleanString(o, "posterName") }
+          .ifBlank { optCleanString(o, "pushName") }
+      val fromMe = o.optBoolean("fromMe", false)
+      val displaySender =
+        when {
+          fromMe -> "My Status"
+          rawName.isNotBlank() && !rawName.endsWith("@lid") -> rawName
+          posterPhone.isNotBlank() -> "+$posterPhone"
+          rawName.isNotBlank() -> rawName
+          poster.isNotBlank() -> poster
+          else -> "Unknown"
+        }
       out.add(
         WaStatusItem(
-          id = o.optString("id", ""),
-          poster = o.optString("poster", ""),
-          posterName = o.optString("fromName", o.optString("posterName", o.optString("poster", ""))),
-          fromMe = o.optBoolean("fromMe", false),
-          type = o.optString("type", "text"),
-          text = o.optString("text", ""),
+          id = optCleanString(o, "id"),
+          poster = poster,
+          posterName = displaySender,
+          posterPhone = posterPhone,
+          fromMe = fromMe,
+          type = optCleanString(o, "type").ifBlank { "text" },
+          text = optCleanString(o, "text"),
           timestamp = o.optLong("timestamp", 0L),
-          mediaPath = media?.optString("path", "")?.takeIf { it.isNotBlank() && it != "null" },
-          mediaUrl = media?.optString("url", "")?.takeIf { it.isNotBlank() && it != "null" },
-          mimetype = media?.optString("mimetype", "")?.takeIf { it.isNotBlank() && it != "null" },
+          mediaPath = optCleanString(media, "path").ifBlank { null },
+          mediaUrl = optCleanString(media, "url").ifBlank { null },
+          mimetype = optCleanString(media, "mimetype").ifBlank { null },
+          fileName = optCleanString(media, "fileName").ifBlank { null },
+          mediaSizeBytes = media?.optLong("size", 0L) ?: 0L,
           durationSeconds = media?.optInt("seconds", 0) ?: 0,
         )
       )

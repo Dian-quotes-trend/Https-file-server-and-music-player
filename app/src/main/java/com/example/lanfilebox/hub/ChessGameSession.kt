@@ -65,6 +65,8 @@ open class ChessGameManager {
       method == "POST" && cleanPath == "/api/games/chess/ai-move" -> triggerAiMove(queryParams, bodyParams)
       method == "POST" && cleanPath == "/api/games/chess/undo" -> undoMove()
       method == "POST" && cleanPath == "/api/games/chess/hint" -> requestHint()
+      method == "POST" && cleanPath == "/api/games/chess/resign" -> resignGame(queryParams, bodyParams)
+      method == "POST" && cleanPath == "/api/games/chess/draw" -> drawGame()
       method == "POST" && cleanPath == "/api/games/chess/settings" -> updateSettings(queryParams, bodyParams)
       else -> 404 to """{"ok":false,"error":"Unknown chess endpoint"}"""
     }
@@ -87,22 +89,33 @@ open class ChessGameManager {
     val humanRaw = bodyParams["humanStyle"] ?: queryParams["humanStyle"]
     val customFen = bodyParams["fen"] ?: queryParams["fen"]
 
+    val nextState =
+      if (!customFen.isNullOrBlank()) {
+        try {
+          ChessEngine.fromFen(customFen)
+        } catch (e: IllegalArgumentException) {
+          return 400 to JSONObject().put("ok", false).put("error", e.message ?: "Invalid FEN string").toString()
+        }
+      } else {
+        ChessEngine.initialState()
+      }
+
     synchronized(lock) {
       if (!modeRaw.isNullOrBlank()) mode = WebChessMode.fromId(modeRaw)
       if (!colorRaw.isNullOrBlank()) {
+        val cNorm = colorRaw.trim().lowercase()
         playerColor =
-          if (colorRaw.trim().lowercase().startsWith("b")) ChessColor.BLACK else ChessColor.WHITE
+          when {
+            cNorm == "random" -> if (kotlin.random.Random.nextBoolean()) ChessColor.WHITE else ChessColor.BLACK
+            cNorm.startsWith("b") -> ChessColor.BLACK
+            else -> ChessColor.WHITE
+          }
       }
       if (!diffRaw.isNullOrBlank()) difficulty = ChessDifficulty.fromId(diffRaw)
       if (!bookRaw.isNullOrBlank()) useOpeningBook = bookRaw != "0" && bookRaw != "false"
       if (!humanRaw.isNullOrBlank()) humanStyle = humanRaw != "0" && humanRaw != "false"
 
-      state =
-        if (!customFen.isNullOrBlank()) {
-          runCatching { ChessEngine.fromFen(customFen) }.getOrElse { ChessEngine.initialState() }
-        } else {
-          ChessEngine.initialState()
-        }
+      state = nextState
       undoStack.clear()
       openingName = OpeningBook.detectOpeningName(state)
       lastHint = null
@@ -137,8 +150,11 @@ open class ChessGameManager {
     val toAlg = (bodyParams["to"] ?: queryParams["to"])?.trim().orEmpty()
     val promoRaw = (bodyParams["promotion"] ?: queryParams["promotion"])?.trim()
 
-    if (fromAlg.isEmpty() || toAlg.isEmpty()) {
-      return 400 to """{"ok":false,"error":"Missing 'from' or 'to' square"}"""
+    if (ChessEngine.algebraicToSquare(fromAlg) == null || ChessEngine.algebraicToSquare(toAlg) == null) {
+      return 400 to """{"ok":false,"error":"Invalid 'from' or 'to' square notation"}"""
+    }
+    if (!promoRaw.isNullOrEmpty() && ChessEngine.parsePromotion(promoRaw) == null) {
+      return 400 to """{"ok":false,"error":"Invalid promotion piece (use q, r, b, or n)"}"""
     }
 
     synchronized(lock) {
@@ -303,12 +319,67 @@ open class ChessGameManager {
       )
 
     synchronized(lock) {
+      val json = buildStateJsonLocked()
       if (version == snapshotVersion) {
         lastHint = hintObj
+        json.put("hint", hintToJson(hintObj))
+      } else {
+        json.put("stale", true)
       }
-      val json = buildStateJsonLocked()
-      json.put("hint", hintToJson(hintObj))
       return 200 to json.toString()
+    }
+  }
+
+  fun resignGame(
+    queryParams: Map<String, String> = emptyMap(),
+    bodyParams: Map<String, String> = emptyMap(),
+  ): Pair<Int, String> {
+    synchronized(lock) {
+      if (isTerminal(state.status)) {
+        return 400 to """{"ok":false,"error":"Game has already ended"}"""
+      }
+      val sideRaw = (bodyParams["side"] ?: queryParams["side"])?.trim()?.lowercase()
+      val resigning =
+        when {
+          sideRaw == "b" || sideRaw == "black" -> ChessColor.BLACK
+          sideRaw == "w" || sideRaw == "white" -> ChessColor.WHITE
+          mode == WebChessMode.AI -> playerColor
+          else -> state.turn
+        }
+      val winner = resigning.opposite()
+      state = state.copy(
+        status = ChessGameStatus.CHECKMATE,
+        winner = winner,
+        drawReason = "${if (resigning == ChessColor.WHITE) "White" else "Black"} resigned",
+      )
+      lastHint = null
+      lastAiInfo = "${if (resigning == ChessColor.WHITE) "White" else "Black"} resigned"
+      version++
+      aiThinking.set(false)
+      val obj = buildStateJsonLocked()
+      obj.put("resigned", true)
+      return 200 to obj.toString()
+    }
+  }
+
+  fun drawGame(): Pair<Int, String> {
+    synchronized(lock) {
+      if (isTerminal(state.status)) {
+        return 400 to """{"ok":false,"error":"Game has already ended"}"""
+      }
+      if (mode == WebChessMode.AI) {
+        return 400 to """{"ok":false,"error":"Agreed draw is only available in Pass & Play or LAN mode"}"""
+      }
+      state = state.copy(
+        status = ChessGameStatus.DRAW,
+        winner = null,
+        drawReason = "Draw by agreement",
+      )
+      lastHint = null
+      lastAiInfo = "Draw agreed"
+      version++
+      aiThinking.set(false)
+      return 200 to buildStateJsonLocked().toString()
     }
   }
 

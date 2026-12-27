@@ -423,6 +423,30 @@ object ChessWebUiModule {
       padding: 5px;
     }
   }
+  @media (max-width: 390px) {
+    .chess-sq {
+      width: 34px;
+      height: 34px;
+    }
+    .chess-piece {
+      font-size: 22px;
+      line-height: 32px;
+    }
+    .chess-rank-lbl {
+      width: 14px;
+      font-size: 10px;
+    }
+  }
+  .chess-err-box {
+    background-color: #361318;
+    border: 1px solid #991b1b;
+    border-radius: 10px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    font-size: 12px;
+    color: #fecaca;
+    display: none;
+  }
 """
 
   val HTML: String =
@@ -486,6 +510,7 @@ object ChessWebUiModule {
               <div class="chess-btn-row">
                 <button type="button" class="btn btn-sm btn-slate" id="chessColorWhiteBtn">White</button>
                 <button type="button" class="btn btn-sm btn-slate" id="chessColorBlackBtn">Black</button>
+                <button type="button" class="btn btn-sm btn-slate" id="chessColorRandomBtn">Random</button>
               </div>
             </div>
 
@@ -495,9 +520,15 @@ object ChessWebUiModule {
                 <button type="button" class="btn btn-sm btn-blue" id="chessNewGameBtn">New Game</button>
                 <button type="button" class="btn btn-sm btn-slate" id="chessUndoBtn">Undo</button>
                 <button type="button" class="btn btn-sm btn-green" id="chessHintBtn">Hint</button>
+                <button type="button" class="btn btn-sm btn-slate" id="chessResignBtn">Resign</button>
+                <button type="button" class="btn btn-sm btn-slate" id="chessDrawBtn" style="display:none;">Draw</button>
                 <button type="button" class="btn btn-sm btn-slate" id="chessFlipBtn">Flip Board</button>
                 <button type="button" class="btn btn-sm btn-slate" id="chessSettingsBtn">Settings</button>
               </div>
+            </div>
+            <div class="chess-err-box" id="chessErrorBox">
+              <span id="chessErrorText"></span>
+              <button type="button" class="btn btn-sm btn-slate" id="chessRetryBtn" style="margin-left:8px;">Retry</button>
             </div>
 
             <div class="chess-settings-card" id="chessSettingsPanel" style="display:none;">
@@ -569,6 +600,7 @@ object ChessWebUiModule {
   var chessLastRenderedSig = "";
   var chessPendingPromo = null;
   var chessLanPollTimer = null;
+  var chessReqGen = 0;
   var chessPrefs = {
     theme: "slate",
     showCoords: true,
@@ -693,6 +725,46 @@ object ChessWebUiModule {
     if (hintBtn) {
       hintBtn.disabled = chessIsTerminal(data) || chessBusy || chessAiPending;
     }
+    var resignBtn = el("chessResignBtn");
+    if (resignBtn) {
+      resignBtn.disabled = chessIsTerminal(data) || chessBusy || chessAiPending;
+    }
+    var drawBtn = el("chessDrawBtn");
+    if (drawBtn) {
+      drawBtn.style.display = (data.mode === "ai") ? "none" : "inline-block";
+      drawBtn.disabled = chessIsTerminal(data) || chessBusy || chessAiPending;
+    }
+  }
+
+  function chessShowError(msg) {
+    var box = el("chessErrorBox");
+    var txt = el("chessErrorText");
+    if (box && txt) {
+      txt.innerHTML = escapeHtml(msg || "Connection error. Please retry.");
+      box.style.display = "block";
+    }
+  }
+
+  function chessClearError() {
+    var box = el("chessErrorBox");
+    if (box) { box.style.display = "none"; }
+  }
+
+  function chessParseErrMsg(resp, fallback) {
+    try {
+      var o = JSON.parse(resp);
+      if (o && o.error) { return String(o.error); }
+    } catch (e) {}
+    return fallback;
+  }
+
+  function chessConfirmDiscardIfActive() {
+    if (chessState && !chessIsTerminal(chessState) && chessState.moveHistorySan && chessState.moveHistorySan.length > 0) {
+      if (window.confirm) {
+        return window.confirm("Discard the active chess game and start a new one?");
+      }
+    }
+    return true;
   }
 
   function chessRenderStatus(data) {
@@ -924,14 +996,22 @@ object ChessWebUiModule {
   }
 
   function chessFetchState(forceRedraw) {
-    xhrRequest("GET", "/api/games/chess", null, null, function(text) {
+    var myGen = chessReqGen;
+    xhrRequest("GET", "/api/games/chess?_t=" + String(new Date().getTime()), null, null, function(text) {
+      if (myGen !== chessReqGen) { return; }
       try {
         var parsed = JSON.parse(text);
         if (parsed && parsed.ok !== false) {
+          chessClearError();
           chessApplyState(parsed, !!forceRedraw);
         }
-      } catch (e) {}
-    }, function() {});
+      } catch (e) {
+        chessShowError("Received an invalid response from the chess server.");
+      }
+    }, function(code, resp) {
+      if (myGen !== chessReqGen) { return; }
+      chessShowError(chessParseErrMsg(resp, "Unable to reach chess server (HTTP " + code + ")."));
+    });
   }
 
   function chessRequestAiMove(expectedVersion) {
@@ -940,7 +1020,9 @@ object ChessWebUiModule {
       window.clearTimeout(chessAiTimerId);
       chessAiTimerId = null;
     }
+    var myGen = chessReqGen;
     chessAiPending = true;
+    chessClearError();
     if (chessState) {
       chessRenderStatus(chessState);
       chessSyncControls(chessState);
@@ -948,15 +1030,18 @@ object ChessWebUiModule {
     var pauseMs = chessPrefs.thinkingPace ? 440 : 60;
     chessAiTimerId = window.setTimeout(function() {
       chessAiTimerId = null;
+      if (myGen !== chessReqGen) { chessAiPending = false; return; }
       var body = "version=" + encodeURIComponent(String(expectedVersion || "")) +
         "&useBook=" + (chessPrefs.useBook ? "1" : "0") +
         "&humanStyle=" + (chessPrefs.humanStyle ? "1" : "0");
       xhrRequest("POST", "/api/games/chess/ai-move", body,
         "application/x-www-form-urlencoded", function(text) {
+          if (myGen !== chessReqGen) { return; }
           chessAiPending = false;
           try {
             var parsed = JSON.parse(text);
             if (parsed && parsed.ok) {
+              chessClearError();
               chessSelectedSq = null;
               chessLegalTargets = {};
               chessApplyState(parsed, true);
@@ -964,14 +1049,18 @@ object ChessWebUiModule {
             }
           } catch (e) {}
           chessFetchState(true);
-        }, function() {
+        }, function(code, resp) {
+          if (myGen !== chessReqGen) { return; }
           chessAiPending = false;
+          chessShowError(chessParseErrMsg(resp, "AI move failed (HTTP " + code + ")."));
           chessFetchState(true);
         });
     }, pauseMs);
   }
 
   function chessNewGame(mode, playerColor, difficulty) {
+    chessReqGen += 1;
+    var myGen = chessReqGen;
     if (chessAiTimerId) {
       window.clearTimeout(chessAiTimerId);
       chessAiTimerId = null;
@@ -981,40 +1070,55 @@ object ChessWebUiModule {
     chessSelectedSq = null;
     chessLegalTargets = {};
     chessPendingPromo = null;
+    chessClearError();
     if (el("chessPromoModal")) { el("chessPromoModal").style.display = "none"; }
 
     var params = [];
     if (mode) { params.push("mode=" + encodeURIComponent(mode)); }
     if (playerColor) {
       params.push("playerColor=" + encodeURIComponent(playerColor));
-      chessFlipped = (playerColor === "b" && chessPrefs.autoFlip);
+      if (playerColor === "b") { chessFlipped = !!chessPrefs.autoFlip; }
+      else if (playerColor === "w") { chessFlipped = false; }
     }
     if (difficulty) { params.push("difficulty=" + encodeURIComponent(difficulty)); }
     params.push("useBook=" + (chessPrefs.useBook ? "1" : "0"));
     params.push("humanStyle=" + (chessPrefs.humanStyle ? "1" : "0"));
 
     xhrRequest("POST", "/api/games/chess/new", params.join("&"), "application/x-www-form-urlencoded", function(text) {
+      if (myGen !== chessReqGen) { return; }
       chessBusy = false;
       chessAiPending = false;
       try {
         var parsed = JSON.parse(text);
         if (parsed && parsed.ok) {
+          if (playerColor === "random" && chessPrefs.autoFlip) {
+            chessFlipped = (parsed.playerColor === "b");
+          }
           chessApplyState(parsed, true);
+          return;
         }
-      } catch (e) {}
-    }, function() {
+        chessShowError(chessParseErrMsg(text, "Could not start new game."));
+      } catch (e) {
+        chessShowError("Could not parse new game response.");
+      }
+    }, function(code, resp) {
+      if (myGen !== chessReqGen) { return; }
       chessBusy = false;
+      chessShowError(chessParseErrMsg(resp, "Failed to start new game (HTTP " + code + ")."));
     });
   }
 
   function chessSubmitMove(fromSq, toSq, promoCode) {
     if (chessBusy || chessAiPending) { return; }
+    var myGen = chessReqGen;
     chessBusy = true;
+    chessClearError();
     var body = "from=" + encodeURIComponent(fromSq) + "&to=" + encodeURIComponent(toSq);
     if (promoCode) {
       body += "&promotion=" + encodeURIComponent(promoCode);
     }
     xhrRequest("POST", "/api/games/chess/move", body, "application/x-www-form-urlencoded", function(text) {
+      if (myGen !== chessReqGen) { return; }
       chessBusy = false;
       chessSelectedSq = null;
       chessLegalTargets = {};
@@ -1024,10 +1128,13 @@ object ChessWebUiModule {
           chessApplyState(parsed, true);
           return;
         }
+        chessShowError(chessParseErrMsg(text, "Move rejected by server."));
       } catch (e) {}
       chessFetchState(true);
-    }, function() {
+    }, function(code, resp) {
+      if (myGen !== chessReqGen) { return; }
       chessBusy = false;
+      chessShowError(chessParseErrMsg(resp, "Move failed (HTTP " + code + ")."));
       chessFetchState(true);
     });
   }
@@ -1149,6 +1256,7 @@ object ChessWebUiModule {
 
     if (el("chessModeAiBtn")) {
       el("chessModeAiBtn").onclick = function() {
+        if (!chessConfirmDiscardIfActive()) { return; }
         var col = chessState ? chessState.playerColor : "w";
         var diff = chessState ? chessState.difficulty : "medium";
         chessNewGame("ai", col, diff);
@@ -1156,11 +1264,13 @@ object ChessWebUiModule {
     }
     if (el("chessModePassBtn")) {
       el("chessModePassBtn").onclick = function() {
+        if (!chessConfirmDiscardIfActive()) { return; }
         chessNewGame("pass", "w", null);
       };
     }
     if (el("chessModeLanBtn")) {
       el("chessModeLanBtn").onclick = function() {
+        if (!chessConfirmDiscardIfActive()) { return; }
         chessNewGame("lan", "w", null);
       };
     }
@@ -1206,12 +1316,70 @@ object ChessWebUiModule {
         chessNewGame("ai", "b", diff);
       };
     }
+    if (el("chessColorRandomBtn")) {
+      el("chessColorRandomBtn").onclick = function() {
+        if (!chessConfirmDiscardIfActive()) { return; }
+        var diff = chessState ? chessState.difficulty : "medium";
+        chessNewGame("ai", "random", diff);
+      };
+    }
     if (el("chessNewGameBtn")) {
       el("chessNewGameBtn").onclick = function() {
+        if (!chessConfirmDiscardIfActive()) { return; }
         var m = chessState ? chessState.mode : "ai";
         var col = chessState ? chessState.playerColor : "w";
         var diff = chessState ? chessState.difficulty : "medium";
         chessNewGame(m, col, diff);
+      };
+    }
+    if (el("chessResignBtn")) {
+      el("chessResignBtn").onclick = function() {
+        if (chessBusy || chessAiPending || !chessState || chessIsTerminal(chessState)) { return; }
+        if (window.confirm && !window.confirm("Resign the current game?")) { return; }
+        chessReqGen += 1;
+        var myGen = chessReqGen;
+        chessBusy = true;
+        xhrRequest("POST", "/api/games/chess/resign", "", "application/x-www-form-urlencoded", function(text) {
+          if (myGen !== chessReqGen) { return; }
+          chessBusy = false;
+          try {
+            var parsed = JSON.parse(text);
+            if (parsed && parsed.ok) { chessApplyState(parsed, true); return; }
+          } catch (e) {}
+          chessFetchState(true);
+        }, function(code, resp) {
+          if (myGen !== chessReqGen) { return; }
+          chessBusy = false;
+          chessShowError(chessParseErrMsg(resp, "Resign failed (HTTP " + code + ")."));
+        });
+      };
+    }
+    if (el("chessDrawBtn")) {
+      el("chessDrawBtn").onclick = function() {
+        if (chessBusy || chessAiPending || !chessState || chessIsTerminal(chessState)) { return; }
+        if (window.confirm && !window.confirm("Agree to a draw?")) { return; }
+        chessReqGen += 1;
+        var myGen = chessReqGen;
+        chessBusy = true;
+        xhrRequest("POST", "/api/games/chess/draw", "", "application/x-www-form-urlencoded", function(text) {
+          if (myGen !== chessReqGen) { return; }
+          chessBusy = false;
+          try {
+            var parsed = JSON.parse(text);
+            if (parsed && parsed.ok) { chessApplyState(parsed, true); return; }
+          } catch (e) {}
+          chessFetchState(true);
+        }, function(code, resp) {
+          if (myGen !== chessReqGen) { return; }
+          chessBusy = false;
+          chessShowError(chessParseErrMsg(resp, "Draw request failed (HTTP " + code + ")."));
+        });
+      };
+    }
+    if (el("chessRetryBtn")) {
+      el("chessRetryBtn").onclick = function() {
+        chessClearError();
+        chessFetchState(true);
       };
     }
     if (el("chessUndoBtn")) {
@@ -1221,8 +1389,11 @@ object ChessWebUiModule {
           window.clearTimeout(chessAiTimerId);
           chessAiTimerId = null;
         }
+        chessReqGen += 1;
+        var myGen = chessReqGen;
         chessBusy = true;
         xhrRequest("POST", "/api/games/chess/undo", "", "application/x-www-form-urlencoded", function(text) {
+          if (myGen !== chessReqGen) { return; }
           chessBusy = false;
           chessSelectedSq = null;
           chessLegalTargets = {};
@@ -1234,16 +1405,21 @@ object ChessWebUiModule {
             }
           } catch (e) {}
           chessFetchState(true);
-        }, function() {
+        }, function(code, resp) {
+          if (myGen !== chessReqGen) { return; }
           chessBusy = false;
+          chessShowError(chessParseErrMsg(resp, "Undo failed (HTTP " + code + ")."));
         });
       };
     }
     if (el("chessHintBtn")) {
       el("chessHintBtn").onclick = function() {
         if (chessBusy || chessAiPending) { return; }
+        chessReqGen += 1;
+        var myGen = chessReqGen;
         chessBusy = true;
         xhrRequest("POST", "/api/games/chess/hint", "", "application/x-www-form-urlencoded", function(text) {
+          if (myGen !== chessReqGen) { return; }
           chessBusy = false;
           try {
             var parsed = JSON.parse(text);
@@ -1251,8 +1427,10 @@ object ChessWebUiModule {
               chessApplyState(parsed, true);
             }
           } catch (e) {}
-        }, function() {
+        }, function(code, resp) {
+          if (myGen !== chessReqGen) { return; }
           chessBusy = false;
+          chessShowError(chessParseErrMsg(resp, "Hint request failed (HTTP " + code + ")."));
         });
       };
     }

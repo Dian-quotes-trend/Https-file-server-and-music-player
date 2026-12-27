@@ -2229,7 +2229,7 @@ object WhatsAppWebUiModule {
                 <table class="wmd-table">
                   <tr><td>Personal chats only (no groups/channels)</td><td><strong style="color:#008069;">Enabled</strong></td></tr>
                   <tr><td>Full history synchronization</td><td><strong style="color:#008069;">Enabled</strong></td></tr>
-                  <tr><td>Auto-download incoming media</td><td><strong style="color:#008069;">Enabled</strong></td></tr>
+                  <tr><td>Auto-download incoming media</td><td><strong>Disabled (on-demand only)</strong></td></tr>
                   <tr><td>View-once auto-save</td><td><strong>Disabled</strong></td></tr>
                   <tr><td>Auto-view statuses</td><td><strong>Disabled</strong></td></tr>
                   <tr><td>Auto-download statuses</td><td><strong>Disabled</strong></td></tr>
@@ -2298,6 +2298,7 @@ object WhatsAppWebUiModule {
   var wmdBackStackDepth = 0;
   var wmdIgnorePop = false;
   var wmdChatsCache = [];
+  var wmdChatsOffline = false;
   var wmdMessagesCache = {};
   var wmdHiddenNodes = [];
   var wmdLastEngineInfo = null;
@@ -3195,22 +3196,36 @@ object WhatsAppWebUiModule {
   }
 
   function wmdPollEvents() {
-    xhrRequest("GET", "/api/wa/events?since=" + String(wmdLastSeq), null, null, function(text) {
+    var bust = String(new Date().getTime());
+    xhrRequest("GET", "/api/wa/events?since=" + String(wmdLastSeq) + "&_t=" + bust, null, null, function(text) {
       var d = null;
       try { d = JSON.parse(text); } catch (e) {}
       if (!d || !wmdIsArray(d.events)) { return; }
-      if (d.latestSeq && d.latestSeq > wmdLastSeq) { wmdLastSeq = d.latestSeq; }
-      var i, ev;
       var reloadMsgs = false;
       var reloadChats = false;
       var reloadStatuses = false;
+      if (typeof d.latestSeq === "number") {
+        if (d.latestSeq < wmdLastSeq) {
+          // Host app or server restarted and reset the in-memory sequence counter.
+          wmdLastSeq = 0;
+          reloadChats = true;
+          reloadMsgs = true;
+          reloadStatuses = true;
+        } else if (d.latestSeq > wmdLastSeq) {
+          wmdLastSeq = d.latestSeq;
+        }
+      }
+      var i, ev;
       if (d.events.length > 0) {
         for (i = 0; i < d.events.length; i++) {
           ev = d.events[i] && d.events[i].event ? wmdText(d.events[i].event, "") : "";
-          if (ev === "open") {
-            wmdClearQrBox("");
-            wmdToast("WhatsApp connected!", "ok");
+          if (ev === "open" || ev === "sse-reconnected") {
+            if (ev === "open") {
+              wmdClearQrBox("");
+              wmdToast("WhatsApp connected!", "ok");
+            }
             reloadChats = true;
+            reloadMsgs = true;
           } else if (ev === "qr") {
             if (el("wmdPairTabQrBox") && el("wmdPairTabQrBox").style.display === "block" && wmdActivePage === "pair") {
               wmdFetchQrInto("wmdPairTabQrBox");
@@ -3231,6 +3246,11 @@ object WhatsAppWebUiModule {
             reloadStatuses = true;
           }
         }
+        wmdLoadInfo();
+        if (reloadChats) { wmdLoadChats(); }
+        if (reloadMsgs && wmdActiveChatJid && wmdActivePage === "messages") { wmdLoadMessages(wmdActiveChatJid, false); }
+        if (reloadStatuses && wmdActivePage === "statuses") { wmdLoadStatuses(); }
+      } else if (reloadChats || reloadMsgs || reloadStatuses) {
         wmdLoadInfo();
         if (reloadChats) { wmdLoadChats(); }
         if (reloadMsgs && wmdActiveChatJid && wmdActivePage === "messages") { wmdLoadMessages(wmdActiveChatJid, false); }
@@ -3327,7 +3347,8 @@ object WhatsAppWebUiModule {
       html += '<div class="wmd-chat-bot-r">' + (unread > 0 ? ('<span class="wmd-unread-badge">' + String(unread > 99 ? "99+" : unread) + '</span>') : '') + '</div></div>';
       html += '</div></div>';
     }
-    wrap.innerHTML = count > 0 ? html : '<div style="padding:26px 16px;font-size:13px;color:#667781;text-align:center;">No conversations available yet.</div>';
+    var offlineBanner = wmdChatsOffline ? '<div style="padding:7px 12px;margin:6px 8px;background:#fff7e6;border:1px solid #f0d399;border-radius:6px;font-size:12px;color:#7a4f01;">Offline cache &mdash; showing last synced chats.</div>' : '';
+    wrap.innerHTML = offlineBanner + (count > 0 ? html : '<div style="padding:26px 16px;font-size:13px;color:#667781;text-align:center;">No conversations available yet.</div>');
     var rows = wrap.getElementsByTagName("div");
     for (i = 0; i < rows.length; i++) {
       var jidAttr = rows[i].getAttribute("data-wa-chat");
@@ -3439,14 +3460,16 @@ object WhatsAppWebUiModule {
   }
 
   function wmdLoadChats() {
-    xhrRequest("GET", "/api/wa/chats?limit=100", null, null, function(text) {
+    xhrRequest("GET", "/api/wa/chats?limit=100&_t=" + String(new Date().getTime()), null, null, function(text) {
       var d = null;
       try { d = JSON.parse(text); } catch (e) {}
       wmdChatsCache = (d && wmdIsArray(d.chats)) ? d.chats : [];
+      wmdChatsOffline = !!(d && d.offline);
       wmdUpdateUnreadBadges();
       wmdRenderChats(el("wmdChatSearchInput") ? el("wmdChatSearchInput").value : "");
     }, function(code, resp) {
       wmdChatsCache = [];
+      wmdChatsOffline = false;
       wmdUpdateUnreadBadges();
       var wrap = el("wmdChatListWrap");
       if (!wrap) { return; }
@@ -3575,7 +3598,7 @@ object WhatsAppWebUiModule {
     var bodyEl = el("wmdThreadBody");
     if (!bodyEl || !jid) { return; }
     var nearBottom = forceScroll || (wmdCurrentThreadLoadedJid !== jid) || (bodyEl.scrollHeight - bodyEl.scrollTop - bodyEl.clientHeight < 120);
-    xhrRequest("GET", "/api/wa/chats/" + encodeURIComponent(jid) + "/messages?limit=80", null, null, function(text) {
+    xhrRequest("GET", "/api/wa/chats/" + encodeURIComponent(jid) + "/messages?limit=80&_t=" + String(new Date().getTime()), null, null, function(text) {
       if (wmdActiveChatJid !== jid) { return; }
       wmdCurrentThreadLoadedJid = jid;
       var d = null;
@@ -3587,11 +3610,12 @@ object WhatsAppWebUiModule {
         if (list[i] && list[i].id) { msgMap[list[i].id] = list[i]; }
       }
       wmdMessagesCache = msgMap;
+      var offlineMsgBanner = (d && d.offline) ? '<div style="padding:7px 12px;margin:0 0 10px 0;background:#fff7e6;border:1px solid #f0d399;border-radius:6px;font-size:12px;color:#7a4f01;text-align:center;">Offline cache &mdash; showing last synced messages.</div>' : '';
       if (!list.length) {
-        bodyEl.innerHTML = '<div class="wmd-empty-bot-card"><div class="wmd-empty-bot-title">No messages yet</div><div class="wmd-empty-bot-sub">Send a message below to start this conversation.</div></div>';
+        bodyEl.innerHTML = offlineMsgBanner + '<div class="wmd-empty-bot-card"><div class="wmd-empty-bot-title">No messages yet</div><div class="wmd-empty-bot-sub">Send a message below to start this conversation.</div></div>';
         return;
       }
-      var html = "";
+      var html = offlineMsgBanner;
       var lastDateKey = "";
       var shownCount = 0;
       for (i = 0; i < list.length; i++) {
@@ -3752,26 +3776,66 @@ object WhatsAppWebUiModule {
         return;
       }
       var html = "";
+      if (d && d.offline) {
+        html += '<div class="wmd-card" style="padding:8px 12px;margin-bottom:8px;background:#fff7e6;border:1px solid #f0d399;font-size:12px;color:#7a4f01;">Offline cache &mdash; showing last synced statuses.</div>';
+      }
       var i;
       for (i = 0; i < list.length; i++) {
         var s = list[i] || {};
-        var poster = s.fromMe ? "My Status" : wmdText(s.fromName, wmdText(s.posterName, wmdText(s.poster, "Contact")));
+        var rawPoster = wmdText(s.poster, wmdText(s.from, ""));
+        var phoneStr = wmdText(s.posterPhone, "");
+        if (!phoneStr && rawPoster && rawPoster.indexOf("@s.whatsapp.net") > 0) {
+          phoneStr = rawPoster.split("@")[0].replace(/[^0-9]/g, "");
+        }
+        var rawName = wmdText(s.fromName, wmdText(s.posterName, ""));
+        if (rawName === "null") { rawName = ""; }
+        var poster;
+        if (s.fromMe) {
+          poster = "My Status";
+        } else if (rawName && rawName.indexOf("@lid") < 0) {
+          poster = rawName;
+        } else if (phoneStr) {
+          poster = "+" + phoneStr;
+        } else if (rawName) {
+          poster = rawName;
+        } else if (rawPoster) {
+          poster = rawPoster;
+        } else {
+          poster = "Unknown Contact";
+        }
         var med = (s.media && typeof s.media === "object") ? s.media : {};
         var rel = wmdText(med.url, "") || wmdText(med.path, "");
         var src = wmdMediaUrl(rel, false);
         var dl = wmdMediaUrl(rel, true);
         var stType = wmdText(s.type, "text");
         var stText = wmdText(s.text, "");
+        var stSize = med.size ? Number(med.size) : 0;
+        var sizeTxt = "";
+        if (stSize >= 1048576) { sizeTxt = (Math.round((stSize / 1048576) * 10) / 10) + " MB"; }
+        else if (stSize > 0) { sizeTxt = Math.max(1, Math.round(stSize / 1024)) + " KB"; }
+        var isMedia = (stType === "image" || stType === "video" || stType === "audio" || stType === "voice" || stType === "gif" || stType === "sticker" || stType === "document" || stType === "video_note");
         html += '<div class="wmd-card">';
-        html += '<div><strong>' + escapeHtml(poster) + '</strong> <span style="font-size:11px;color:#667781;">&middot; ' + escapeHtml(wmdFormatTime(s.timestamp)) + '</span></div>';
-        if (src && stType === "image") {
+        html += '<div><strong>' + escapeHtml(poster) + '</strong>';
+        if (!s.fromMe && phoneStr && poster.indexOf(phoneStr) < 0) {
+          html += ' <span style="font-size:11px;color:#54656f;font-family:monospace;">(+' + escapeHtml(phoneStr) + ')</span>';
+        }
+        html += ' <span style="font-size:11px;color:#667781;">&middot; ' + escapeHtml(wmdFormatTime(s.timestamp)) + '</span></div>';
+        if (isMedia) {
+          var badgeText = stType.replace("_", " ").toUpperCase();
+          if (sizeTxt) { badgeText += " &middot; " + escapeHtml(sizeTxt); }
+          if (src) { badgeText += " &middot; Saved"; }
+          html += '<div style="margin-top:6px;"><span style="display:inline-block;padding:2px 7px;border-radius:6px;background:#f0f2f5;border:1px solid #d9dfe5;font-size:11px;color:#54656f;">' + badgeText + '</span></div>';
+        }
+        if (src && (stType === "image" || stType === "sticker")) {
           html += '<div style="margin-top:8px;"><img class="wmd-media-img" src="' + escapeAttr(src) + '" alt="Status image" data-wa-lightbox="' + escapeAttr(src) + '" data-wa-dl="' + escapeAttr(dl) + '" data-wa-cap="' + escapeAttr(stText) + '"></div>';
-        } else if (src && (stType === "video" || stType === "gif")) {
+        } else if (src && (stType === "video" || stType === "gif" || stType === "video_note")) {
           html += '<div style="margin-top:8px;"><video class="wmd-media-video" controls playsinline preload="metadata" src="' + escapeAttr(src) + '"></video></div>';
         } else if (src && (stType === "audio" || stType === "voice")) {
           html += '<div style="margin-top:8px;"><audio class="wmd-media-audio" controls preload="metadata" src="' + escapeAttr(src) + '"></audio></div>';
-        } else if (!src && (stType === "image" || stType === "video" || stType === "audio" || stType === "voice" || stType === "gif")) {
-          html += '<div style="margin-top:8px;"><button type="button" class="wmd-btn" data-wa-st-dl="' + escapeAttr(s.id) + '" data-wa-st-poster="' + escapeAttr(wmdText(s.poster, "")) + '">Fetch ' + escapeHtml(stType) + '</button></div>';
+        } else if (src && stType === "document") {
+          html += '<div style="margin-top:8px;"><span style="font-size:13px;color:#3b4a54;">' + escapeHtml(wmdText(med.fileName, "Document")) + '</span></div>';
+        } else if (!src && isMedia) {
+          html += '<div style="margin-top:8px;"><button type="button" class="wmd-btn" data-wa-st-dl="' + escapeAttr(s.id) + '" data-wa-st-poster="' + escapeAttr(rawPoster) + '">Fetch ' + escapeHtml(stType.replace("_", " ")) + (sizeTxt ? ' (' + escapeHtml(sizeTxt) + ')' : '') + '</button></div>';
         }
         if (stText) {
           html += '<div style="margin-top:6px;font-size:14px;color:#3b4a54;">' + escapeHtml(stText) + '</div>';
@@ -3779,7 +3843,7 @@ object WhatsAppWebUiModule {
         html += '<div style="margin-top:8px;">';
         if (dl) { html += '<a class="wmd-media-link" href="' + escapeAttr(dl) + '" target="_blank">Download</a>'; }
         if (!s.fromMe) {
-          html += '<button type="button" class="wmd-btn" style="padding:4px 10px;min-height:32px;font-size:12px;" data-wa-st-view="' + escapeAttr(s.id) + '" data-wa-st-poster="' + escapeAttr(wmdText(s.poster, "")) + '">Mark Viewed</button>';
+          html += '<button type="button" class="wmd-btn" style="padding:4px 10px;min-height:32px;font-size:12px;" data-wa-st-view="' + escapeAttr(s.id) + '" data-wa-st-poster="' + escapeAttr(rawPoster) + '">Mark Viewed</button>';
         } else {
           html += '<button type="button" class="wmd-btn wmd-btn-danger" style="padding:4px 10px;min-height:32px;font-size:12px;" data-wa-st-del="' + escapeAttr(s.id) + '">Delete</button>';
         }
@@ -4211,6 +4275,7 @@ object WhatsAppWebUiModule {
       wmdEngineAction(this, "/api/wa/logout", "Logged out of WhatsApp.", "Log out failed.", '{"confirm":true}', function() {
         wmdActiveChatJid = "";
         wmdChatsCache = [];
+        wmdChatsOffline = false;
         wmdUpdateUnreadBadges();
       });
     };

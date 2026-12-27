@@ -139,11 +139,11 @@ object WhatsAppApiClient {
   }
 
   fun streamMediaTo(context: Context, mediaRelPath: String, out: OutputStream): Pair<Int, String> {
-    val cleanRel = mediaRelPath.trimStart('/')
-    if (cleanRel.contains("..")) return 403 to "application/octet-stream"
+    val decodedParts = WhatsAppOfflineStore.decodeAndValidateMediaSegments(mediaRelPath)
+      ?: return 403 to "application/octet-stream"
+    val decodedRel = decodedParts.joinToString("/")
     val encoded =
-      cleanRel.split('/').joinToString("/") { seg ->
-        val decoded = runCatching { java.net.URLDecoder.decode(seg.replace("+", "%2B"), "UTF-8") }.getOrDefault(seg)
+      decodedParts.joinToString("/") { decoded ->
         URLEncoder.encode(decoded, "UTF-8").replace("+", "%20")
       }
     val fullUrl = "${WhatsAppKeystoreManager.baseUrl(context)}/v1/media/$encoded"
@@ -168,9 +168,41 @@ object WhatsAppApiClient {
           }
           out.flush()
         }
+        return code to ctype
+      }
+      if (code == 404 || code == 503) {
+        val offlineFile = WhatsAppOfflineStore.resolveOfflineMediaFile(context, decodedRel)
+        if (offlineFile != null) {
+          offlineFile.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+              val n = input.read(buf)
+              if (n < 0) break
+              out.write(buf, 0, n)
+            }
+            out.flush()
+          }
+          return 200 to WhatsAppOfflineStore.guessMimeType(offlineFile)
+        }
       }
       code to ctype
     } catch (_: Exception) {
+      val offlineFile = WhatsAppOfflineStore.resolveOfflineMediaFile(context, decodedRel)
+      if (offlineFile != null) {
+        runCatching {
+          offlineFile.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+              val n = input.read(buf)
+              if (n < 0) break
+              out.write(buf, 0, n)
+            }
+            out.flush()
+          }
+        }.onSuccess {
+          return 200 to WhatsAppOfflineStore.guessMimeType(offlineFile)
+        }
+      }
       503 to "application/json; charset=utf-8"
     } finally {
       runCatching { conn?.disconnect() }
@@ -352,9 +384,16 @@ object WhatsAppApiClient {
   fun resumeEngine(context: Context): Pair<Int, String> =
     requestJson(context, "POST", "/__android/resume", "{}")
 
+  fun recoverEngine(context: Context): Pair<Int, String> =
+    requestJson(context, "POST", "/__android/recover", "{}", readTimeoutMs = 20_000)
+
+  private fun isOfflineResponse(code: Int, body: String): Boolean =
+    code == 503 && body.contains("ENGINE_OFFLINE")
+
   fun logout(context: Context): Pair<Int, String> {
     val res = requestJson(context, "POST", "/v1/logout", JSONObject().put("confirm", true).toString())
     if (res.first in 200..299) {
+      WhatsAppOfflineStore.clearAll(context)
       updateEngineState {
         it.copy(
           connectionState = "logged_out",
@@ -375,7 +414,13 @@ object WhatsAppApiClient {
     if (savedOnly != null) params.add("saved=$savedOnly")
     params.add("limit=$limit")
     params.add("offset=$offset")
-    return requestJson(context, "GET", "/v1/contacts?${params.joinToString("&")}")
+    val res = requestJson(context, "GET", "/v1/contacts?${params.joinToString("&")}")
+    if (res.first in 200..299 && search.isBlank() && savedOnly == null && offset == 0) {
+      WhatsAppOfflineStore.saveContacts(context, res.second)
+    } else if (isOfflineResponse(res.first, res.second)) {
+      WhatsAppOfflineStore.loadContactsJson(context, search, savedOnly, limit, offset)?.let { return 200 to it }
+    }
+    return res
   }
 
   fun getContact(context: Context, jid: String, picture: Boolean = false): Pair<Int, String> {
@@ -392,9 +437,23 @@ object WhatsAppApiClient {
   fun listChats(context: Context, limit: Int = 100, offset: Int = 0): Pair<Int, String> {
     val res = requestJson(context, "GET", "/v1/chats?limit=$limit&offset=$offset")
     if (res.first in 200..299) {
+      if (offset == 0) {
+        WhatsAppOfflineStore.saveChats(context, res.second)
+      }
       runCatching {
         val total = JSONObject(res.second).optInt("total", 0)
         updateEngineState { it.copy(chatsTotal = total) }
+      }
+      return res
+    }
+    if (isOfflineResponse(res.first, res.second)) {
+      val cached = WhatsAppOfflineStore.loadChatsJson(context, limit, offset)
+      if (cached != null) {
+        runCatching {
+          val total = JSONObject(cached).optInt("total", 0)
+          updateEngineState { it.copy(chatsTotal = total) }
+        }
+        return 200 to cached
       }
     }
     return res
@@ -403,7 +462,15 @@ object WhatsAppApiClient {
   fun listMessages(context: Context, jid: String, limit: Int = 50, before: String? = null): Pair<Int, String> {
     val enc = URLEncoder.encode(jid, "UTF-8")
     val beforeQ = if (!before.isNullOrBlank()) "&before=${URLEncoder.encode(before, "UTF-8")}" else ""
-    return requestJson(context, "GET", "/v1/chats/$enc/messages?limit=$limit$beforeQ")
+    val res = requestJson(context, "GET", "/v1/chats/$enc/messages?limit=$limit$beforeQ")
+    if (res.first in 200..299 && before.isNullOrBlank()) {
+      WhatsAppOfflineStore.saveMessages(context, jid, res.second)
+      return res
+    }
+    if (isOfflineResponse(res.first, res.second)) {
+      WhatsAppOfflineStore.loadMessagesJson(context, jid, limit, before)?.let { return 200 to it }
+    }
+    return res
   }
 
   fun markRead(context: Context, jid: String, ids: List<String>? = null): Pair<Int, String> {
@@ -456,9 +523,23 @@ object WhatsAppApiClient {
     val q = if (!poster.isNullOrBlank()) "?poster=${URLEncoder.encode(poster, "UTF-8")}" else ""
     val res = requestJson(context, "GET", "/v1/statuses$q")
     if (res.first in 200..299) {
+      if (poster.isNullOrBlank()) {
+        WhatsAppOfflineStore.saveStatuses(context, res.second)
+      }
       runCatching {
         val count = JSONObject(res.second).optJSONArray("statuses")?.length() ?: 0
         updateEngineState { it.copy(statusesTotal = count) }
+      }
+      return res
+    }
+    if (isOfflineResponse(res.first, res.second)) {
+      val cached = WhatsAppOfflineStore.loadStatusesJson(context, poster)
+      if (cached != null) {
+        runCatching {
+          val count = JSONObject(cached).optJSONArray("statuses")?.length() ?: 0
+          updateEngineState { it.copy(statusesTotal = count) }
+        }
+        return 200 to cached
       }
     }
     return res
@@ -491,68 +572,85 @@ object WhatsAppApiClient {
   // ── SSE Stream Client + Legacy-Safe Poll Buffer ───────────────────────────
 
   fun startSse(context: Context) {
-    if (!sseRunning.compareAndSet(false, true)) return
+    val existing = sseThread
+    if (sseRunning.get() && existing != null && existing.isAlive) return
+    sseRunning.set(true)
     val appCtx = context.applicationContext
     val worker =
       Thread(
         {
-          var backoffMs = 1_500L
-          while (sseRunning.get()) {
-            var conn: HttpURLConnection? = null
-            try {
-              val url = "${WhatsAppKeystoreManager.baseUrl(appCtx)}/v1/events"
-              val apiKey = WhatsAppKeystoreManager.getOrCreateApiKey(appCtx)
-              conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = 45_000
-                setRequestProperty("Accept", "text/event-stream")
-                setRequestProperty("Authorization", "Bearer $apiKey")
-              }
-              activeSseConn = conn
-              if (conn.responseCode !in 200..299) {
-                throw IllegalStateException("SSE HTTP ${conn.responseCode}")
-              }
-              backoffMs = 1_500L
-              updateEngineState { it.copy(sseConnected = true) }
-              BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
-                var currentEvent = "message"
-                val dataLines = StringBuilder()
-                while (sseRunning.get()) {
-                  val line = reader.readLine() ?: break
-                  when {
-                    line.startsWith(":") -> Unit // keepalive ping
-                    line.startsWith("event:") -> currentEvent = line.substring(6).trim()
-                    line.startsWith("data:") -> {
-                      if (dataLines.isNotEmpty()) dataLines.append('\n')
-                      dataLines.append(line.substring(5).trim())
-                    }
-                    line.isEmpty() -> {
-                      if (dataLines.isNotEmpty()) {
-                        recordSseEvent(currentEvent, dataLines.toString())
-                        dataLines.setLength(0)
-                        currentEvent = "message"
+          var backoffMs = 1_000L
+          var everConnected = false
+          try {
+            while (sseRunning.get()) {
+              var conn: HttpURLConnection? = null
+              try {
+                val url = "${WhatsAppKeystoreManager.baseUrl(appCtx)}/v1/events"
+                val apiKey = WhatsAppKeystoreManager.getOrCreateApiKey(appCtx)
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                  requestMethod = "GET"
+                  connectTimeout = CONNECT_TIMEOUT_MS
+                  readTimeout = 60_000
+                  useCaches = false
+                  setRequestProperty("Accept", "text/event-stream")
+                  setRequestProperty("Cache-Control", "no-cache")
+                  setRequestProperty("Authorization", "Bearer $apiKey")
+                }
+                activeSseConn = conn
+                if (conn.responseCode !in 200..299) {
+                  throw IllegalStateException("SSE HTTP ${conn.responseCode}")
+                }
+                backoffMs = 1_000L
+                val isReconnect = everConnected
+                everConnected = true
+                updateEngineState { it.copy(sseConnected = true) }
+                if (isReconnect) {
+                  recordSseEvent("sse-reconnected", "{}")
+                }
+                BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                  var currentEvent = "message"
+                  val dataLines = StringBuilder()
+                  while (sseRunning.get()) {
+                    val line = reader.readLine() ?: break
+                    when {
+                      line.startsWith(":") -> Unit // keepalive ping
+                      line.startsWith("event:") -> currentEvent = line.substring(6).trim()
+                      line.startsWith("data:") -> {
+                        if (dataLines.isNotEmpty()) dataLines.append('\n')
+                        dataLines.append(line.substring(5).trim())
+                      }
+                      line.isEmpty() -> {
+                        if (dataLines.isNotEmpty()) {
+                          recordSseEvent(currentEvent, dataLines.toString())
+                          dataLines.setLength(0)
+                          currentEvent = "message"
+                        }
                       }
                     }
                   }
                 }
+              } catch (e: Exception) {
+                if (sseRunning.get()) {
+                  Log.d(TAG, "SSE disconnected: ${e.message}")
+                }
+              } finally {
+                updateEngineState { it.copy(sseConnected = false) }
+                runCatching { conn?.disconnect() }
+                activeSseConn = null
               }
-            } catch (e: Exception) {
               if (sseRunning.get()) {
-                Log.d(TAG, "SSE disconnected: ${e.message}")
+                try {
+                  Thread.sleep(backoffMs)
+                } catch (_: InterruptedException) {
+                  break
+                }
+                backoffMs = (backoffMs * 2L).coerceAtMost(10_000L)
               }
-            } finally {
-              updateEngineState { it.copy(sseConnected = false) }
-              runCatching { conn?.disconnect() }
-              activeSseConn = null
             }
-            if (sseRunning.get()) {
-              try {
-                Thread.sleep(backoffMs)
-              } catch (_: InterruptedException) {
-                break
-              }
-              backoffMs = (backoffMs * 2L).coerceAtMost(20_000L)
+          } finally {
+            sseRunning.set(false)
+            if (sseThread === Thread.currentThread()) {
+              sseThread = null
             }
           }
         },

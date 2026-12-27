@@ -74,6 +74,7 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
   val uiState: StateFlow<WhatsAppUiState> = _uiState.asStateFlow()
   private var qrExpiryJob: Job? = null
   private var statusPollJob: Job? = null
+  private var liveFallbackPollJob: Job? = null
   private var lastConnState: String = ""
 
   init {
@@ -112,6 +113,7 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
           refreshAllData()
         }
         updateAutoStatusPolling(b)
+        updateLiveFallbackPolling(b)
       }
     }
     viewModelScope.launch {
@@ -241,6 +243,17 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
           loadContactsInternal("")
         }
       }
+      "sse-reconnected" -> {
+        viewModelScope.launch(Dispatchers.IO) {
+          loadChatsInternal()
+          _uiState.value.activeChatJid?.let { jid ->
+            val (code, body) = WhatsAppApiClient.listMessages(appContext, jid)
+            if (code in 200..299) {
+              _uiState.update { it.copy(messages = WhatsAppJsonParser.parseMessages(body)) }
+            }
+          }
+        }
+      }
     }
   }
 
@@ -264,6 +277,36 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
     } else if (!shouldPoll && statusPollJob != null) {
       statusPollJob?.cancel()
       statusPollJob = null
+    }
+  }
+
+  private fun updateLiveFallbackPolling(b: WhatsAppBridgeState) {
+    val shouldFallbackPoll =
+      b.runtimeAvailable && b.engineState == "running" && b.connectionState == "open" && !b.sseConnected
+    if (shouldFallbackPoll && liveFallbackPollJob == null) {
+      liveFallbackPollJob =
+        viewModelScope.launch {
+          while (true) {
+            delay(4_000L)
+            val snap = WhatsAppApiClient.state.value
+            if (!snap.runtimeAvailable || snap.engineState != "running" || snap.connectionState != "open" || snap.sseConnected) {
+              break
+            }
+            withContext(Dispatchers.IO) {
+              loadChatsInternal()
+              _uiState.value.activeChatJid?.let { jid ->
+                val (code, body) = WhatsAppApiClient.listMessages(appContext, jid)
+                if (code in 200..299) {
+                  _uiState.update { it.copy(messages = WhatsAppJsonParser.parseMessages(body)) }
+                }
+              }
+            }
+          }
+          liveFallbackPollJob = null
+        }
+    } else if (!shouldFallbackPoll && liveFallbackPollJob != null) {
+      liveFallbackPollJob?.cancel()
+      liveFallbackPollJob = null
     }
   }
 
@@ -308,6 +351,37 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
     if (check.available && WhatsAppApiClient.state.value.engineState == "running") {
       WhatsAppApiClient.startSse(appContext)
       refreshAllData()
+    } else {
+      hydrateFromOfflineStore()
+    }
+  }
+
+  private fun hydrateFromOfflineStore() {
+    viewModelScope.launch(Dispatchers.IO) {
+      val cachedChats = WhatsAppOfflineStore.loadChatsJson(appContext)?.let(WhatsAppJsonParser::parseChats).orEmpty()
+      val cachedStatuses = WhatsAppOfflineStore.loadStatusesJson(appContext)?.let(WhatsAppJsonParser::parseStatuses).orEmpty()
+      val cachedContacts =
+        WhatsAppOfflineStore.loadContactsJson(appContext)?.let { raw ->
+          val arr = runCatching { JSONObject(raw).optJSONArray("contacts") }.getOrNull() ?: return@let emptyList()
+          (0 until arr.length()).mapNotNull { idx ->
+            val o = arr.optJSONObject(idx) ?: return@mapNotNull null
+            WaContactItem(
+              jid = o.optString("jid", ""),
+              name = o.optString("name", o.optString("jid", "")),
+              phone = o.optString("phone", ""),
+              saved = o.optBoolean("saved", false),
+            )
+          }
+        }.orEmpty()
+      if (cachedChats.isNotEmpty() || cachedStatuses.isNotEmpty() || cachedContacts.isNotEmpty()) {
+        _uiState.update { cur ->
+          cur.copy(
+            chats = cur.chats.ifEmpty { cachedChats },
+            contacts = cur.contacts.ifEmpty { cachedContacts },
+            statuses = cur.statuses.ifEmpty { cachedStatuses },
+          )
+        }
+      }
     }
   }
 
@@ -375,6 +449,8 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
     cancelQrExpiry()
     statusPollJob?.cancel()
     statusPollJob = null
+    liveFallbackPollJob?.cancel()
+    liveFallbackPollJob = null
     WhatsAppEngineManager.stopEngine(appContext)
     _uiState.update {
       it.copy(
@@ -566,10 +642,11 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
         val (code, body) = WhatsAppApiClient.listMessages(appContext, jid, limit = 80)
         if (code in 200..299) {
           val parsed = WhatsAppJsonParser.parseMessages(body)
+          val isOffline = body.contains("\"offline\":true")
           _uiState.update { cur ->
             if (cur.activeChatJid == jid) cur.copy(messages = parsed) else cur
           }
-          if (parsed.any { !it.fromMe }) {
+          if (!isOffline && parsed.any { !it.fromMe }) {
             WhatsAppApiClient.markRead(appContext, jid)
           }
         }
@@ -879,6 +956,41 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(statusMessage = "Status published.") }
       } else {
         _uiState.update { it.copy(statusMessage = extractErr(body, "Failed to publish status.")) }
+      }
+    }
+  }
+
+  fun downloadStatusMedia(status: WaStatusItem) {
+    _uiState.update { cur ->
+      cur.copy(statuses = cur.statuses.map { if (it.id == status.id) it.copy(isDownloadingMedia = true) else it })
+    }
+    viewModelScope.launch {
+      val (code, body) = withContext(Dispatchers.IO) {
+        WhatsAppApiClient.downloadStatusMedia(appContext, status.id, status.poster.ifBlank { null })
+      }
+      if (code in 200..299) {
+        withContext(Dispatchers.IO) { loadStatusesInternal() }
+        _uiState.update { it.copy(statusMessage = "Status media downloaded.") }
+      } else {
+        _uiState.update { cur ->
+          cur.copy(
+            statuses = cur.statuses.map { if (it.id == status.id) it.copy(isDownloadingMedia = false) else it },
+            statusMessage = extractErr(body, "Could not download status media."),
+          )
+        }
+      }
+    }
+  }
+
+  fun markStatusViewed(status: WaStatusItem) {
+    viewModelScope.launch {
+      val (code, body) = withContext(Dispatchers.IO) {
+        WhatsAppApiClient.viewStatus(appContext, status.id, status.poster.ifBlank { null })
+      }
+      _uiState.update {
+        it.copy(
+          statusMessage = if (code in 200..299) "Status marked as viewed." else extractErr(body, "Could not mark status as viewed.")
+        )
       }
     }
   }

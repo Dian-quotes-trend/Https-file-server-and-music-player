@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -410,7 +411,13 @@ object FsiScheduler {
     val appCtx = context.applicationContext
     ensureNextAlarmIfMissing(appCtx)
     if (!fromHub) {
-      triggerHub(appCtx, preferNotificationOnly = fromBoot)
+      triggerHub(
+        appCtx,
+        preferNotificationOnly = false,
+        assumeForeground = false,
+        forceImmediate = true,
+        isFromAlarm = fromBoot || isDeviceLocked(appCtx),
+      )
     }
   }
 
@@ -429,20 +436,40 @@ object FsiScheduler {
     return runCatching { km.isKeyguardLocked }.getOrDefault(false)
   }
 
+  @Suppress("DEPRECATION")
+  fun wakeScreenBriefly(context: Context, timeoutMs: Long = 4_000L) {
+    runCatching {
+      val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+      if (!pm.isInteractive) {
+        val wl =
+          pm.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+              PowerManager.ACQUIRE_CAUSES_WAKEUP or
+              PowerManager.ON_AFTER_RELEASE,
+            "LANFileBox::FsiWakeScreen",
+          )
+        wl.setReferenceCounted(false)
+        wl.acquire(timeoutMs)
+      }
+    }
+  }
+
   /**
-   * Launches ServerHubActivity directly when the app is in the foreground and unlocked;
-   * otherwise posts a high-priority notification with setFullScreenIntent(pi, true)
-   * (when allowed) and a heads-up contentIntent fallback.
+   * Launches ServerHubActivity directly when permitted; otherwise posts a high-priority
+   * notification with setFullScreenIntent(pi, true) (when allowed) and a heads-up
+   * contentIntent fallback so the Hub opens immediately after server start, boot, or shake.
    */
   fun triggerHub(
     context: Context,
     preferNotificationOnly: Boolean = false,
     assumeForeground: Boolean = false,
+    forceImmediate: Boolean = false,
+    isFromAlarm: Boolean = false,
   ) {
     val appCtx = context.applicationContext
     val nowElapsed = SystemClock.elapsedRealtime()
     if (isHubVisible) return
-    if (lastHubTriggerElapsedMs > 0L && nowElapsed - lastHubTriggerElapsedMs < DUPLICATE_LAUNCH_WINDOW_MS) {
+    if (!forceImmediate && lastHubTriggerElapsedMs > 0L && nowElapsed - lastHubTriggerElapsedMs < DUPLICATE_LAUNCH_WINDOW_MS) {
       return
     }
     lastHubTriggerElapsedMs = nowElapsed
@@ -450,17 +477,34 @@ object FsiScheduler {
     val inForeground = assumeForeground || LanFileBoxApp.isInForeground
     val locked = isDeviceLocked(appCtx)
 
+    if (isFromAlarm || forceImmediate) {
+      wakeScreenBriefly(appCtx)
+    }
+
     if (!preferNotificationOnly && inForeground && !locked) {
       val launchIntent =
         Intent(appCtx, ServerHubActivity::class.java).apply {
-          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-          putExtra(EXTRA_FROM_FSI, false)
+          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+          putExtra(EXTRA_FROM_FSI, isFromAlarm)
         }
       runCatching { appCtx.startActivity(launchIntent) }.onFailure {
-        showHubNotification(appCtx, isFromAlarm = false)
+        showHubNotification(appCtx, isFromAlarm = isFromAlarm)
       }
+      return
+    }
+
+    // Background / locked / boot start: always post the high-priority FSI notification first
+    // so Android's full-screen intent fires reliably even if background activity starts are blocked.
+    if (forceImmediate && !preferNotificationOnly) {
+      showHubNotification(appCtx, isFromAlarm = true)
+      val launchIntent =
+        Intent(appCtx, ServerHubActivity::class.java).apply {
+          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+          putExtra(EXTRA_FROM_FSI, true)
+        }
+      runCatching { appCtx.startActivity(launchIntent) }
     } else {
-      showHubNotification(appCtx, isFromAlarm = false)
+      showHubNotification(appCtx, isFromAlarm = isFromAlarm)
     }
   }
 

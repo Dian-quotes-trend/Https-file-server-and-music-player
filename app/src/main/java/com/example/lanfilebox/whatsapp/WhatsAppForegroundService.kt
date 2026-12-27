@@ -29,6 +29,7 @@ class WhatsAppForegroundService : Service() {
     private const val ACTION_STOP = "com.example.lanfilebox.WA_STOP"
 
     @Volatile private var instanceRunning = false
+    @Volatile private var userRequestedStop = false
     private val bootInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun startService(context: Context): Pair<Boolean, String> {
@@ -63,6 +64,12 @@ class WhatsAppForegroundService : Service() {
   }
 
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
+  @Volatile private var supervisorThread: Thread? = null
+  @Volatile private var lastHealthyOpenMs: Long = 0L
+  @Volatile private var stuckSinceMs: Long = 0L
+  @Volatile private var lastRecoverAttemptMs: Long = 0L
+  @Volatile private var recoverBackoffIndex: Int = 0
+  private val recoverBackoffsMs = longArrayOf(5_000L, 15_000L, 30_000L, 60_000L)
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -73,10 +80,12 @@ class WhatsAppForegroundService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (intent?.action == ACTION_STOP) {
+      userRequestedStop = true
       shutdownEngine()
       stopSelf()
       return START_NOT_STICKY
     }
+    userRequestedStop = false
 
     WhatsAppStartupDiagnostics.markStage(applicationContext, StartupStage.FGS_ON_START_COMMAND)
     val fgOk =
@@ -109,6 +118,7 @@ class WhatsAppForegroundService : Service() {
     if (!instanceRunning) {
       instanceRunning = true
       registerNetworkWatcher()
+      startSupervisorWatchdog()
       if (bootInProgress.compareAndSet(false, true)) {
         val appCtx = applicationContext
         val bootThread =
@@ -124,10 +134,15 @@ class WhatsAppForegroundService : Service() {
                   it.copy(engineState = "error", lastError = msg)
                 }
                 WhatsAppEngineManager.syncRuntimeStatusFromService("error", msg)
-                runCatching { updateNotification("WhatsApp engine error") }
-                instanceRunning = false
-                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
-                stopSelf()
+                runCatching { updateNotification("WhatsApp engine recovering…") }
+                // Keep supervisor alive when the runtime exists so auto-recovery can retry.
+                val hasRuntime = WhatsAppNodeBridge.inspectRuntime(appCtx).available
+                if (!hasRuntime || userRequestedStop) {
+                  instanceRunning = false
+                  stopSupervisorWatchdog()
+                  runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                  stopSelf()
+                }
               } finally {
                 bootInProgress.set(false)
               }
@@ -138,8 +153,8 @@ class WhatsAppForegroundService : Service() {
         bootThread.start()
       }
     }
-    // Never use START_STICKY: prevents Android from crash-looping a failing embedded runtime.
-    return START_NOT_STICKY
+    val runtimeAvailable = WhatsAppNodeBridge.inspectRuntime(applicationContext).available
+    return if (!userRequestedStop && runtimeAvailable) START_STICKY else START_NOT_STICKY
   }
 
   private fun bootEngine() {
@@ -230,6 +245,7 @@ class WhatsAppForegroundService : Service() {
               WhatsAppEngineManager.syncRuntimeStatusFromService("error", err)
               runCatching { updateNotification("WhatsApp engine exited during startup") }
               instanceRunning = false
+              stopSupervisorWatchdog()
               runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
               stopSelf()
             } else if (instanceRunning) {
@@ -262,14 +278,139 @@ class WhatsAppForegroundService : Service() {
     waitThread.start()
   }
 
+  private fun startSupervisorWatchdog() {
+    val existing = supervisorThread
+    if (existing != null && existing.isAlive) return
+    val appCtx = applicationContext
+    val worker =
+      Thread(
+        {
+          var consecutiveHealthFails = 0
+          while (instanceRunning && !userRequestedStop) {
+            try {
+              Thread.sleep(15_000L)
+            } catch (_: InterruptedException) {
+              break
+            }
+            if (!instanceRunning || userRequestedStop) break
+            if (bootInProgress.get()) continue
+            if (!WhatsAppNodeBridge.isNodeProcessLaunched()) continue
+
+            val healthy = WhatsAppApiClient.checkHealth(appCtx)
+            if (healthy) {
+              consecutiveHealthFails = 0
+              runCatching { WhatsAppApiClient.fetchStatus(appCtx) }
+            } else {
+              consecutiveHealthFails += 1
+            }
+
+            val snap = WhatsAppApiClient.state.value
+            val now = System.currentTimeMillis()
+            val conn = snap.connectionState
+            if (conn == "open" && healthy) {
+              if (lastHealthyOpenMs == 0L) lastHealthyOpenMs = now
+              stuckSinceMs = 0L
+              if (now - lastHealthyOpenMs >= 120_000L) {
+                recoverBackoffIndex = 0
+              }
+              if (!snap.sseConnected) {
+                runCatching { WhatsAppApiClient.startSse(appCtx) }
+              }
+              continue
+            }
+
+            lastHealthyOpenMs = 0L
+            if (conn == "qr" || conn == "logged_out" || snap.waitingForLink) {
+              stuckSinceMs = 0L
+              continue
+            }
+
+            val isStuckConnecting = (conn == "connecting" || conn == "idle") && !snap.waitingForLink
+            if (isStuckConnecting) {
+              if (stuckSinceMs == 0L) stuckSinceMs = now
+            } else {
+              stuckSinceMs = 0L
+            }
+
+            val shouldRecover =
+              consecutiveHealthFails >= 2 ||
+                snap.engineState == "error" ||
+                (conn == "closed" && snap.lastDisconnectSummary.contains("fatal=true")) ||
+                (stuckSinceMs > 0L && now - stuckSinceMs >= 90_000L)
+
+            if (shouldRecover) {
+              val waitMs = recoverBackoffsMs[recoverBackoffIndex.coerceIn(0, recoverBackoffsMs.lastIndex)]
+              if (now - lastRecoverAttemptMs >= waitMs) {
+                lastRecoverAttemptMs = now
+                recoverBackoffIndex = (recoverBackoffIndex + 1).coerceAtMost(recoverBackoffsMs.lastIndex)
+                runCatching { updateNotification("Auto-recovering WhatsApp connection…") }
+                val (recCode, _) = WhatsAppApiClient.recoverEngine(appCtx)
+                if (recCode in 200..299) {
+                  consecutiveHealthFails = 0
+                  stuckSinceMs = 0L
+                  if (WhatsAppApiClient.checkHealth(appCtx)) {
+                    WhatsAppApiClient.updateEngineState { it.copy(engineState = "running", lastError = "") }
+                    WhatsAppEngineManager.syncRuntimeStatusFromService("running", "")
+                  }
+                  runCatching { WhatsAppApiClient.fetchStatus(appCtx) }
+                  runCatching { WhatsAppApiClient.startSse(appCtx) }
+                  val port = WhatsAppKeystoreManager.getLoopbackPort(appCtx)
+                  runCatching { updateNotification("Local WhatsApp engine active on 127.0.0.1:$port") }
+                }
+              }
+            }
+          }
+          if (supervisorThread === Thread.currentThread()) {
+            supervisorThread = null
+          }
+        },
+        "wa-supervisor",
+      )
+    worker.isDaemon = true
+    supervisorThread = worker
+    worker.start()
+  }
+
+  private fun stopSupervisorWatchdog() {
+    supervisorThread?.interrupt()
+    supervisorThread = null
+  }
+
   private fun registerNetworkWatcher() {
     val cm = getSystemService(ConnectivityManager::class.java) ?: return
     val cb =
       object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-          if (instanceRunning && WhatsAppApiClient.state.value.engineState == "running") {
-            Thread { WhatsAppApiClient.fetchStatus(applicationContext) }.start()
-          }
+          if (!instanceRunning || userRequestedStop || bootInProgress.get()) return
+          Thread(
+            {
+              if (!instanceRunning || userRequestedStop || bootInProgress.get()) return@Thread
+              val appCtx = applicationContext
+              recoverBackoffIndex = 0
+              val (code, _) = WhatsAppApiClient.fetchStatus(appCtx)
+              val snap = WhatsAppApiClient.state.value
+              if (snap.waitingForLink) return@Thread
+              val needsRecover =
+                code !in 200..299 ||
+                  (snap.connectionState != "open" && snap.connectionState != "qr" && snap.connectionState != "logged_out")
+              if (needsRecover) {
+                val now = System.currentTimeMillis()
+                if (WhatsAppNodeBridge.isNodeProcessLaunched() && now - lastRecoverAttemptMs >= 10_000L) {
+                  lastRecoverAttemptMs = now
+                  val (recCode, _) = WhatsAppApiClient.recoverEngine(appCtx)
+                  if (recCode in 200..299 && WhatsAppApiClient.checkHealth(appCtx)) {
+                    WhatsAppApiClient.updateEngineState { it.copy(engineState = "running", lastError = "") }
+                    WhatsAppEngineManager.syncRuntimeStatusFromService("running", "")
+                  }
+                  runCatching { WhatsAppApiClient.fetchStatus(appCtx) }
+                  runCatching { WhatsAppApiClient.startSse(appCtx) }
+                }
+              } else if (!snap.sseConnected) {
+                runCatching { WhatsAppApiClient.startSse(appCtx) }
+              }
+            },
+            "wa-net-recover",
+          ).start()
         }
       }
     runCatching { cm.registerDefaultNetworkCallback(cb) }
@@ -286,6 +427,7 @@ class WhatsAppForegroundService : Service() {
   private fun shutdownEngine() {
     instanceRunning = false
     bootInProgress.set(false)
+    stopSupervisorWatchdog()
     unregisterNetworkWatcher()
     WhatsAppApiClient.stopSse()
     if (WhatsAppNodeBridge.isNodeProcessLaunched()) {

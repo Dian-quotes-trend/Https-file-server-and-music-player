@@ -243,6 +243,7 @@ class HttpFileServerService : Service() {
   private var batteryReceiver: BroadcastReceiver? = null
   private var sensorManager: SensorManager? = null
   private var shakeListener: SensorEventListener? = null
+  private var screenStateReceiver: BroadcastReceiver? = null
   private val shakeTracker = ShakeTriggerTracker()
 
   private val pinAuthenticator =
@@ -321,6 +322,7 @@ class HttpFileServerService : Service() {
   }
 
   override fun onDestroy() {
+    unregisterScreenStateWatcher()
     unregisterShakeDetector()
     unregisterBatteryWatcher()
     unregisterNetworkWatcher()
@@ -1690,13 +1692,57 @@ class HttpFileServerService : Service() {
 
   private fun syncShakeDetector() {
     if (engine?.isActive() == true && prefs.isShakeToOpenHubEnabled()) {
+      registerScreenStateWatcher()
       registerShakeDetector()
     } else {
+      unregisterScreenStateWatcher()
       unregisterShakeDetector()
     }
   }
 
-  private fun registerShakeDetector() {
+  private fun registerScreenStateWatcher() {
+    if (screenStateReceiver != null) return
+    val receiver =
+      object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+          if (engine?.isActive() != true || !prefs.isShakeToOpenHubEnabled()) return
+          when (intent?.action) {
+            Intent.ACTION_SCREEN_OFF -> {
+              // Defeat OEM sensor muting/throttling when the display turns off.
+              applyPowerAndWifiLocks()
+              registerShakeDetector(forceReregister = true)
+            }
+            Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+              applyPowerAndWifiLocks()
+              registerShakeDetector(forceReregister = false)
+            }
+          }
+        }
+      }
+    val filter =
+      IntentFilter().apply {
+        addAction(Intent.ACTION_SCREEN_OFF)
+        addAction(Intent.ACTION_SCREEN_ON)
+        addAction(Intent.ACTION_USER_PRESENT)
+      }
+    runCatching {
+      ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+      screenStateReceiver = receiver
+    }.onFailure {
+      Log.w(TAG, "Unable to register screen-state receiver for shake detector", it)
+    }
+  }
+
+  private fun unregisterScreenStateWatcher() {
+    val receiver = screenStateReceiver ?: return
+    screenStateReceiver = null
+    runCatching { unregisterReceiver(receiver) }
+  }
+
+  private fun registerShakeDetector(forceReregister: Boolean = false) {
+    if (forceReregister && shakeListener != null) {
+      unregisterShakeDetector()
+    }
     if (shakeListener != null) return
     val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
     val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
@@ -1718,14 +1764,13 @@ class HttpFileServerService : Service() {
           if (triggered) {
             mainHandler.post {
               if (engine?.isActive() == true && prefs.isShakeToOpenHubEnabled() && !FsiScheduler.isHubVisible) {
-                val launchIntent =
-                  Intent(applicationContext, ServerHubActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    putExtra(FsiScheduler.EXTRA_FROM_FSI, true)
-                  }
-                runCatching { applicationContext.startActivity(launchIntent) }.onFailure {
-                  FsiScheduler.triggerHub(applicationContext, preferNotificationOnly = false)
-                }
+                FsiScheduler.wakeScreenBriefly(applicationContext)
+                FsiScheduler.triggerHub(
+                  context = applicationContext,
+                  preferNotificationOnly = false,
+                  forceImmediate = true,
+                  isFromAlarm = true,
+                )
               }
             }
           }
@@ -1734,7 +1779,10 @@ class HttpFileServerService : Service() {
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
       }
     runCatching {
-      val registered = sm.registerListener(listener, accel, SensorManager.SENSOR_DELAY_UI)
+      // maxReportLatencyUs = 0 forces immediate non-batched delivery; mainHandler keeps callbacks alive.
+      val registered =
+        sm.registerListener(listener, accel, SensorManager.SENSOR_DELAY_GAME, 0, mainHandler) ||
+          sm.registerListener(listener, accel, SensorManager.SENSOR_DELAY_UI, mainHandler)
       if (registered) {
         sensorManager = sm
         shakeListener = listener
@@ -1757,7 +1805,7 @@ class HttpFileServerService : Service() {
     val threshold = prefs.getLowBatteryThresholdPercent()
     val action = prefs.getLowBatteryAction()
     when (evaluateBatterySafeguard(percent, isCharging, threshold, action)) {
-      BatterySafeguardDecision.NONE -> Unit
+      BatterySafeguardDecision.NONE -> renewCpuWakeLockIfNeeded()
       BatterySafeguardDecision.DISABLE_SCREEN_ONLY -> {
         if (prefs.isKeepScreenAwakeEnabled()) {
           HostUtilitiesManager.setKeepScreenAwake(applicationContext, false)
@@ -1766,6 +1814,7 @@ class HttpFileServerService : Service() {
           }
           updateNotification("Screen awake off at $percent% battery")
         }
+        renewCpuWakeLockIfNeeded()
       }
       BatterySafeguardDecision.STOP_SERVER -> {
         ServerRuntimeBus.update {
@@ -1774,6 +1823,24 @@ class HttpFileServerService : Service() {
         postBatteryAutoStopNotice(percent)
         stopServerAndSelf(userStopped = false)
       }
+    }
+  }
+
+  private fun renewCpuWakeLockIfNeeded() {
+    if (!prefs.isKeepCpuAwakeEnabled() && !prefs.isShakeToOpenHubEnabled()) return
+    try {
+      if (wakeLock == null) {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock =
+          pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LANFileBox::ServerCpuLock").apply {
+            setReferenceCounted(false)
+          }
+      }
+      if (wakeLock?.isHeld == false) {
+        wakeLock?.acquire(24L * 60L * 60L * 1000L)
+      }
+    } catch (e: Exception) {
+      Log.w(TAG, "WakeLock renewal failed", e)
     }
   }
 
@@ -1844,6 +1911,7 @@ class HttpFileServerService : Service() {
   }
 
   private fun stopServerAndSelf(userStopped: Boolean) {
+    unregisterScreenStateWatcher()
     unregisterShakeDetector()
     unregisterBatteryWatcher()
     unregisterNetworkWatcher()
@@ -1867,7 +1935,8 @@ class HttpFileServerService : Service() {
 
   @Suppress("DEPRECATION")
   private fun applyPowerAndWifiLocks() {
-    val wantWake = prefs.isKeepCpuAwakeEnabled()
+    // Keep CPU awake whenever explicitly requested OR shake-to-open FSI needs always-on listening.
+    val wantWake = prefs.isKeepCpuAwakeEnabled() || prefs.isShakeToOpenHubEnabled()
     val wantWifi = prefs.isKeepWifiHighPerfEnabled()
     val wantScreenAwake = prefs.isKeepScreenAwakeEnabled()
 

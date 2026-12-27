@@ -6,10 +6,13 @@ import android.net.Uri
 import android.os.Build
 import com.example.BuildConfig
 import com.example.lanfilebox.whatsapp.WhatsAppKeystoreManager
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -58,9 +61,12 @@ sealed class BackupOutcome {
 }
 
 /**
- * Password-encrypted local backup & restore for LAN FileBox settings,
+ * Password-encrypted streaming local backup & restore for LAN FileBox settings,
  * WhatsApp multi-file auth credentials (creds.json + Signal keys), and saved
  * WhatsApp message/contact store.
+ *
+ * Uses streaming temp-file zipping and AES-256-GCM encryption/decryption so there
+ * are no artificial file-size or file-count caps and large backups do not exhaust RAM.
  *
  * File format (LFBBK1):
  *   8 bytes magic ("LFBBK1\0\1")
@@ -97,13 +103,11 @@ object AppBackupManager {
   private const val MAX_ITERATIONS = 1_000_000
   private const val SALT_BYTES = 16
   private const val IV_BYTES = 12
+  private const val HEADER_SIZE = 8 + 1 + 1 + 4 + SALT_BYTES + IV_BYTES
+  private const val MIN_ENVELOPE_BYTES = HEADER_SIZE + 16
   private const val GCM_TAG_BITS = 128
   private const val AES_KEY_BITS = 256
-
-  private const val MAX_ENCRYPTED_BYTES = 64L * 1024L * 1024L
-  private const val MAX_UNCOMPRESSED_BYTES = 128L * 1024L * 1024L
-  private const val MAX_ENTRY_BYTES = 32L * 1024L * 1024L
-  private const val MAX_ENTRY_COUNT = 5_000
+  private const val STREAM_BUF_BYTES = 64 * 1024
 
   private const val META_ENTRY = "meta.json"
   private const val PREFS_PREFIX = "prefs/"
@@ -175,98 +179,89 @@ object AppBackupManager {
     val appCtx = context.applicationContext
     val layout = WhatsAppKeystoreManager.ensureStorageLayout(appCtx)
     val nowMs = System.currentTimeMillis()
-    val zipOutBytes = ByteArrayOutputStream()
+    val workDir = File(appCtx.cacheDir, "lfb_backup_work").apply { mkdirs() }
+    val plainZipFile = File.createTempFile("lfb_export_", ".zip", workDir)
 
     var prefGroups = 0
     var authFiles = 0
     var storeFiles = 0
     var configFiles = 0
     var savedPort: Int? = null
-    var totalPayloadBytes = 0L
 
-    ZipOutputStream(zipOutBytes).use { zos ->
-      if (options.includeSettings) {
-        val prefsDir = File(appCtx.applicationInfo.dataDir, "shared_prefs")
-        for (name in BACKED_UP_PREF_NAMES) {
-          val xmlFile = File(prefsDir, "$name.xml")
-          if (xmlFile.isFile && xmlFile.length() <= MAX_ENTRY_BYTES) {
-            totalPayloadBytes += xmlFile.length()
-            if (totalPayloadBytes > MAX_UNCOMPRESSED_BYTES) {
-              return BackupOutcome.Error("Backup data exceeds the 128 MB safety limit.")
+    try {
+      ZipOutputStream(BufferedOutputStream(plainZipFile.outputStream(), STREAM_BUF_BYTES)).use { zos ->
+        if (options.includeSettings) {
+          val prefsDir = File(appCtx.applicationInfo.dataDir, "shared_prefs")
+          for (name in BACKED_UP_PREF_NAMES) {
+            val xmlFile = File(prefsDir, "$name.xml")
+            if (xmlFile.isFile) {
+              addFileToZip(zos, "$PREFS_PREFIX$name.xml", xmlFile)
+              prefGroups++
             }
-            addFileToZip(zos, "$PREFS_PREFIX$name.xml", xmlFile)
-            prefGroups++
+          }
+          savedPort = WhatsAppKeystoreManager.getLoopbackPort(appCtx)
+        }
+
+        if (options.includeWhatsAppAuth && layout.authDir.isDirectory) {
+          authFiles = addDirectoryToZip(zos, WA_AUTH_PREFIX, layout.authDir)
+        }
+
+        if (options.includeWhatsAppStore) {
+          if (layout.storeDir.isDirectory) {
+            storeFiles = addDirectoryToZip(zos, WA_STORE_PREFIX, layout.storeDir)
+          }
+          if (layout.configDir.isDirectory) {
+            configFiles = addDirectoryToZip(zos, WA_CONFIG_PREFIX, layout.configDir)
           }
         }
-        savedPort = WhatsAppKeystoreManager.getLoopbackPort(appCtx)
+
+        val meta = JSONObject().apply {
+          put("formatVersion", FORMAT_VERSION.toInt())
+          put("createdAtMs", nowMs)
+          put("appVersion", BuildConfig.VERSION_NAME)
+          put("includeSettings", options.includeSettings)
+          put("includeWhatsAppAuth", options.includeWhatsAppAuth)
+          put("includeWhatsAppStore", options.includeWhatsAppStore)
+          put("settingsGroups", prefGroups)
+          put("authFiles", authFiles)
+          put("storeFiles", storeFiles)
+          put("configFiles", configFiles)
+          if (savedPort != null) {
+            put(WA_PORT_KEY, savedPort)
+          }
+        }
+        addBytesToZip(zos, META_ENTRY, meta.toString().toByteArray(StandardCharsets.UTF_8))
       }
 
-      if (options.includeWhatsAppAuth && layout.authDir.isDirectory) {
-        val added = addDirectoryToZip(zos, WA_AUTH_PREFIX, layout.authDir, totalPayloadBytes)
-          ?: return BackupOutcome.Error("WhatsApp session files exceed the safety limit.")
-        authFiles = added.first
-        totalPayloadBytes = added.second
+      if (prefGroups == 0 && authFiles == 0 && storeFiles == 0 && configFiles == 0) {
+        return BackupOutcome.Error("No saved settings or WhatsApp data found to back up yet.")
       }
 
-      if (options.includeWhatsAppStore) {
-        if (layout.storeDir.isDirectory) {
-          val addedStore = addDirectoryToZip(zos, WA_STORE_PREFIX, layout.storeDir, totalPayloadBytes)
-            ?: return BackupOutcome.Error("WhatsApp message store exceeds the safety limit.")
-          storeFiles = addedStore.first
-          totalPayloadBytes = addedStore.second
-        }
-        if (layout.configDir.isDirectory) {
-          val addedCfg = addDirectoryToZip(zos, WA_CONFIG_PREFIX, layout.configDir, totalPayloadBytes)
-            ?: return BackupOutcome.Error("WhatsApp config exceeds the safety limit.")
-          configFiles = addedCfg.first
-          totalPayloadBytes = addedCfg.second
-        }
-      }
+      val encryptedBytesWritten = encryptFileToStream(plainZipFile, out, password)
+      out.flush()
 
-      val meta = JSONObject().apply {
-        put("formatVersion", FORMAT_VERSION.toInt())
-        put("createdAtMs", nowMs)
-        put("appVersion", BuildConfig.VERSION_NAME)
-        put("includeSettings", options.includeSettings)
-        put("includeWhatsAppAuth", options.includeWhatsAppAuth)
-        put("includeWhatsAppStore", options.includeWhatsAppStore)
-        put("settingsGroups", prefGroups)
-        put("authFiles", authFiles)
-        put("storeFiles", storeFiles)
-        put("configFiles", configFiles)
-        if (savedPort != null) {
-          put(WA_PORT_KEY, savedPort)
-        }
-      }
-      addBytesToZip(zos, META_ENTRY, meta.toString().toByteArray(StandardCharsets.UTF_8))
+      val summary = BackupSummary(
+        createdAtMs = nowMs,
+        appVersion = BuildConfig.VERSION_NAME,
+        settingsGroupsRestoredOrSaved = prefGroups,
+        authFileCount = authFiles,
+        storeFileCount = storeFiles,
+        configFileCount = configFiles,
+        loopbackPortSaved = savedPort,
+        byteSize = encryptedBytesWritten,
+        includedSettings = options.includeSettings,
+        includedWhatsAppAuth = options.includeWhatsAppAuth,
+        includedWhatsAppStore = options.includeWhatsAppStore,
+      )
+      return BackupOutcome.Success(
+        summary = summary,
+        message = buildSummaryMessage("Backup saved", summary),
+      )
+    } catch (e: Exception) {
+      return BackupOutcome.Error(e.localizedMessage ?: "Failed to create encrypted backup.")
+    } finally {
+      plainZipFile.delete()
     }
-
-    if (prefGroups == 0 && authFiles == 0 && storeFiles == 0 && configFiles == 0) {
-      return BackupOutcome.Error("No saved settings or WhatsApp data found to back up yet.")
-    }
-
-    val plainZip = zipOutBytes.toByteArray()
-    val encrypted = encryptEnvelope(plainZip, password)
-    out.write(encrypted)
-    out.flush()
-
-    val summary = BackupSummary(
-      createdAtMs = nowMs,
-      appVersion = BuildConfig.VERSION_NAME,
-      settingsGroupsRestoredOrSaved = prefGroups,
-      authFileCount = authFiles,
-      storeFileCount = storeFiles,
-      configFileCount = configFiles,
-      loopbackPortSaved = savedPort,
-      byteSize = encrypted.size.toLong(),
-      includedSettings = options.includeSettings,
-      includedWhatsAppAuth = options.includeWhatsAppAuth,
-      includedWhatsAppStore = options.includeWhatsAppStore,
-    )
-    return BackupOutcome.Success(
-      summary = summary,
-      message = buildSummaryMessage("Backup saved", summary),
-    )
   }
 
   fun importFromStream(
@@ -279,31 +274,31 @@ object AppBackupManager {
       return BackupOutcome.Error("Enter the backup password to restore.")
     }
 
-    val rawEncrypted = readBoundedBytes(input, MAX_ENCRYPTED_BYTES)
-      ?: return BackupOutcome.Error("Backup file exceeds the 64 MB safety limit.")
-    if (rawEncrypted.size < MAGIC.size + 2 + 4 + SALT_BYTES + IV_BYTES + 16) {
-      return BackupOutcome.Error("This file is not a valid LAN FileBox backup.")
-    }
-
-    val plainZip = try {
-      decryptEnvelope(rawEncrypted, password)
-    } catch (_: AEADBadTagException) {
-      return BackupOutcome.Error("Wrong password or the backup file was modified/corrupted.")
-    } catch (e: IllegalArgumentException) {
-      return BackupOutcome.Error(e.message ?: "Invalid backup file format.")
-    } catch (_: GeneralSecurityException) {
-      return BackupOutcome.Error("Could not decrypt backup with this password.")
-    }
-
     val appCtx = context.applicationContext
+    val workDir = File(appCtx.cacheDir, "lfb_backup_work").apply { mkdirs() }
+    val plainZipFile = File.createTempFile("lfb_import_", ".zip", workDir)
     val layout = WhatsAppKeystoreManager.ensureStorageLayout(appCtx)
-    val stagingRoot = File(layout.installationDir, "restore_staging_${System.currentTimeMillis()}")
-    val stagedPrefs = mutableMapOf<String, ByteArray>()
-    var metaJson: JSONObject? = null
-    var entryCount = 0
-    var totalUncompressed = 0L
+    val stagingRoot = File(layout.installationDir, "restore_staging_${System.nanoTime()}")
 
     try {
+      val encryptedByteSize = try {
+        decryptStreamToFile(input, plainZipFile, password)
+      } catch (_: EOFException) {
+        return BackupOutcome.Error("This file is not a valid LAN FileBox backup.")
+      } catch (_: AEADBadTagException) {
+        return BackupOutcome.Error("Wrong password or the backup file was modified/corrupted.")
+      } catch (e: IllegalArgumentException) {
+        return BackupOutcome.Error(e.message ?: "Invalid backup file format.")
+      } catch (_: GeneralSecurityException) {
+        return BackupOutcome.Error("Could not decrypt backup with this password.")
+      }
+
+      if (encryptedByteSize < MIN_ENVELOPE_BYTES) {
+        return BackupOutcome.Error("This file is not a valid LAN FileBox backup.")
+      }
+
+      val stagedPrefs = mutableMapOf<String, ByteArray>()
+      var metaJson: JSONObject? = null
       val stagedAuth = File(stagingRoot, "auth")
       val stagedStore = File(stagingRoot, "store")
       val stagedConfig = File(stagingRoot, "config")
@@ -311,13 +306,10 @@ object AppBackupManager {
       var storeCount = 0
       var configCount = 0
 
-      ZipInputStream(ByteArrayInputStream(plainZip)).use { zis ->
+      ZipInputStream(BufferedInputStream(plainZipFile.inputStream(), STREAM_BUF_BYTES)).use { zis ->
+        val buf = ByteArray(STREAM_BUF_BYTES)
         while (true) {
           val entry = zis.nextEntry ?: break
-          entryCount++
-          if (entryCount > MAX_ENTRY_COUNT) {
-            return BackupOutcome.Error("Backup contains too many files and was rejected.")
-          }
           if (entry.isDirectory) {
             zis.closeEntry()
             continue
@@ -325,39 +317,32 @@ object AppBackupManager {
           val safeName = sanitizeEntryName(entry.name)
             ?: return BackupOutcome.Error("Backup contains an unsafe file path and was rejected.")
 
-          val bytes = readBoundedBytes(zis, MAX_ENTRY_BYTES)
-            ?: return BackupOutcome.Error("A file inside the backup exceeds the size limit.")
-          totalUncompressed += bytes.size
-          if (totalUncompressed > MAX_UNCOMPRESSED_BYTES) {
-            return BackupOutcome.Error("Extracted backup exceeds the 128 MB safety limit.")
-          }
-
           when {
             safeName == META_ENTRY -> {
-              metaJson = JSONObject(String(bytes, StandardCharsets.UTF_8))
+              metaJson = JSONObject(String(readAllBytes(zis, buf), StandardCharsets.UTF_8))
             }
             safeName.startsWith(PREFS_PREFIX) -> {
               val fileName = safeName.removePrefix(PREFS_PREFIX)
               val prefName = fileName.removeSuffix(".xml")
               if (fileName.endsWith(".xml") && prefName in BACKED_UP_PREF_NAMES) {
-                stagedPrefs[prefName] = bytes
+                stagedPrefs[prefName] = readAllBytes(zis, buf)
               }
             }
             safeName.startsWith(WA_AUTH_PREFIX) -> {
               val rel = safeName.removePrefix(WA_AUTH_PREFIX)
-              writeConfinedFile(stagedAuth, rel, bytes)
+              writeConfinedFileStream(stagedAuth, rel, zis, buf)
                 ?: return BackupOutcome.Error("Unsafe WhatsApp auth path in backup.")
               authCount++
             }
             safeName.startsWith(WA_STORE_PREFIX) -> {
               val rel = safeName.removePrefix(WA_STORE_PREFIX)
-              writeConfinedFile(stagedStore, rel, bytes)
+              writeConfinedFileStream(stagedStore, rel, zis, buf)
                 ?: return BackupOutcome.Error("Unsafe WhatsApp store path in backup.")
               storeCount++
             }
             safeName.startsWith(WA_CONFIG_PREFIX) -> {
               val rel = safeName.removePrefix(WA_CONFIG_PREFIX)
-              writeConfinedFile(stagedConfig, rel, bytes)
+              writeConfinedFileStream(stagedConfig, rel, zis, buf)
                 ?: return BackupOutcome.Error("Unsafe WhatsApp config path in backup.")
               configCount++
             }
@@ -406,7 +391,7 @@ object AppBackupManager {
         storeFileCount = storeCount,
         configFileCount = configCount,
         loopbackPortSaved = restoredPort,
-        byteSize = rawEncrypted.size.toLong(),
+        byteSize = encryptedByteSize,
         includedSettings = meta.optBoolean("includeSettings", prefGroupsRestored > 0),
         includedWhatsAppAuth = meta.optBoolean("includeWhatsAppAuth", authCount > 0),
         includedWhatsAppStore = meta.optBoolean("includeWhatsAppStore", storeCount > 0),
@@ -419,18 +404,19 @@ object AppBackupManager {
     } catch (e: Exception) {
       return BackupOutcome.Error(e.localizedMessage ?: "Failed to restore backup contents.")
     } finally {
+      plainZipFile.delete()
       stagingRoot.deleteRecursively()
     }
   }
 
-  private fun encryptEnvelope(plainBytes: ByteArray, password: String): ByteArray {
+  private fun encryptFileToStream(plainFile: File, out: OutputStream, password: String): Long {
     val random = SecureRandom()
     val salt = ByteArray(SALT_BYTES).also { random.nextBytes(it) }
     val iv = ByteArray(IV_BYTES).also { random.nextBytes(it) }
     val kdfId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) KDF_PBKDF2_SHA256 else KDF_PBKDF2_SHA1
     val key = deriveKey(password, salt, DEFAULT_ITERATIONS, kdfId)
 
-    val headerOut = ByteArrayOutputStream()
+    val headerOut = ByteArrayOutputStream(HEADER_SIZE)
     DataOutputStream(headerOut).use { dos ->
       dos.write(MAGIC)
       dos.writeByte(FORMAT_VERSION.toInt())
@@ -444,17 +430,38 @@ object AppBackupManager {
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
     cipher.updateAAD(header)
-    val ciphertext = cipher.doFinal(plainBytes)
 
-    return ByteArrayOutputStream(header.size + ciphertext.size).apply {
-      write(header)
-      write(ciphertext)
-    }.toByteArray()
+    var totalWritten = 0L
+    out.write(header)
+    totalWritten += header.size
+
+    val buf = ByteArray(STREAM_BUF_BYTES)
+    BufferedInputStream(plainFile.inputStream(), STREAM_BUF_BYTES).use { fis ->
+      while (true) {
+        val n = fis.read(buf)
+        if (n < 0) break
+        if (n == 0) continue
+        val chunk = cipher.update(buf, 0, n)
+        if (chunk != null && chunk.isNotEmpty()) {
+          out.write(chunk)
+          totalWritten += chunk.size
+        }
+      }
+    }
+    val finalBlock = cipher.doFinal()
+    if (finalBlock != null && finalBlock.isNotEmpty()) {
+      out.write(finalBlock)
+      totalWritten += finalBlock.size
+    }
+    return totalWritten
   }
 
-  private fun decryptEnvelope(envelope: ByteArray, password: String): ByteArray {
-    val headerSize = MAGIC.size + 1 + 1 + 4 + SALT_BYTES + IV_BYTES
-    val dis = DataInputStream(ByteArrayInputStream(envelope))
+  private fun decryptStreamToFile(input: InputStream, destFile: File, password: String): Long {
+    val bis = BufferedInputStream(input, STREAM_BUF_BYTES)
+    val header = ByteArray(HEADER_SIZE)
+    DataInputStream(bis).readFully(header)
+
+    val dis = DataInputStream(ByteArrayInputStream(header))
     val magic = ByteArray(MAGIC.size)
     dis.readFully(magic)
     if (!magic.contentEquals(MAGIC)) {
@@ -475,14 +482,30 @@ object AppBackupManager {
     val salt = ByteArray(SALT_BYTES).also { dis.readFully(it) }
     val iv = ByteArray(IV_BYTES).also { dis.readFully(it) }
 
-    val header = envelope.copyOfRange(0, headerSize)
-    val ciphertext = envelope.copyOfRange(headerSize, envelope.size)
     val key = deriveKey(password, salt, iterations, kdfId)
-
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
     cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
     cipher.updateAAD(header)
-    return cipher.doFinal(ciphertext)
+
+    var totalEnvelopeBytes = header.size.toLong()
+    val buf = ByteArray(STREAM_BUF_BYTES)
+    BufferedOutputStream(destFile.outputStream(), STREAM_BUF_BYTES).use { fos ->
+      while (true) {
+        val n = bis.read(buf)
+        if (n < 0) break
+        if (n == 0) continue
+        totalEnvelopeBytes += n
+        val chunk = cipher.update(buf, 0, n)
+        if (chunk != null && chunk.isNotEmpty()) {
+          fos.write(chunk)
+        }
+      }
+      val finalBlock = cipher.doFinal()
+      if (finalBlock != null && finalBlock.isNotEmpty()) {
+        fos.write(finalBlock)
+      }
+    }
+    return totalEnvelopeBytes
   }
 
   private fun deriveKey(password: String, salt: ByteArray, iterations: Int, kdfId: Byte): SecretKeySpec {
@@ -503,28 +526,22 @@ object AppBackupManager {
     zos: ZipOutputStream,
     zipPrefix: String,
     baseDir: File,
-    startingBytes: Long,
-  ): Pair<Int, Long>? {
+  ): Int {
     var count = 0
-    var bytes = startingBytes
     val baseCanonical = baseDir.canonicalFile
-    val files = baseDir.walkTopDown().filter { it.isFile }.toList()
-    for (file in files) {
-      if (count >= MAX_ENTRY_COUNT) return null
-      if (file.length() > MAX_ENTRY_BYTES) return null
-      bytes += file.length()
-      if (bytes > MAX_UNCOMPRESSED_BYTES) return null
+    for (file in baseDir.walkTopDown()) {
+      if (!file.isFile) continue
       val rel = file.canonicalFile.relativeTo(baseCanonical).path.replace(File.separatorChar, '/')
       val safeRel = sanitizeEntryName(rel) ?: continue
       addFileToZip(zos, "$zipPrefix$safeRel", file)
       count++
     }
-    return count to bytes
+    return count
   }
 
   private fun addFileToZip(zos: ZipOutputStream, entryName: String, file: File) {
     zos.putNextEntry(ZipEntry(entryName))
-    file.inputStream().use { it.copyTo(zos) }
+    file.inputStream().use { it.copyTo(zos, STREAM_BUF_BYTES) }
     zos.closeEntry()
   }
 
@@ -542,14 +559,35 @@ object AppBackupManager {
     return segments.joinToString("/")
   }
 
-  private fun writeConfinedFile(baseDir: File, relPath: String, bytes: ByteArray): File? {
+  private fun writeConfinedFileStream(
+    baseDir: File,
+    relPath: String,
+    input: InputStream,
+    buf: ByteArray,
+  ): File? {
     val baseCanonical = baseDir.canonicalFile
     val target = File(baseCanonical, relPath).canonicalFile
     val basePrefix = baseCanonical.path + File.separator
     if (!target.path.startsWith(basePrefix)) return null
     target.parentFile?.mkdirs()
-    target.writeBytes(bytes)
+    BufferedOutputStream(target.outputStream(), STREAM_BUF_BYTES).use { fos ->
+      while (true) {
+        val n = input.read(buf)
+        if (n < 0) break
+        if (n > 0) fos.write(buf, 0, n)
+      }
+    }
     return target
+  }
+
+  private fun readAllBytes(input: InputStream, buf: ByteArray): ByteArray {
+    val out = ByteArrayOutputStream()
+    while (true) {
+      val n = input.read(buf)
+      if (n < 0) break
+      if (n > 0) out.write(buf, 0, n)
+    }
+    return out.toByteArray()
   }
 
   private fun replaceDirectoryContents(srcDir: File, dstDir: File) {
@@ -570,20 +608,6 @@ object AppBackupManager {
       }
       throw e
     }
-  }
-
-  private fun readBoundedBytes(input: InputStream, maxBytes: Long): ByteArray? {
-    val out = ByteArrayOutputStream()
-    val buf = ByteArray(16 * 1024)
-    var total = 0L
-    while (true) {
-      val n = input.read(buf)
-      if (n < 0) break
-      total += n
-      if (total > maxBytes) return null
-      out.write(buf, 0, n)
-    }
-    return out.toByteArray()
   }
 
   private fun applySharedPrefsXml(prefs: SharedPreferences, xmlBytes: ByteArray): Boolean {
@@ -664,13 +688,21 @@ object AppBackupManager {
     return editor.commit()
   }
 
+  internal fun formatByteSize(bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
+    return when {
+      safe >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", safe / (1024.0 * 1024.0 * 1024.0))
+      safe >= 1024L * 1024L -> String.format(Locale.US, "%.2f MB", safe / (1024.0 * 1024.0))
+      else -> "${(safe / 1024L).coerceAtLeast(1L)} KB"
+    }
+  }
+
   private fun buildSummaryMessage(prefix: String, s: BackupSummary): String {
     val parts = mutableListOf<String>()
     if (s.settingsGroupsRestoredOrSaved > 0) parts.add("${s.settingsGroupsRestoredOrSaved} settings group(s)")
     if (s.authFileCount > 0) parts.add("${s.authFileCount} WhatsApp session file(s)")
     if (s.storeFileCount > 0) parts.add("${s.storeFileCount} saved chat/contact file(s)")
-    val sizeKb = (s.byteSize / 1024L).coerceAtLeast(1L)
     val detail = if (parts.isEmpty()) "0 items" else parts.joinToString(", ")
-    return "$prefix: $detail ($sizeKb KB)."
+    return "$prefix: $detail (${formatByteSize(s.byteSize)})."
   }
 }

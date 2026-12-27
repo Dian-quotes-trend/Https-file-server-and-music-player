@@ -82,12 +82,15 @@ enum class ChessTimeControl(
   val initialSeconds: Int,
   val incrementSeconds: Int,
 ) {
-  UNTIMED("untimed", "No Clock", 0, 0),
-  BLITZ_3("3+0", "3 min", 180, 0),
-  BLITZ_3_2("3+2", "3 | 2", 180, 2),
-  BLITZ_5("5+0", "5 min", 300, 0),
-  RAPID_10("10+0", "10 min", 600, 0),
-  RAPID_15_10("15+10", "15 | 10", 900, 10);
+  UNTIMED("untimed", "Untimed", 0, 0),
+  BULLET_1("1+0", "1+0", 60, 0),
+  BLITZ_3("3+0", "3+0", 180, 0),
+  BLITZ_3_2("3+2", "3+2", 180, 2),
+  BLITZ_5("5+0", "5+0", 300, 0),
+  BLITZ_5_3("5+3", "5+3", 300, 3),
+  RAPID_10("10+0", "10+0", 600, 0),
+  RAPID_10_5("10+5", "10+5", 600, 5),
+  RAPID_15_10("15+10", "15+10", 900, 10);
 
   companion object {
     fun fromId(raw: String?): ChessTimeControl =

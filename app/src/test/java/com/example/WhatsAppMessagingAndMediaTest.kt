@@ -492,4 +492,183 @@ class WhatsAppMessagingAndMediaTest {
     assertFalse("ES6 arrow function found", js.contains("=>"))
     assertFalse("ES6 template literal found", js.contains("`"))
   }
+
+  @Test
+  fun liveSync_handlesSseReconnectAndResetsStaleWebSeqCursor() = runBlocking {
+    val reconnectDeferred = async(start = CoroutineStart.UNDISPATCHED) {
+      withTimeout(2_000) {
+        WhatsAppApiClient.liveEvents.first { it.event == "sse-reconnected" }
+      }
+    }
+    WhatsAppApiClient.recordSseEvent("sse-reconnected", "{}")
+    val ev = reconnectDeferred.await()
+    assertEquals("sse-reconnected", ev.event)
+
+    val js = WhatsAppWebUiModule.JS
+    assertTrue("Web UI must detect server restart when latestSeq < wmdLastSeq", js.contains("d.latestSeq < wmdLastSeq"))
+    assertTrue("Web UI must handle sse-reconnected event", js.contains("sse-reconnected"))
+    assertTrue("Web UI must cache-bust live polling requests", js.contains("&_t="))
+  }
+
+  @Test
+  fun parseStatuses_sanitizesNullSenderNameAndParsesPhoneAndMediaMeta() {
+    val json =
+      """
+      {
+        "statuses": [
+          {
+            "id": "st-null-1",
+            "poster": "256700123456@s.whatsapp.net",
+            "fromName": null,
+            "posterName": "null",
+            "fromMe": false,
+            "type": "image",
+            "text": "Sunset",
+            "timestamp": 1700003000,
+            "media": { "size": 204800, "mimetype": "image/jpeg" }
+          },
+          {
+            "id": "st-lid-2",
+            "poster": "123456789@lid",
+            "fromName": "123456789@lid",
+            "posterPhone": "256777888999",
+            "fromMe": false,
+            "type": "sticker",
+            "timestamp": 1700003010
+          },
+          {
+            "id": "st-me-3",
+            "poster": "256700000001@s.whatsapp.net",
+            "fromMe": true,
+            "type": "video",
+            "timestamp": 1700003020
+          }
+        ]
+      }
+      """.trimIndent()
+    val parsed = WhatsAppJsonParser.parseStatuses(json)
+    assertEquals(3, parsed.size)
+    assertEquals("+256700123456", parsed[0].posterName)
+    assertEquals("256700123456", parsed[0].posterPhone)
+    assertFalse(parsed[0].posterName.equals("null", ignoreCase = true))
+    assertTrue(parsed[0].hasMediaType)
+    assertEquals(204800L, parsed[0].mediaSizeBytes)
+    assertEquals("+256777888999", parsed[1].posterName)
+    assertTrue(parsed[1].hasMediaType)
+    assertEquals("My Status", parsed[2].posterName)
+    assertTrue(parsed[2].hasMediaType)
+  }
+
+  @Test
+  fun offlineStore_persistsAndServesChatsMessagesContactsStatuses_andRejectsPathTraversal() {
+    val ctx = ApplicationProvider.getApplicationContext<android.app.Application>()
+    val store = com.example.lanfilebox.whatsapp.WhatsAppOfflineStore
+    store.clearAll(ctx)
+
+    store.saveChats(
+      ctx,
+      """{"total":1,"chats":[{"id":"256700111222@s.whatsapp.net","unread":2,"lastMessageAt":1700005000,"contact":{"name":"Alice","phone":"256700111222"}}]}""",
+    )
+    store.saveMessages(
+      ctx,
+      "256700111222@s.whatsapp.net",
+      """{"messages":[{"id":"m-off-1","chat":"256700111222@s.whatsapp.net","fromMe":false,"type":"text","text":"Offline readable","timestamp":1700005000}]}""",
+    )
+    store.saveContacts(
+      ctx,
+      """{"total":1,"contacts":[{"jid":"256700111222@s.whatsapp.net","name":"Alice","phone":"256700111222","saved":true}]}""",
+    )
+    store.saveStatuses(
+      ctx,
+      """{"statuses":[{"id":"st-off-1","poster":"256700111222@s.whatsapp.net","fromName":"Alice","fromMe":false,"type":"text","text":"Hi","timestamp":1700005000}]}""",
+    )
+
+    val chatsOffline = store.loadChatsJson(ctx)!!
+    assertTrue(chatsOffline.contains("\"offline\":true"))
+    assertTrue(chatsOffline.contains("Alice"))
+
+    val msgsOffline = store.loadMessagesJson(ctx, "256700111222@s.whatsapp.net")!!
+    assertTrue(msgsOffline.contains("\"offline\":true"))
+    assertTrue(msgsOffline.contains("Offline readable"))
+
+    val contactsOffline = store.loadContactsJson(ctx, search = "ali", savedOnly = true)!!
+    assertTrue(contactsOffline.contains("\"offline\":true"))
+    assertTrue(contactsOffline.contains("Alice"))
+
+    val statusesOffline = store.loadStatusesJson(ctx)!!
+    assertTrue(statusesOffline.contains("\"offline\":true"))
+    assertTrue(statusesOffline.contains("st-off-1"))
+
+    // Safe media resolver confines to layout.mediaDir and decodes encoded filenames while blocking encoded traversal
+    val layout = com.example.lanfilebox.whatsapp.WhatsAppKeystoreManager.ensureStorageLayout(ctx)
+    val safeMedia = File(layout.mediaDir, "chat/photo.jpg").apply {
+      parentFile?.mkdirs()
+      writeBytes(byteArrayOf(1, 2, 3))
+    }
+    val spacedMedia = File(layout.mediaDir, "chat/photo 1.jpg").apply {
+      parentFile?.mkdirs()
+      writeBytes(byteArrayOf(4, 5, 6))
+    }
+    assertNotNull(store.resolveOfflineMediaFile(ctx, "chat/photo.jpg"))
+    assertNotNull(store.resolveOfflineMediaFile(ctx, "chat/photo%201.jpg"))
+    assertEquals(null, store.resolveOfflineMediaFile(ctx, "../auth/creds.json"))
+    assertEquals(null, store.resolveOfflineMediaFile(ctx, "chat/../../secret.txt"))
+    assertEquals(null, store.resolveOfflineMediaFile(ctx, "chat/%2e%2e/auth/creds.json"))
+    assertEquals(null, store.resolveOfflineMediaFile(ctx, "chat/%2e%2e%2fsecret.txt"))
+    assertEquals(null, store.resolveOfflineMediaFile(ctx, "chat/sub%2f..%2fsecret.txt"))
+    safeMedia.delete()
+    spacedMedia.delete()
+
+    // Fallback when engine port is offline
+    val closedPort = ServerSocket(0).use { it.localPort }
+    com.example.lanfilebox.whatsapp.WhatsAppKeystoreManager.testPortOverride = closedPort
+    try {
+      val (cCode, cBody) = WhatsAppApiClient.listChats(ctx)
+      assertEquals(200, cCode)
+      assertTrue(cBody.contains("\"offline\":true"))
+      val (mCode, mBody) = WhatsAppApiClient.listMessages(ctx, "256700111222@s.whatsapp.net")
+      assertEquals(200, mCode)
+      assertTrue(mBody.contains("Offline readable"))
+    } finally {
+      com.example.lanfilebox.whatsapp.WhatsAppKeystoreManager.testPortOverride = null
+      store.clearAll(ctx)
+    }
+  }
+
+  @Test
+  fun waToolkitDefaults_disableAutoDownloadAndBumpExtractionMarker() {
+    val configJs = File("src/main/assets/wa-toolkit/src/config.js").readText()
+    assertTrue(configJs.contains("autoDownloadMedia: bool(env('AUTO_DOWNLOAD_MEDIA'), false)"))
+    assertTrue(configJs.contains("autoDownloadStatus: bool(env('AUTO_DOWNLOAD_STATUS'), false)"))
+
+    val entryJs = File("src/main/assets/wa-toolkit/android-entry.js").readText()
+    assertTrue(entryJs.contains("process.env.AUTO_DOWNLOAD_MEDIA = 'false'"))
+    assertTrue(entryJs.contains("process.env.AUTO_DOWNLOAD_STATUS = 'false'"))
+    assertTrue(entryJs.contains("/__android/recover"))
+
+    val clientJs = File("src/main/assets/wa-toolkit/src/client.js").readText()
+    val resetCount = Regex("this\\._retried405Count\\s*=\\s*0").findAll(clientJs).count()
+    assertTrue("client.js must initialize and reset _retried405Count in constructor/start/recover/logout", resetCount >= 4)
+
+    val bridgeKt = File("src/main/java/com/example/lanfilebox/whatsapp/WhatsAppNodeBridge.kt").readText()
+    assertTrue("Extraction marker must be bumped to v11", bridgeKt.contains("engine_extracted_v11"))
+  }
+
+  @Test
+  fun webUi_statusSenderMediaAndOfflineBadge_stayStrictlyEs5Css2() {
+    val html = WhatsAppWebUiModule.HTML
+    assertTrue(html.contains("Disabled (on-demand only)"))
+
+    val js = WhatsAppWebUiModule.JS
+    assertTrue(js.contains("Offline cache"))
+    assertTrue(js.contains("showing last synced chats."))
+    assertTrue(js.contains("showing last synced messages."))
+    assertTrue(js.contains("posterPhone"))
+    assertTrue(js.contains("video_note"))
+    assertTrue(js.contains("sticker"))
+    assertFalse("ES6 let found", Regex("\\blet\\s+").containsMatchIn(js))
+    assertFalse("ES6 const found", Regex("\\bconst\\s+").containsMatchIn(js))
+    assertFalse("ES6 arrow function found", js.contains("=>"))
+    assertFalse("ES6 template literal found", js.contains("`"))
+  }
 }

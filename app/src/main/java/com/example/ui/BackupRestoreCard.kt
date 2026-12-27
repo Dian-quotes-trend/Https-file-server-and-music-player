@@ -123,7 +123,7 @@ fun BackupRestoreCard(
             fontWeight = FontWeight.SemiBold,
           )
           Text(
-            text = "Save your settings, WhatsApp login session, and messages into a password-protected file before reinstalling or switching devices.",
+            text = "Save your settings, WhatsApp login session, and messages into a password-protected streaming backup with no size or file-count limits.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

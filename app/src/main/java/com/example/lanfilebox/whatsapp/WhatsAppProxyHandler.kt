@@ -104,6 +104,10 @@ object WhatsAppProxyHandler {
         val (ok, msg) = WhatsAppEngineManager.restartEngine(context)
         (if (ok) 200 else 503) to JSONObject().put("ok", ok).put("message", msg).toString()
       }
+      method == "POST" && sub == "/engine/recover" -> {
+        val (code, body) = WhatsAppApiClient.recoverEngine(context)
+        code to body
+      }
 
       // Incremental event poll feed for legacy browsers (iPad 2 Safari compatible)
       method == "GET" && sub == "/events" -> {

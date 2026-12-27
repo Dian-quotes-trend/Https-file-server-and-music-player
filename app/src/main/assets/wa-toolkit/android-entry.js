@@ -14,7 +14,7 @@ if (!process.env.PORT) process.env.PORT = '38411';
 if (!process.env.PRINT_QR) process.env.PRINT_QR = 'false';
 if (!process.env.LOG_LEVEL) process.env.LOG_LEVEL = 'silent';
 if (process.env.SYNC_FULL_HISTORY === undefined) process.env.SYNC_FULL_HISTORY = 'true';
-if (process.env.AUTO_DOWNLOAD_MEDIA === undefined) process.env.AUTO_DOWNLOAD_MEDIA = 'true';
+if (process.env.AUTO_DOWNLOAD_MEDIA === undefined) process.env.AUTO_DOWNLOAD_MEDIA = 'false';
 if (process.env.SAVE_VIEW_ONCE === undefined) process.env.SAVE_VIEW_ONCE = 'false';
 if (process.env.AUTO_DOWNLOAD_STATUS === undefined) process.env.AUTO_DOWNLOAD_STATUS = 'false';
 if (process.env.AUTO_VIEW_STATUS === undefined) process.env.AUTO_VIEW_STATUS = 'false';
@@ -84,20 +84,43 @@ function bearerMatches(req, expectedDigest, crypto) {
   return crypto.timingSafeEqual(got, expectedDigest);
 }
 
+let activeApi = null;
+let activeRecoverFn = null;
+const recoveryTimestamps = [];
+const RECOVERY_WINDOW_MS = 10 * 60 * 1000;
+const MAX_RECOVERIES_PER_WINDOW = 5;
+
+function scheduleAutoRecover(reason) {
+  if (!activeRecoverFn) return;
+  const now = Date.now();
+  while (recoveryTimestamps.length > 0 && now - recoveryTimestamps[0] > RECOVERY_WINDOW_MS) {
+    recoveryTimestamps.shift();
+  }
+  if (recoveryTimestamps.length >= MAX_RECOVERIES_PER_WINDOW) {
+    trace('JS_RECOVER_THROTTLED', reason);
+    return;
+  }
+  recoveryTimestamps.push(now);
+  trace('JS_RECOVER_SCHEDULED', `${reason} (count=${recoveryTimestamps.length}/${MAX_RECOVERIES_PER_WINDOW})`);
+  setTimeout(() => {
+    if (activeRecoverFn) activeRecoverFn(reason).catch(() => {});
+  }, 1500).unref?.();
+}
+
 process.on('unhandledRejection', (e) => {
   const msg = e && e.message ? e.message : String(e);
   trace('JS_UNHANDLED_REJECTION', msg);
   writeLastError('JS_UNHANDLED_REJECTION', e);
   console.error('[wa-android] unhandledRejection:', msg);
+  scheduleAutoRecover('unhandledRejection');
 });
 process.on('uncaughtException', (e) => {
   const msg = e && e.message ? e.message : String(e);
   trace('JS_UNCAUGHT_EXCEPTION', msg);
   writeLastError('JS_UNCAUGHT_EXCEPTION', e);
   console.error('[wa-android] uncaughtException:', msg);
+  scheduleAutoRecover('uncaughtException');
 });
-
-let activeApi = null;
 
 async function main() {
   trace('JS_REQUIRE_CRYPTO');
@@ -154,9 +177,37 @@ async function main() {
   // Register clean lifecycle handlers BEFORE wa.start() so early SIGTERM never skips cleanup.
   let closing = false;
   let paused = false;
+  let recoveringPromise = null;
+  const recoverWa = async (reason = 'manual') => {
+    if (closing) return { recovered: false, reason: 'closing' };
+    if (recoveringPromise) return recoveringPromise;
+    recoveringPromise = (async () => {
+      trace('JS_RECOVER_BEGIN', reason);
+      try {
+        paused = false;
+        await wa.stop().catch(() => {});
+        await new Promise((r) => setTimeout(r, 400));
+        if (closing) return { recovered: false, reason: 'closing' };
+        await wa.start();
+        trace('JS_RECOVER_OK', reason);
+        return { recovered: true, reason };
+      } catch (e) {
+        const msg = e && e.message ? e.message : String(e);
+        trace('JS_RECOVER_ERROR', `${reason}: ${msg}`);
+        writeLastError('JS_RECOVER_ERROR', e);
+        return { recovered: false, reason, error: msg };
+      } finally {
+        recoveringPromise = null;
+      }
+    })();
+    return recoveringPromise;
+  };
+  activeRecoverFn = recoverWa;
+
   const shutdown = async () => {
     if (closing) return;
     closing = true;
+    activeRecoverFn = null;
     trace('JS_SHUTDOWN_BEGIN');
     await wa.stop().catch(() => {});
     await api.close().catch(() => {});
@@ -167,13 +218,13 @@ async function main() {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 
-  // Wrap HTTP request listener to provide loopback-only pause/resume controls
+  // Wrap HTTP request listener to provide loopback-only pause/resume/recover controls
   // (V8/libuv cannot call node::Start() twice in one Android process).
   const baseListeners = api.server.listeners('request').slice();
   api.server.removeAllListeners('request');
   api.server.on('request', async (req, res) => {
     const pathname = (req.url || '').split('?')[0];
-    if (pathname === '/__android/pause' || pathname === '/__android/resume') {
+    if (pathname === '/__android/pause' || pathname === '/__android/resume' || pathname === '/__android/recover') {
       if (req.method !== 'POST' || !isLoopbackAddr(req.socket.remoteAddress || '') || !bearerMatches(req, keyDigest, crypto)) {
         res.writeHead(401, { 'content-type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: 'Loopback control unauthorized.' } }));
@@ -185,6 +236,10 @@ async function main() {
           await wa.stop().catch(() => {});
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ paused: true }));
+        } else if (pathname === '/__android/recover') {
+          const result = await recoverWa('android_api');
+          res.writeHead(result.recovered ? 200 : 500, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(result));
         } else {
           if (paused) {
             paused = false;

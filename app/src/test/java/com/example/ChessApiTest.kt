@@ -202,4 +202,53 @@ class ChessApiTest {
     assertFalse(setJson.getBoolean("useBook"))
     assertFalse(setJson.getBoolean("humanStyle"))
   }
+
+  @Test
+  fun chessApi_validatesFenPromotionRandomColorResignAndDraw() {
+    val (badFenCode, _) =
+      request("POST", "/api/games/chess/new", "mode=ai&playerColor=w&fen=not-a-valid-fen")
+    assertEquals(400, badFenCode)
+
+    val (randCode, randBody) =
+      request("POST", "/api/games/chess/new", "mode=ai&playerColor=random&difficulty=easy")
+    assertEquals(200, randCode)
+    val randColor = JSONObject(randBody).getString("playerColor")
+    assertTrue("Expected w or b, got $randColor", randColor == "w" || randColor == "b")
+
+    val (promoSetupCode, _) =
+      request("POST", "/api/games/chess/new", "mode=pass&fen=4k3/P7/8/8/8/8/8/4K3 w - - 0 1")
+    assertEquals(200, promoSetupCode)
+    val (badPromoCode, _) =
+      request("POST", "/api/games/chess/move", "from=a7&to=a8&promotion=x")
+    assertEquals(400, badPromoCode)
+
+    // Draw agreed works in Pass & Play
+    val (drawPassCode, drawPassBody) = request("POST", "/api/games/chess/draw", "")
+    assertEquals(200, drawPassCode)
+    assertEquals("draw", JSONObject(drawPassBody).getString("status"))
+
+    // Draw agreement is rejected in AI mode
+    val (aiNewCode, _) =
+      request("POST", "/api/games/chess/new", "mode=ai&playerColor=w&difficulty=easy")
+    assertEquals(200, aiNewCode)
+    val (drawAiCode, _) = request("POST", "/api/games/chess/draw", "")
+    assertEquals(400, drawAiCode)
+
+    // Resign ends game and blocks further moves
+    val (resignCode, resignBody) = request("POST", "/api/games/chess/resign", "")
+    assertEquals(200, resignCode)
+    val resignedJson = JSONObject(resignBody)
+    assertTrue(resignedJson.getBoolean("resigned"))
+    assertEquals("checkmate", resignedJson.getString("status"))
+    assertEquals("b", resignedJson.getString("winner"))
+    assertEquals("White resigned", resignedJson.getString("drawReason"))
+    val (moveAfterResignCode, _) = request("POST", "/api/games/chess/move", "from=e2&to=e4")
+    assertTrue(moveAfterResignCode in 400..499)
+
+    val (_, html) = request("GET", "/")
+    assertTrue(html.contains("id=\"chessErrorBox\""))
+    assertTrue(html.contains("id=\"chessColorRandomBtn\""))
+    assertTrue(html.contains("id=\"chessResignBtn\""))
+    assertTrue(html.contains("id=\"chessDrawBtn\""))
+  }
 }

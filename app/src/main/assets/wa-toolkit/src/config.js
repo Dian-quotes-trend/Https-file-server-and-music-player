@@ -43,7 +43,7 @@ function build() {
     pairNumber: (env('PAIR_NUMBER') || '').replace(/\D/g, ''),
     printQr: bool(env('PRINT_QR'), true),
     syncFullHistory: bool(env('SYNC_FULL_HISTORY'), true),
-    autoDownloadMedia: bool(env('AUTO_DOWNLOAD_MEDIA'), true),
+    autoDownloadMedia: bool(env('AUTO_DOWNLOAD_MEDIA'), false),
     saveViewOnce: bool(env('SAVE_VIEW_ONCE'), false),
     autoDownloadStatus: bool(env('AUTO_DOWNLOAD_STATUS'), false),
     autoViewStatus: bool(env('AUTO_VIEW_STATUS'), false),
