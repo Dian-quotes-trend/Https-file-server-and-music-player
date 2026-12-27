@@ -431,6 +431,22 @@ object SafDriveManager {
       .toString()
   }
 
+  fun getFileMeta(context: Context, treeUri: Uri, relPath: String): Pair<String, Long>? {
+    val doc = resolveDocument(context, treeUri, relPath) ?: return null
+    if (doc.isDirectory) return null
+    val mime =
+      doc.mimeType.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+        ?: guessMime(doc.name)
+    val len =
+      if (doc.sizeBytes > 0L) doc.sizeBytes
+      else {
+        runCatching {
+          context.contentResolver.openFileDescriptor(doc.docUri, "r")?.use { it.statSize.coerceAtLeast(0L) }
+        }.getOrNull() ?: 0L
+      }
+    return mime to len
+  }
+
   fun streamFileWithRange(
     context: Context,
     treeUri: Uri,
@@ -1264,7 +1280,29 @@ object SafDriveManager {
 
   private fun guessMime(name: String): String {
     val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
-    return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    return when (ext) {
+      "mp4", "m4v" -> "video/mp4"
+      "mov" -> "video/quicktime"
+      "webm" -> "video/webm"
+      "mkv" -> "video/x-matroska"
+      "3gp" -> "video/3gpp"
+      "avi" -> "video/x-msvideo"
+      "mp3" -> "audio/mpeg"
+      "m4a", "m4b", "aac" -> "audio/mp4"
+      "wav" -> "audio/wav"
+      "ogg", "oga" -> "audio/ogg"
+      "opus" -> "audio/opus"
+      "flac" -> "audio/flac"
+      "jpg", "jpeg" -> "image/jpeg"
+      "png" -> "image/png"
+      "gif" -> "image/gif"
+      "bmp" -> "image/bmp"
+      "webp" -> "image/webp"
+      "svg" -> "image/svg+xml"
+      "avif" -> "image/avif"
+      "heic", "heif" -> "image/heic"
+      else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
   }
 
   private fun parseByteRange(header: String?, totalLength: Long): Pair<Long, Long>? {

@@ -42,7 +42,7 @@ class FsiSchedulerAndHubTest {
   fun intervalPersistence_defaultsTo30AndSupportsAllOptions() {
     assertEquals(FsiScheduler.DEFAULT_INTERVAL_MINUTES, FsiScheduler.getIntervalMinutes(context))
 
-    for (mins in listOf(5, 10, 20, 30, 60)) {
+    for (mins in listOf(2, 5, 10, 20, 30, 60)) {
       val scheduled = FsiScheduler.setIntervalMinutes(context, mins)
       assertEquals(mins, FsiScheduler.getIntervalMinutes(context))
       assertTrue("Expected positive trigger time for ${mins}m", scheduled > System.currentTimeMillis())
@@ -86,14 +86,14 @@ class FsiSchedulerAndHubTest {
     FsiScheduler.setIntervalMinutes(context, 15) // invalid -> normalizes to 30
     assertEquals(FsiScheduler.DEFAULT_INTERVAL_MINUTES, FsiScheduler.getIntervalMinutes(context))
 
-    FsiScheduler.setIntervalMinutes(context, 5)
+    FsiScheduler.setIntervalMinutes(context, 2)
     FsiScheduler.showHubNotification(context, isFromAlarm = true)
     val baseNow = 1_700_000_000_000L
 
     val nextTrigger = FsiScheduler.snooze(context, nowMs = baseNow)
 
     assertNull(shadowOf(notificationManager).getNotification(FsiScheduler.NOTIFICATION_ID))
-    assertEquals(baseNow + 5 * 60_000L, nextTrigger)
+    assertEquals(baseNow + 2 * 60_000L, nextTrigger)
     assertEquals(nextTrigger, shadowOf(alarmManager).peekNextScheduledAlarm()!!.triggerAtMs)
   }
 
@@ -183,6 +183,11 @@ class FsiSchedulerAndHubTest {
       pkgInfo.receivers?.firstOrNull { it.name == FsiAlarmReceiver::class.java.name }
     assertNotNull("FsiAlarmReceiver must be declared in AndroidManifest.xml", fsiReceiver)
     assertFalse("FsiAlarmReceiver must not be exported", fsiReceiver!!.exported)
+
+    val musicActivity =
+      pkgInfo.activities?.firstOrNull { it.name == MusicPlayerActivity::class.java.name }
+    assertNotNull("MusicPlayerActivity must be declared in AndroidManifest.xml", musicActivity)
+    assertFalse("MusicPlayerActivity must not be exported", musicActivity!!.exported)
   }
 
   @Test
@@ -332,5 +337,37 @@ class FsiSchedulerAndHubTest {
     ServerRuntimeBus.clearClientHistory()
     assertTrue(ServerRuntimeBus.state.value.clientHistory.isEmpty())
     assertEquals(0, ServerRuntimeBus.state.value.activeLanClientCount(now + 100))
+  }
+
+  @Test
+  fun shakeTriggerTracker_triggersOnceWithCooldown_andRespectsHubVisibilityAndToggle() {
+    val prefs = ServerPreferences(context)
+    assertTrue("Shake-to-open defaults to enabled", prefs.isShakeToOpenHubEnabled())
+    prefs.setShakeToOpenHubEnabled(false)
+    assertFalse(prefs.isShakeToOpenHubEnabled())
+    prefs.setShakeToOpenHubEnabled(true)
+    assertTrue(prefs.isShakeToOpenHubEnabled())
+
+    val tracker = HttpFileServerService.ShakeTriggerTracker()
+    // Baseline rest sample
+    assertFalse(tracker.onAccelerationSample(0f, 9.81f, 0f, nowMs = 1_000L, hubAlreadyVisible = false))
+    // Weak movement does not trigger
+    assertFalse(tracker.onAccelerationSample(1f, 10.2f, 0.5f, nowMs = 1_100L, hubAlreadyVisible = false))
+
+    // Two moderate spikes spaced >= 100ms trigger the hub
+    assertFalse(tracker.onAccelerationSample(22f, 9.81f, 0f, nowMs = 1_250L, hubAlreadyVisible = false))
+    assertTrue(tracker.onAccelerationSample(-22f, 9.81f, 0f, nowMs = 1_450L, hubAlreadyVisible = false))
+
+    // Cooldown suppresses immediate re-trigger
+    assertFalse(tracker.onAccelerationSample(32f, 0f, 0f, nowMs = 2_000L, hubAlreadyVisible = false))
+
+    // Suppressed when hub is already visible or toggle is disabled
+    assertFalse(tracker.onAccelerationSample(35f, 0f, 0f, nowMs = 7_000L, hubAlreadyVisible = true))
+    assertFalse(
+      tracker.onAccelerationSample(35f, 0f, 0f, nowMs = 7_500L, hubAlreadyVisible = false, enabled = false)
+    )
+
+    // Strong single spike triggers once cooldown elapsed and hub hidden
+    assertTrue(tracker.onAccelerationSample(-35f, 0f, 0f, nowMs = 8_000L, hubAlreadyVisible = false, enabled = true))
   }
 }

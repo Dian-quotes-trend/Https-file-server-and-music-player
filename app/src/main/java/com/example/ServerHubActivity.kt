@@ -15,14 +15,22 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -127,6 +135,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -169,6 +178,9 @@ class ServerHubActivity : ComponentActivity() {
           },
           onOpenMainDestination = { tab ->
             openMainActivityWithUnlock(tab)
+          },
+          onOpenMusicPlayer = {
+            startActivity(Intent(this, MusicPlayerActivity::class.java))
           },
         )
       }
@@ -250,6 +262,7 @@ private fun ServerHubScreen(
   onDismissAndClose: () -> Unit,
   onSnoozeAndClose: () -> Unit,
   onOpenMainDestination: (String) -> Unit,
+  onOpenMusicPlayer: () -> Unit = {},
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -272,6 +285,10 @@ private fun ServerHubScreen(
   var copiedFeedback by remember { mutableStateOf(false) }
   var quickControlNotice by remember { mutableStateOf<String?>(null) }
   var showWebUi by remember { mutableStateOf(false) }
+  var hasCreatedWebUi by remember { mutableStateOf(false) }
+  var webRouteUrl by remember { mutableStateOf("") }
+  var webRouteNonce by remember { mutableIntStateOf(0) }
+  var lastRequestedWebRoute by remember { mutableStateOf<String?>(null) }
   var showChess by remember { mutableStateOf(false) }
   var showQrDialog by remember { mutableStateOf(false) }
   var showClientsDialog by remember { mutableStateOf(false) }
@@ -329,9 +346,8 @@ private fun ServerHubScreen(
     }
   }
 
-  BackHandler(enabled = showWebUi || showChess) {
-    if (showWebUi) showWebUi = false
-    if (showChess) showChess = false
+  BackHandler(enabled = showChess) {
+    showChess = false
   }
 
   val isRunning = runtime.status == ServerStatus.RUNNING
@@ -380,7 +396,7 @@ private fun ServerHubScreen(
     pendingPinAction = PendingProtectedAction(label = label, onAuthorized = action)
   }
 
-  fun openAuthorizedWebUi() {
+  fun openAuthorizedWebRoute(targetUrl: String) {
     if (prefs.isPinLockActive()) {
       runCatching {
         val token = prefs.createSessionToken()
@@ -391,6 +407,15 @@ private fun ServerHubScreen(
         cm.flush()
       }
     }
+    hasCreatedWebUi = true
+    if (lastRequestedWebRoute != targetUrl) {
+      lastRequestedWebRoute = targetUrl
+      webRouteUrl = targetUrl
+      webRouteNonce += 1
+    } else if (webRouteUrl.isBlank()) {
+      webRouteUrl = targetUrl
+      webRouteNonce += 1
+    }
     showWebUi = true
   }
 
@@ -399,15 +424,7 @@ private fun ServerHubScreen(
     return
   }
 
-  if (showWebUi) {
-    LazyEmbeddedWebUiPane(
-      isServerRunning = isRunning,
-      loopbackUrl = loopbackWebUrl,
-      onStartServer = ::toggleServer,
-      onBackToHub = { showWebUi = false },
-    )
-    return
-  }
+  Box(modifier = Modifier.fillMaxSize()) {
 
   Surface(
     modifier = Modifier.fillMaxSize(),
@@ -643,16 +660,14 @@ private fun ServerHubScreen(
               title = stringResource(R.string.fsi_hub_play_music),
               subtitle =
                 when {
-                  isPlayingMusic && audioState.trackName.isNotBlank() -> audioState.trackName
-                  isPlayingMusic -> "Playing • Tap to pause"
-                  audioState.state == HostPlaybackState.PAUSED -> "Paused • Tap to resume"
-                  else -> "Toggle host audio"
+                  isPlayingMusic && audioState.trackName.isNotBlank() ->
+                    "Playing • ${audioState.trackName}"
+                  audioState.state == HostPlaybackState.PAUSED && audioState.trackName.isNotBlank() ->
+                    "Paused • ${audioState.trackName}"
+                  else -> "Open Music Player"
                 },
               contentDescription = stringResource(R.string.cd_hub_play_music),
-              onClick = {
-                val rootDir = prefs.getRootDirectory()
-                HostAudioManager.toggle(context, rootDir, rootDir)
-              },
+              onClick = onOpenMusicPlayer,
             )
           }
 
@@ -665,11 +680,11 @@ private fun ServerHubScreen(
               icon = Icons.Outlined.FolderOpen,
               accentColor = MaterialTheme.colorScheme.primary,
               title = stringResource(R.string.fsi_hub_browse_files),
-              subtitle = "Open LAN FileBox app",
+              subtitle = "Browse media in Hub",
               contentDescription = stringResource(R.string.cd_hub_browse_files),
               onClick = {
                 runSensitiveAction("Browse Files") {
-                  onOpenMainDestination(FsiScheduler.TAB_OVERVIEW)
+                  openAuthorizedWebRoute("${loopbackWebUrl}?tab=browse")
                 }
               },
             )
@@ -717,11 +732,11 @@ private fun ServerHubScreen(
               icon = Icons.AutoMirrored.Outlined.Chat,
               accentColor = MaterialTheme.colorScheme.tertiary,
               title = stringResource(R.string.fsi_hub_whatsapp),
-              subtitle = "Local bridge controls",
+              subtitle = "Open inside Hub Web UI",
               contentDescription = stringResource(R.string.cd_hub_whatsapp),
               onClick = {
                 runSensitiveAction("WhatsApp") {
-                  onOpenMainDestination(FsiScheduler.TAB_WHATSAPP)
+                  openAuthorizedWebRoute("${loopbackWebUrl}whatsapp")
                 }
               },
             )
@@ -735,7 +750,7 @@ private fun ServerHubScreen(
             subtitle = "Lazy embedded browser at $loopbackWebUrl",
             contentDescription = stringResource(R.string.cd_hub_open_web_ui),
             highlighted = true,
-            onClick = { runSensitiveAction("Open ES5 Web UI") { openAuthorizedWebUi() } },
+            onClick = { runSensitiveAction("Open ES5 Web UI") { openAuthorizedWebRoute(loopbackWebUrl) } },
           )
         }
 
@@ -756,6 +771,19 @@ private fun ServerHubScreen(
           onSnooze = onSnoozeAndClose,
         )
       }
+    }
+  }
+
+    if (hasCreatedWebUi) {
+      LazyEmbeddedWebUiPane(
+        visible = showWebUi,
+        isServerRunning = isRunning,
+        targetUrl = webRouteUrl.ifBlank { loopbackWebUrl },
+        routeNonce = webRouteNonce,
+        allowedLanIp = displayIp,
+        onStartServer = ::toggleServer,
+        onBackToHub = { showWebUi = false },
+      )
     }
   }
 
@@ -1419,7 +1447,7 @@ private fun FsiControlsBar(
           val mode = if (exactAlarmGranted) "exact" else "fallback"
           if (nextTriggerMs > System.currentTimeMillis()) {
             val remainMin =
-              ((nextTriggerMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
+              ((nextTriggerMs - System.currentTimeMillis() + 30_000L) / 60_000L).coerceAtLeast(1L)
             "Active • next in ~${remainMin}m ($mode)"
           } else {
             "Active • ${selectedIntervalMinutes}m ($mode)"
@@ -1549,14 +1577,36 @@ private fun FsiControlsBar(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun LazyEmbeddedWebUiPane(
+  visible: Boolean,
   isServerRunning: Boolean,
-  loopbackUrl: String,
+  targetUrl: String,
+  routeNonce: Int,
+  allowedLanIp: String,
   onStartServer: () -> Unit,
   onBackToHub: () -> Unit,
 ) {
   var loadProgress by remember { mutableIntStateOf(0) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
+  var lastAppliedNonce by remember { mutableIntStateOf(0) }
   var pendingFileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+  var customFullscreenView by remember { mutableStateOf<View?>(null) }
+  var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+
+  fun closeCustomFullscreenView() {
+    runCatching { customFullscreenCallback?.onCustomViewHidden() }
+    customFullscreenCallback = null
+    customFullscreenView = null
+  }
+
+  BackHandler(enabled = visible) {
+    if (customFullscreenView != null) {
+      closeCustomFullscreenView()
+    } else if (webViewRef?.canGoBack() == true) {
+      webViewRef?.goBack()
+    } else {
+      onBackToHub()
+    }
+  }
 
   val fileChooserLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -1580,6 +1630,7 @@ private fun LazyEmbeddedWebUiPane(
 
   DisposableEffect(Unit) {
     onDispose {
+      closeCustomFullscreenView()
       pendingFileChooserCallback?.onReceiveValue(null)
       pendingFileChooserCallback = null
       webViewRef?.apply {
@@ -1591,48 +1642,54 @@ private fun LazyEmbeddedWebUiPane(
   }
 
   Surface(
-    modifier = Modifier.fillMaxSize(),
+    modifier =
+      Modifier.fillMaxSize()
+        .zIndex(if (visible) 2f else -1f)
+        .alpha(if (visible) 1f else 0f),
     color = MaterialTheme.colorScheme.background,
   ) {
     Box(
       modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
       if (!isServerRunning) {
-        Column(
-          modifier = Modifier.align(Alignment.Center).padding(24.dp).testTag("hub_webui_stopped_state"),
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Outlined.Language,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(44.dp),
-          )
-          Text(
-            text = "Local server is stopped",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground,
-          )
-          Text(
-            text = "Start the server to load the ES5 Web UI at $loopbackUrl",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
-          Button(
-            onClick = onStartServer,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("hub_webui_start_server_button"),
+        if (visible) {
+          Column(
+            modifier =
+              Modifier.align(Alignment.Center).padding(24.dp).testTag("hub_webui_stopped_state"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
           ) {
-            Icon(imageVector = Icons.Outlined.PlayArrow, contentDescription = null)
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(stringResource(R.string.action_start_server))
-          }
-          TextButton(
-            onClick = onBackToHub,
-            modifier = Modifier.heightIn(min = 48.dp),
-          ) {
-            Text(stringResource(R.string.fsi_hub_back_to_hub))
+            Icon(
+              imageVector = Icons.Outlined.Language,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(44.dp),
+            )
+            Text(
+              text = "Local server is stopped",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+              text = "Start the server to load the ES5 Web UI at $targetUrl",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(
+              onClick = onStartServer,
+              modifier = Modifier.heightIn(min = 48.dp).testTag("hub_webui_start_server_button"),
+            ) {
+              Icon(imageVector = Icons.Outlined.PlayArrow, contentDescription = null)
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(stringResource(R.string.action_start_server))
+            }
+            TextButton(
+              onClick = onBackToHub,
+              modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+              Text(stringResource(R.string.fsi_hub_back_to_hub))
+            }
           }
         }
       } else {
@@ -1640,16 +1697,48 @@ private fun LazyEmbeddedWebUiPane(
           modifier = Modifier.fillMaxSize().testTag("hub_embedded_webview"),
           factory = { ctx ->
             WebView(ctx).apply {
+              CookieManager.getInstance().setAcceptCookie(true)
+              CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
               settings.javaScriptEnabled = true
               settings.domStorageEnabled = true
+              settings.mediaPlaybackRequiresUserGesture = false
               settings.allowFileAccess = true
               settings.allowContentAccess = true
+              settings.useWideViewPort = true
+              settings.loadWithOverviewMode = true
+              settings.builtInZoomControls = true
+              settings.displayZoomControls = false
               settings.cacheMode = WebSettings.LOAD_DEFAULT
-              settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+              settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
               webChromeClient =
                 object : WebChromeClient() {
                   override fun onProgressChanged(view: WebView?, newProgress: Int) {
                     loadProgress = newProgress
+                  }
+
+                  override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (consoleMessage != null) {
+                      Log.d(
+                        "HubWebView",
+                        "[${consoleMessage.messageLevel()}] ${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})",
+                      )
+                    }
+                    return false
+                  }
+
+                  override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    if (view == null) {
+                      callback?.onCustomViewHidden()
+                      return
+                    }
+                    customFullscreenCallback?.onCustomViewHidden()
+                    customFullscreenView = view
+                    customFullscreenCallback = callback
+                  }
+
+                  override fun onHideCustomView() {
+                    customFullscreenCallback = null
+                    customFullscreenView = null
                   }
 
                   override fun onShowFileChooser(
@@ -1677,33 +1766,123 @@ private fun LazyEmbeddedWebUiPane(
                 }
               webViewClient =
                 object : WebViewClient() {
+                  override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                  ): Boolean {
+                    val uri = request?.url ?: return false
+                    val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+                    val host = uri.host?.lowercase(Locale.US).orEmpty()
+                    if (scheme == "http" || scheme == "https") {
+                      val isLocalHost =
+                        host == "127.0.0.1" ||
+                          host == "localhost" ||
+                          host == "::1" ||
+                          (allowedLanIp.isNotBlank() && host == allowedLanIp.lowercase(Locale.US))
+                      if (isLocalHost) {
+                        return false
+                      }
+                      return false
+                    }
+                    if (scheme == "mailto" || scheme == "tel" || scheme == "whatsapp") {
+                      runCatching {
+                        view?.context?.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                      }
+                      return true
+                    }
+                    return false
+                  }
+
+                  override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?,
+                  ) {
+                    Log.w(
+                      "HubWebView",
+                      "WebView error (${error?.errorCode}): ${error?.description} url=${request?.url}",
+                    )
+                  }
+
+                  override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?,
+                  ) {
+                    Log.w(
+                      "HubWebView",
+                      "WebView HTTP ${errorResponse?.statusCode} ${errorResponse?.reasonPhrase} url=${request?.url}",
+                    )
+                  }
+
                   @SuppressLint("WebViewClientOnReceivedSslError")
                   override fun onReceivedSslError(
                     view: WebView?,
                     handler: SslErrorHandler?,
                     error: SslError?,
                   ) {
-                    // Allow self-signed TLS for local loopback inside the embedded hub WebView.
-                    val host = runCatching { Uri.parse(error?.url).host?.lowercase() }.getOrNull()
-                    if (host == "127.0.0.1" || host == "localhost") {
+                    // Allow self-signed TLS for local loopback/LAN inside the embedded hub WebView.
+                    val host = runCatching { Uri.parse(error?.url).host?.lowercase(Locale.US) }.getOrNull()
+                    if (
+                      host == "127.0.0.1" ||
+                        host == "localhost" ||
+                        (allowedLanIp.isNotBlank() && host == allowedLanIp.lowercase(Locale.US))
+                    ) {
                       handler?.proceed()
                     } else {
                       handler?.cancel()
                     }
                   }
                 }
-              loadUrl(loopbackUrl)
+              lastAppliedNonce = routeNonce
+              loadUrl(targetUrl)
               webViewRef = this
             }
           },
           update = { wv ->
-            if (wv.url.isNullOrBlank()) {
-              wv.loadUrl(loopbackUrl)
+            wv.visibility = if (visible) View.VISIBLE else View.GONE
+            if (wv.url.isNullOrBlank() || lastAppliedNonce != routeNonce) {
+              lastAppliedNonce = routeNonce
+              wv.loadUrl(targetUrl)
+            }
+          },
+          onRelease = { wv ->
+            wv.stopLoading()
+            wv.destroy()
+            if (webViewRef === wv) {
+              webViewRef = null
             }
           },
         )
 
-        if (loadProgress in 1..99) {
+        val fullscreenView = customFullscreenView
+        if (fullscreenView != null && visible) {
+          Box(
+            modifier =
+              Modifier.fillMaxSize()
+                .background(Color.Black)
+                .zIndex(5f)
+                .testTag("hub_webview_fullscreen_video"),
+          ) {
+            AndroidView(
+              modifier = Modifier.fillMaxSize(),
+              factory = { ctx ->
+                FrameLayout(ctx).apply {
+                  (fullscreenView.parent as? ViewGroup)?.removeView(fullscreenView)
+                  addView(
+                    fullscreenView,
+                    FrameLayout.LayoutParams(
+                      ViewGroup.LayoutParams.MATCH_PARENT,
+                      ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                  )
+                }
+              },
+            )
+          }
+        }
+
+        if (visible && loadProgress in 1..99) {
           LinearProgressIndicator(
             progress = { loadProgress / 100f },
             modifier = Modifier.fillMaxWidth().height(3.dp).align(Alignment.TopCenter),
@@ -1712,37 +1891,39 @@ private fun LazyEmbeddedWebUiPane(
         }
       }
 
-      // Floating Back to Hub pill button
-      Surface(
-        modifier =
-          Modifier.align(Alignment.BottomEnd)
-            .padding(16.dp)
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .clickable(onClick = onBackToHub)
-            .testTag("hub_back_to_native_button"),
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
-        shadowElevation = 6.dp,
-      ) {
-        Row(
-          modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+      if (visible) {
+        // Floating Back to Hub pill button
+        Surface(
+          modifier =
+            Modifier.align(Alignment.BottomEnd)
+              .padding(16.dp)
+              .heightIn(min = 48.dp)
+              .clip(RoundedCornerShape(24.dp))
+              .clickable(onClick = onBackToHub)
+              .testTag("hub_back_to_native_button"),
+          shape = RoundedCornerShape(24.dp),
+          color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+          shadowElevation = 6.dp,
         ) {
-          Icon(
-            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-            contentDescription = stringResource(R.string.cd_hub_back_to_hub),
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp),
-          )
-          Text(
-            text = stringResource(R.string.fsi_hub_back_to_hub),
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
+          Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+              contentDescription = stringResource(R.string.cd_hub_back_to_hub),
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = stringResource(R.string.fsi_hub_back_to_hub),
+              style = MaterialTheme.typography.labelLarge,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+          }
         }
       }
     }

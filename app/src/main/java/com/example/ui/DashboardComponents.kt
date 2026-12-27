@@ -686,6 +686,7 @@ fun ReliabilityTogglesCard(
   onWakeLockToggle: (Boolean) -> Unit,
   onWifiLockToggle: (Boolean) -> Unit,
   onScreenAwakeToggle: (Boolean) -> Unit = {},
+  onShakeToOpenToggle: (Boolean) -> Unit = {},
 ) {
   ElevatedCard(
     modifier = Modifier.fillMaxWidth(),
@@ -738,6 +739,17 @@ fun ReliabilityTogglesCard(
         checked = uiState.settings.keepScreenAwake,
         onCheckedChange = onScreenAwakeToggle,
         testTag = "screen_awake_switch",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      ToggleSettingRow(
+        icon = Icons.Outlined.Vibration,
+        title = stringResource(R.string.label_shake_to_open),
+        subtitle = stringResource(R.string.desc_shake_to_open),
+        checked = uiState.settings.shakeToOpenHub,
+        onCheckedChange = onShakeToOpenToggle,
+        testTag = "shake_to_open_switch",
       )
     }
   }

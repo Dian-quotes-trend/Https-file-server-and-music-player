@@ -12,6 +12,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -57,6 +58,15 @@ data class HostAudioStatus(
   val error: String = "",
 )
 
+data class HostAudioQueueTrack(
+  val index: Int,
+  val title: String,
+  val artistOrFolder: String,
+  val relPath: String,
+  val filePath: String,
+  val isCurrent: Boolean,
+)
+
 object HostAudioManager {
 
   private const val MAX_SCAN_TRACKS = 500
@@ -94,6 +104,9 @@ object HostAudioManager {
 
   private val _statusState = MutableStateFlow(HostAudioStatus())
   val statusState: StateFlow<HostAudioStatus> = _statusState.asStateFlow()
+
+  private val _queueState = MutableStateFlow<List<HostAudioQueueTrack>>(emptyList())
+  val queueState: StateFlow<List<HostAudioQueueTrack>> = _queueState.asStateFlow()
 
   fun isMediaSessionActive(): Boolean = synchronized(lock) { mediaSession?.isActive == true }
 
@@ -157,7 +170,50 @@ object HostAudioManager {
       appContextRef = context.applicationContext
       val status = buildStatusLocked(context.applicationContext)
       _statusState.value = status
+      publishQueueLocked()
       return toJson(status)
+    }
+  }
+
+  fun ensureQueueLoaded(context: Context, rootDir: File): List<HostAudioQueueTrack> {
+    val appCtx = context.applicationContext
+    val alreadyHasQueue =
+      synchronized(lock) {
+        appContextRef = appCtx
+        if (activeRootDir == null) activeRootDir = rootDir
+        queue.isNotEmpty()
+      }
+    if (!alreadyHasQueue) {
+      val scanned = scanLibraryAudioFiles(rootDir)
+      synchronized(lock) {
+        appContextRef = appCtx
+        activeRootDir = rootDir
+        if (queue.isEmpty() && scanned.isNotEmpty()) {
+          orderedQueue = scanned
+          queue = if (shuffleEnabled) scanned.shuffled() else scanned
+        }
+        val st = buildStatusLocked(appCtx)
+        _statusState.value = st
+        publishQueueLocked()
+        return _queueState.value
+      }
+    }
+    return synchronized(lock) {
+      publishQueueLocked()
+      _queueState.value
+    }
+  }
+
+  fun loadEmbeddedAlbumArt(filePath: String): ByteArray? {
+    if (filePath.isBlank()) return null
+    val retriever = MediaMetadataRetriever()
+    return try {
+      retriever.setDataSource(filePath)
+      retriever.embeddedPicture
+    } catch (_: Exception) {
+      null
+    } finally {
+      runCatching { retriever.release() }
     }
   }
 
@@ -397,6 +453,7 @@ object HostAudioManager {
       currentError = ""
       val st = buildStatusLocked(appCtx)
       _statusState.value = st
+      publishQueueLocked()
       return 200 to toJson(st, ok = true)
     }
   }
@@ -512,6 +569,7 @@ object HostAudioManager {
       }
       val st = buildStatusLocked(appCtx)
       _statusState.value = st
+      publishQueueLocked()
       if (clearQueue) {
         releaseMediaSessionLocked(appCtx)
       } else if (appCtx != null) {
@@ -623,6 +681,7 @@ object HostAudioManager {
       currentError = ""
       val st = buildStatusLocked(appCtx)
       _statusState.value = st
+      publishQueueLocked()
       syncMediaSessionLocked(appCtx, st)
       200 to toJson(st, ok = true)
     } catch (e: Exception) {
@@ -699,9 +758,31 @@ object HostAudioManager {
     return cachedDurationMs
   }
 
+  private fun publishQueueLocked() {
+    val root = activeRootDir
+    val mapped =
+      queue.mapIndexed { idx, file ->
+        val relPath =
+          if (root != null) runCatching { StorageOperations.toRelativeWebPath(root, file) }.getOrDefault("")
+          else ""
+        val cleanTitle = file.name.substringBeforeLast('.').ifBlank { file.name }
+        val folder = file.parentFile?.name?.ifBlank { "Host Storage" } ?: "Host Storage"
+        HostAudioQueueTrack(
+          index = idx,
+          title = cleanTitle,
+          artistOrFolder = folder,
+          relPath = relPath,
+          filePath = file.absolutePath,
+          isCurrent = idx == queueIndex,
+        )
+      }
+    _queueState.value = mapped
+  }
+
   private fun publishLocked(appCtx: Context?) {
     val st = buildStatusLocked(appCtx)
     _statusState.value = st
+    publishQueueLocked()
     if (appCtx != null) {
       syncMediaSessionLocked(appCtx, st)
     }

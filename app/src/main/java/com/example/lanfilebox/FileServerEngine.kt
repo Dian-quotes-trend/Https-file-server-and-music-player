@@ -169,6 +169,7 @@ class FileServerEngine(
       out: OutputStream,
     ) -> Pair<Int, Long>?)? =
     null,
+  private val onDriveFileMeta: ((driveId: String, relPath: String) -> Pair<String, Long>?)? = null,
   private val onDriveZipStream:
     ((driveId: String, dirRel: String, out: OutputStream) -> Boolean)? =
     null,
@@ -235,6 +236,8 @@ class FileServerEngine(
       bytesSent: Long,
     ) -> Unit)? =
     null,
+  private val chessManager: com.example.lanfilebox.hub.ChessGameManager =
+    com.example.lanfilebox.hub.ChessGameSession,
 ) {
   private val isRunning = AtomicBoolean(false)
   private val activeConnectionCount = AtomicInteger(0)
@@ -482,7 +485,7 @@ class FileServerEngine(
                 sendHeaderOnly(out, 401, "Unauthorized", listOf("Connection: close"))
                 finishMetric(401, 0L)
               }
-              method == "GET" && path == "/" -> {
+              method == "GET" && (path == "/" || path == "/whatsapp") -> {
                 val gateHtml = WebUiTemplate.buildPinGateHtml()
                 val sent = sendUtf8Response(out, 401, "Unauthorized", "text/html; charset=utf-8", gateHtml)
                 finishMetric(401, sent)
@@ -504,7 +507,7 @@ class FileServerEngine(
         }
 
         when {
-          method == "GET" && path == "/" -> {
+          method == "GET" && (path == "/" || path == "/whatsapp") -> {
             val reqPath = queryParams["path"] ?: "/"
             val html = onRootHtml(reqPath)
             val sent = sendUtf8Response(out, 200, "OK", "text/html; charset=utf-8", html)
@@ -1465,13 +1468,80 @@ class FileServerEngine(
               finishMetric(404, sent)
             }
           }
+          (method == "GET" || method == "POST") &&
+            (path == "/api/games/chess" || path.startsWith("/api/games/chess/")) -> {
+            val bodyParams =
+              if (method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(32 * 1024))
+                parseBodyParams(String(bodyBytes, Charsets.UTF_8), headers["content-type"])
+              } else {
+                emptyMap()
+              }
+            val (code, json) = chessManager.handleApi(method, path, queryParams, bodyParams)
+            val statusText = if (code in 200..299) "OK" else "Error"
+            val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+            finishMetric(code, sent)
+          }
+          method == "HEAD" && path.startsWith("/api/wa/media/") -> {
+            val rel = path.removePrefix("/api/wa/media/")
+            if (onWhatsAppMediaStream == null || rel.contains("..")) {
+              sendHeaderOnly(out, 404, "Not Found", listOf("Connection: close"))
+              finishMetric(404, 0L)
+            } else {
+              val baos = java.io.ByteArrayOutputStream()
+              val (code, ctype) = onWhatsAppMediaStream.invoke(rel, baos)
+              if (code in 200..299) {
+                val safeType = ctype.substringBefore(";").ifBlank { "application/octet-stream" }
+                val total = baos.size()
+                sendHeaderOnly(
+                  out,
+                  200,
+                  "OK",
+                  listOf(
+                    "Content-Type: $safeType",
+                    "Content-Length: $total",
+                    "Accept-Ranges: bytes",
+                    "X-Content-Type-Options: nosniff",
+                    "Connection: close",
+                  ),
+                )
+                finishMetric(200, 0L)
+              } else {
+                sendHeaderOnly(out, code, "Error", listOf("Connection: close"))
+                finishMetric(code, 0L)
+              }
+            }
+          }
           method == "HEAD" && (path == "/preview" || path == "/stream" || path == "/download") -> {
             val driveId = queryParams["drive"]?.trim().orEmpty().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
-            val activeRoot = resolveDriveRoot(driveId)
             val fileParam = queryParams["path"] ?: ""
+            val safMeta =
+              if (!driveId.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true)) {
+                onDriveFileMeta?.invoke(driveId, fileParam)
+              } else {
+                null
+              }
+            if (safMeta != null) {
+              val (mime, length) = safMeta
+              sendHeaderOnly(
+                out,
+                200,
+                "OK",
+                listOf(
+                  "Content-Type: $mime",
+                  "Content-Length: $length",
+                  "Accept-Ranges: bytes",
+                  "Connection: close",
+                ),
+              )
+              finishMetric(200, 0L)
+              return
+            }
+            val activeRoot = resolveDriveRoot(driveId)
             val targetFile = activeRoot?.let { resolveSafeForRoot(it, fileParam) }
             if (targetFile == null || !targetFile.exists() || !targetFile.isFile) {
               sendHeaderOnly(out, 404, "Not Found", emptyList())
+              finishMetric(404, 0L)
               return
             }
             val mime = guessMimeType(targetFile.name)
@@ -1483,6 +1553,7 @@ class FileServerEngine(
                 "Connection: close",
               )
             sendHeaderOnly(out, 200, "OK", extra)
+            finishMetric(200, 0L)
           }
           else -> {
             sendUtf8Response(
@@ -1582,11 +1653,13 @@ class FileServerEngine(
     var bytesSent = 0L
     FileInputStream(file).use { fis ->
       if (start > 0L) {
-        var skipped = 0L
-        while (skipped < start) {
-          val s = fis.skip(start - skipped)
-          if (s <= 0) break
-          skipped += s
+        runCatching { fis.channel.position(start) }.onFailure {
+          var skipped = 0L
+          while (skipped < start) {
+            val s = fis.skip(start - skipped)
+            if (s <= 0) break
+            skipped += s
+          }
         }
       }
       val buffer = ByteArray(32 * 1024)
@@ -1633,8 +1706,12 @@ class FileServerEngine(
     return when {
       lower.endsWith(".mp4") || lower.endsWith(".m4v") -> "video/mp4"
       lower.endsWith(".mov") -> "video/quicktime"
+      lower.endsWith(".webm") -> "video/webm"
+      lower.endsWith(".mkv") -> "video/x-matroska"
+      lower.endsWith(".3gp") -> "video/3gpp"
+      lower.endsWith(".avi") -> "video/x-msvideo"
       lower.endsWith(".mp3") -> "audio/mpeg"
-      lower.endsWith(".m4a") || lower.endsWith(".aac") -> "audio/mp4"
+      lower.endsWith(".m4a") || lower.endsWith(".m4b") || lower.endsWith(".aac") -> "audio/mp4"
       lower.endsWith(".wav") -> "audio/wav"
       lower.endsWith(".ogg") || lower.endsWith(".oga") -> "audio/ogg"
       lower.endsWith(".opus") -> "audio/opus"
@@ -1644,6 +1721,9 @@ class FileServerEngine(
       lower.endsWith(".gif") -> "image/gif"
       lower.endsWith(".bmp") -> "image/bmp"
       lower.endsWith(".webp") -> "image/webp"
+      lower.endsWith(".svg") -> "image/svg+xml"
+      lower.endsWith(".avif") -> "image/avif"
+      lower.endsWith(".heic") || lower.endsWith(".heif") -> "image/heic"
       lower.endsWith(".pdf") -> "application/pdf"
       lower.endsWith(".vtt") -> "text/vtt; charset=utf-8"
       lower.endsWith(".srt") -> "text/plain; charset=utf-8"

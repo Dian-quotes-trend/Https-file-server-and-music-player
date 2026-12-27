@@ -4305,6 +4305,14 @@ object WhatsAppWebUiModule {
     };
   }
   if (el("wmdRefreshStatusBtn")) { el("wmdRefreshStatusBtn").onclick = function() { wmdLoadStatuses(); wmdToast("Statuses refreshed.", "ok"); }; }
+  try {
+    var waPath = (window.location.pathname || "").toLowerCase();
+    var waSearch = (window.location.search || "").toLowerCase();
+    var waHash = (window.location.hash || "").toLowerCase();
+    if (waPath === "/whatsapp" || waSearch.indexOf("tab=whatsapp") !== -1 || waHash === "#whatsapp") {
+      wmdOpenFullscreen();
+    }
+  } catch (e) {}
   """
 
   val JS: String = JS_PART_1 + JS_PART_2 + JS_PART_3

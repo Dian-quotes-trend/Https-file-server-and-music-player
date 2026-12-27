@@ -156,7 +156,8 @@ object WebUiTemplate {
     xhr.onreadystatechange = function() {
       if (xhr.readyState === 4) {
         if (xhr.status >= 200 && xhr.status < 300) {
-          window.location.href = "/";
+          var backUrl = (window.location.pathname || "/") + (window.location.search || "") + (window.location.hash || "");
+          window.location.href = backUrl || "/";
         } else {
           var msg = "Incorrect PIN code.";
           try {
@@ -3185,6 +3186,7 @@ object WebUiTemplate {
     word-wrap: break-word;
   }
 ${WhatsAppWebUiModule.CSS}
+${ChessWebUiModule.CSS}
 </style>
 </head>
 <body>
@@ -3250,6 +3252,11 @@ ${WhatsAppWebUiModule.CSS}
       <div class="nav-item">
         <button type="button" class="nav-btn" id="tabDiagnosticsBtn">
           <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M3 12h4l3-7 4 14 3-7h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nav-lbl">Diag</span>
+        </button>
+      </div>
+      <div class="nav-item">
+        <button type="button" class="nav-btn" id="tabGamesBtn">
+          <span class="nav-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="7" r="3" stroke="currentColor" stroke-width="1.8"/><path d="M9 12h6l1 5H8l1-5zM6 20h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="nav-lbl">Games</span>
         </button>
       </div>
       <div class="nav-item">
@@ -4425,9 +4432,11 @@ ${WhatsAppWebUiModule.CSS}
         <div id="reportStatusBox" class="report-status" style="display:none;"></div>
       </div>
     </div>$assistantPanelHtml
+${ChessWebUiModule.HTML}
 
     <div class="footer-brand"><a href="#info" id="footerInfoLink" class="footer-link">${DeveloperInfo.APP_NAME} &bull; Created by ${DeveloperInfo.DEVELOPER_NAME} &mdash; Info &amp; Support</a></div>
   </div>
+${ChessWebUiModule.PROMO_MODAL_HTML}
 
   <!-- Viewer Modal (Video with Subtitles & Maximize, Image, Text/PDF) with Download & Delete -->
   <div class="modal-bg" id="viewerModal">
@@ -4688,7 +4697,7 @@ ${WhatsAppWebUiModule.HTML}
     ring.setAttribute("stroke-dashoffset", String(100 - p));
   }
   function switchTab(tabName) {
-    var allowed = (tabName === "files" || tabName === "controls" || tabName === "phonebt" || tabName === "alerts" || tabName === "diagnostics" || (tabName === "assistant" && hostGeminiEnabled && el("tabAssistantPanel")));
+    var allowed = (tabName === "files" || tabName === "controls" || tabName === "phonebt" || tabName === "alerts" || tabName === "diagnostics" || tabName === "games" || (tabName === "assistant" && hostGeminiEnabled && el("tabAssistantPanel")));
     var t = allowed ? tabName : "overview";
     activeTab = t;
     el("tabOverviewPanel").style.display = (t === "overview") ? "block" : "none";
@@ -4700,6 +4709,9 @@ ${WhatsAppWebUiModule.HTML}
     }
     if (el("tabDiagnosticsPanel")) {
       el("tabDiagnosticsPanel").style.display = (t === "diagnostics") ? "block" : "none";
+    }
+    if (el("tabGamesPanel")) {
+      el("tabGamesPanel").style.display = (t === "games") ? "block" : "none";
     }
     if (el("tabAssistantPanel")) {
       el("tabAssistantPanel").style.display = (t === "assistant") ? "block" : "none";
@@ -4714,6 +4726,9 @@ ${WhatsAppWebUiModule.HTML}
     if (el("tabDiagnosticsBtn")) {
       el("tabDiagnosticsBtn").className = (t === "diagnostics") ? "nav-btn active" : "nav-btn";
     }
+    if (el("tabGamesBtn")) {
+      el("tabGamesBtn").className = (t === "games") ? "nav-btn active" : "nav-btn";
+    }
     if (el("tabAssistantBtn")) {
       el("tabAssistantBtn").className = (t === "assistant") ? "nav-btn active" : "nav-btn";
     }
@@ -4723,6 +4738,7 @@ ${WhatsAppWebUiModule.HTML}
     else if (t === "alerts") { titleText = "Alerts"; }
     else if (t === "phonebt") { titleText = "Phone & BT"; }
     else if (t === "diagnostics") { titleText = "Diagnostics"; }
+    else if (t === "games") { titleText = "Games"; }
     else if (t === "assistant") { titleText = "AI Assistant"; }
     el("pageSectionTitle").innerHTML = titleText;
     if (t === "overview") {
@@ -4739,6 +4755,8 @@ ${WhatsAppWebUiModule.HTML}
       pollNotifications();
     } else if (t === "diagnostics") {
       pollDiagnostics();
+    } else if (t === "games") {
+      chessFetchState(!chessLoadedOnce);
     } else if (t === "assistant") {
       pollAiStatus();
     }
@@ -4748,12 +4766,35 @@ ${WhatsAppWebUiModule.HTML}
       }
     } catch (e) {}
   }
+  function getQueryParam(name) {
+    var search = window.location.search || "";
+    if (!search || search.length < 2) { return ""; }
+    var pairs = search.substring(1).split("&");
+    var i, eq, k;
+    for (i = 0; i < pairs.length; i++) {
+      eq = pairs[i].indexOf("=");
+      k = decodeURIComponent(eq >= 0 ? pairs[i].substring(0, eq) : pairs[i]);
+      if (k === name) {
+        return decodeURIComponent((eq >= 0 ? pairs[i].substring(eq + 1) : "").replace(/\+/g, " "));
+      }
+    }
+    return "";
+  }
   try {
     if (window.localStorage) {
       var savedTab = window.localStorage.getItem("lanbox_tab");
-      if (savedTab === "files" || savedTab === "controls" || savedTab === "overview" || savedTab === "phonebt" || savedTab === "alerts" || savedTab === "diagnostics" || (savedTab === "assistant" && hostGeminiEnabled)) {
+      if (savedTab === "files" || savedTab === "controls" || savedTab === "overview" || savedTab === "phonebt" || savedTab === "alerts" || savedTab === "diagnostics" || savedTab === "games" || (savedTab === "assistant" && hostGeminiEnabled)) {
         activeTab = savedTab;
       }
+    }
+  } catch (e) {}
+  try {
+    var reqTabParam = (getQueryParam("tab") || "").toLowerCase();
+    var reqHash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
+    if (reqTabParam === "browse" || reqTabParam === "files" || reqHash === "browse" || reqHash === "files") {
+      activeTab = "files";
+    } else if (reqTabParam === "overview" || reqTabParam === "controls" || reqTabParam === "phonebt" || reqTabParam === "alerts" || reqTabParam === "diagnostics" || reqTabParam === "games" || (reqTabParam === "assistant" && hostGeminiEnabled)) {
+      activeTab = reqTabParam;
     }
   } catch (e) {}
   function formatBytes(bytes) {
@@ -8118,6 +8159,9 @@ ${WhatsAppWebUiModule.HTML}
   if (el("tabDiagnosticsBtn")) {
     el("tabDiagnosticsBtn").onclick = function() { switchTab("diagnostics"); };
   }
+  if (el("tabGamesBtn")) {
+    el("tabGamesBtn").onclick = function() { switchTab("games"); };
+  }
   if (el("tabAssistantBtn")) {
     el("tabAssistantBtn").onclick = function() { switchTab("assistant"); };
   }
@@ -9548,6 +9592,7 @@ ${WhatsAppWebUiModule.HTML}
       pollDiagnostics();
     }
   }, 3000);
+${ChessWebUiModule.JS}
 ${WhatsAppWebUiModule.JS}
 })();
 </script>

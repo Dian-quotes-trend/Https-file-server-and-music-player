@@ -123,6 +123,15 @@
             android:turnScreenOn="true"
             android:theme="@style/Theme.HttpFileServer" />
 
+        <!-- Dedicated Lock-Screen Host Music Player -->
+        <activity
+            android:name=".MusicPlayerActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.HttpFileServer" />
+
         <!-- Foreground HTTP Server Service -->
         <service
             android:name=".HttpFileServerService"

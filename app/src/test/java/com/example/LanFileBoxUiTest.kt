@@ -133,6 +133,7 @@ class LanFileBoxUiTest {
     scrollAndAssertVisible("settings_lazy_list", "wake_lock_switch")
     scrollAndAssertVisible("settings_lazy_list", "wifi_lock_switch")
     scrollAndAssertVisible("settings_lazy_list", "screen_awake_switch")
+    scrollAndAssertVisible("settings_lazy_list", "shake_to_open_switch")
     scrollAndAssertVisible("settings_lazy_list", "storage_drives_card")
     scrollAndAssertVisible("settings_lazy_list", "refresh_drives_button")
     scrollAndAssertVisible("settings_lazy_list", "drives_grant_saf_button")

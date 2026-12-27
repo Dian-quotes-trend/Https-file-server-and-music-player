@@ -10,6 +10,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -26,6 +30,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import kotlin.math.sqrt
 import com.example.lanfilebox.CapabilityCatalog
 import com.example.lanfilebox.DeveloperInfo
 import com.example.lanfilebox.FileServerEngine
@@ -137,6 +142,94 @@ class HttpFileServerService : Service() {
     }
   }
 
+  class ShakeTriggerTracker(
+    private val cooldownMs: Long = 4_000L,
+    private val spikeGForce: Float = 2.25f,
+    private val strongSingleSpikeGForce: Float = 3.10f,
+    private val minSpikeDelta: Float = 10.0f,
+    private val minSpikeGapMs: Long = 100L,
+    private val spikeWindowMs: Long = 900L,
+  ) {
+    private var hasLastSample = false
+    private var lastX = 0f
+    private var lastY = 0f
+    private var lastZ = 0f
+    private var lastSpikeAtMs = 0L
+    private var lastTriggerAtMs = Long.MIN_VALUE
+
+    fun reset() {
+      hasLastSample = false
+      lastX = 0f
+      lastY = 0f
+      lastZ = 0f
+      lastSpikeAtMs = 0L
+    }
+
+    fun onAccelerationSample(
+      x: Float,
+      y: Float,
+      z: Float,
+      nowMs: Long,
+      hubAlreadyVisible: Boolean,
+      enabled: Boolean = true,
+    ): Boolean {
+      if (!enabled || hubAlreadyVisible) {
+        lastSpikeAtMs = 0L
+        return false
+      }
+      if (!hasLastSample) {
+        hasLastSample = true
+        lastX = x
+        lastY = y
+        lastZ = z
+        return false
+      }
+      val dx = x - lastX
+      val dy = y - lastY
+      val dz = z - lastZ
+      lastX = x
+      lastY = y
+      lastZ = z
+
+      if (lastTriggerAtMs != Long.MIN_VALUE && nowMs - lastTriggerAtMs < cooldownMs) {
+        return false
+      }
+
+      val delta = sqrt(dx * dx + dy * dy + dz * dz)
+      val gx = x / SensorManager.GRAVITY_EARTH
+      val gy = y / SensorManager.GRAVITY_EARTH
+      val gz = z / SensorManager.GRAVITY_EARTH
+      val gForce = sqrt(gx * gx + gy * gy + gz * gz)
+
+      if (gForce < spikeGForce || delta < minSpikeDelta) {
+        if (lastSpikeAtMs > 0L && nowMs - lastSpikeAtMs > spikeWindowMs) {
+          lastSpikeAtMs = 0L
+        }
+        return false
+      }
+
+      if (gForce >= strongSingleSpikeGForce && delta >= minSpikeDelta * 1.8f) {
+        lastSpikeAtMs = 0L
+        lastTriggerAtMs = nowMs
+        return true
+      }
+
+      val elapsedSinceSpike = nowMs - lastSpikeAtMs
+      return when {
+        lastSpikeAtMs == 0L || elapsedSinceSpike > spikeWindowMs -> {
+          lastSpikeAtMs = nowMs
+          false
+        }
+        elapsedSinceSpike >= minSpikeGapMs -> {
+          lastSpikeAtMs = 0L
+          lastTriggerAtMs = nowMs
+          true
+        }
+        else -> false
+      }
+    }
+  }
+
   private lateinit var prefs: ServerPreferences
   private lateinit var statsProvider: DeviceStatsProvider
   private lateinit var addressAnnouncer: ServerAddressAnnouncer
@@ -148,6 +241,9 @@ class HttpFileServerService : Service() {
   private var wifiLock: WifiManager.WifiLock? = null
   private var networkCallback: ConnectivityManager.NetworkCallback? = null
   private var batteryReceiver: BroadcastReceiver? = null
+  private var sensorManager: SensorManager? = null
+  private var shakeListener: SensorEventListener? = null
+  private val shakeTracker = ShakeTriggerTracker()
 
   private val pinAuthenticator =
     object : LanPinAuthenticator {
@@ -192,6 +288,7 @@ class HttpFileServerService : Service() {
       ACTION_UPDATE_LOCKS -> {
         if (engine?.isActive() == true) {
           applyPowerAndWifiLocks()
+          syncShakeDetector()
         }
       }
       ACTION_START, null -> {
@@ -224,6 +321,7 @@ class HttpFileServerService : Service() {
   }
 
   override fun onDestroy() {
+    unregisterShakeDetector()
     unregisterBatteryWatcher()
     unregisterNetworkWatcher()
     stopEngine()
@@ -502,6 +600,16 @@ class HttpFileServerService : Service() {
             )
           }
         },
+        onDriveFileMeta = { driveId, relPath ->
+          val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          val tree =
+            if (vol != null && vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+              Uri.parse(vol.treeUri)
+            } else {
+              null
+            }
+          tree?.let { SafDriveManager.getFileMeta(applicationContext, it, relPath) }
+        },
         onDriveZipStream = { driveId, dirRel, out ->
           val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
           val tree =
@@ -741,6 +849,7 @@ class HttpFileServerService : Service() {
     applyPowerAndWifiLocks()
     registerNetworkWatcher()
     registerBatteryWatcher()
+    syncShakeDetector()
     val url = "$scheme://$activePrimaryIp:$port"
     updateNotification("Serving at $url")
     ServerRuntimeBus.update {
@@ -1579,6 +1688,70 @@ class HttpFileServerService : Service() {
     runCatching { unregisterReceiver(receiver) }
   }
 
+  private fun syncShakeDetector() {
+    if (engine?.isActive() == true && prefs.isShakeToOpenHubEnabled()) {
+      registerShakeDetector()
+    } else {
+      unregisterShakeDetector()
+    }
+  }
+
+  private fun registerShakeDetector() {
+    if (shakeListener != null) return
+    val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+    val accel = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+    shakeTracker.reset()
+    val listener =
+      object : SensorEventListener {
+        override fun onSensorChanged(event: SensorEvent?) {
+          if (event?.sensor?.type != Sensor.TYPE_ACCELEROMETER) return
+          if (event.values.size < 3) return
+          val triggered =
+            shakeTracker.onAccelerationSample(
+              x = event.values[0],
+              y = event.values[1],
+              z = event.values[2],
+              nowMs = SystemClock.elapsedRealtime(),
+              hubAlreadyVisible = FsiScheduler.isHubVisible,
+              enabled = prefs.isShakeToOpenHubEnabled(),
+            )
+          if (triggered) {
+            mainHandler.post {
+              if (engine?.isActive() == true && prefs.isShakeToOpenHubEnabled() && !FsiScheduler.isHubVisible) {
+                val launchIntent =
+                  Intent(applicationContext, ServerHubActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(FsiScheduler.EXTRA_FROM_FSI, true)
+                  }
+                runCatching { applicationContext.startActivity(launchIntent) }.onFailure {
+                  FsiScheduler.triggerHub(applicationContext, preferNotificationOnly = false)
+                }
+              }
+            }
+          }
+        }
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+      }
+    runCatching {
+      val registered = sm.registerListener(listener, accel, SensorManager.SENSOR_DELAY_UI)
+      if (registered) {
+        sensorManager = sm
+        shakeListener = listener
+      }
+    }.onFailure {
+      Log.w(TAG, "Unable to register accelerometer shake detector", it)
+    }
+  }
+
+  private fun unregisterShakeDetector() {
+    val listener = shakeListener ?: return
+    shakeListener = null
+    shakeTracker.reset()
+    runCatching { sensorManager?.unregisterListener(listener) }
+    sensorManager = null
+  }
+
   private fun handleBatterySafeguard(percent: Int, isCharging: Boolean) {
     if (engine?.isActive() != true) return
     val threshold = prefs.getLowBatteryThresholdPercent()
@@ -1671,6 +1844,7 @@ class HttpFileServerService : Service() {
   }
 
   private fun stopServerAndSelf(userStopped: Boolean) {
+    unregisterShakeDetector()
     unregisterBatteryWatcher()
     unregisterNetworkWatcher()
     stopEngine()

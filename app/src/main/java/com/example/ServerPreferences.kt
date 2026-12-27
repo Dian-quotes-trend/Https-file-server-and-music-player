@@ -177,6 +177,7 @@ object ServerRuntimeBus {
           path == "/api/diagnostics" ||
           path == "/api/drives" ||
           path == "/api/accessibility/status" ||
+          path == "/api/games/chess" ||
           path == "/api/stats")
     val safeBytes = bytesSent.coerceAtLeast(0L)
     val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(nowMs))
@@ -261,6 +262,7 @@ data class ServerSettings(
   val httpsPort: Int = ServerPreferences.DEFAULT_HTTPS_PORT,
   val tlsMode: String = ServerPreferences.TLS_MODE_AUTO,
   val tlsValidityDays: Int = ServerPreferences.DEFAULT_TLS_VALIDITY_DAYS,
+  val shakeToOpenHub: Boolean = true,
 )
 
 class ServerPreferences(context: Context) {
@@ -287,6 +289,7 @@ class ServerPreferences(context: Context) {
       httpsPort = getHttpsPort(),
       tlsMode = getTlsMode(),
       tlsValidityDays = getTlsValidityDays(),
+      shakeToOpenHub = isShakeToOpenHubEnabled(),
     )
   }
 
@@ -357,6 +360,12 @@ class ServerPreferences(context: Context) {
 
   fun setKeepScreenAwakeEnabled(enabled: Boolean) {
     prefs.edit().putBoolean(KEY_KEEP_SCREEN_AWAKE, enabled).apply()
+  }
+
+  fun isShakeToOpenHubEnabled(): Boolean = prefs.getBoolean(KEY_SHAKE_TO_OPEN_HUB, true)
+
+  fun setShakeToOpenHubEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_SHAKE_TO_OPEN_HUB, enabled).apply()
   }
 
   fun isPinLockEnabled(): Boolean = prefs.getBoolean(KEY_PIN_LOCK_ENABLED, false)
@@ -570,6 +579,7 @@ class ServerPreferences(context: Context) {
     private const val KEY_TLS_VALIDITY_DAYS = "tls_validity_days"
     private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
     private const val KEY_LAST_BOOT_START = "last_boot_start"
+    private const val KEY_SHAKE_TO_OPEN_HUB = "shake_to_open_hub"
     private const val HEX_CHARS = "0123456789abcdef"
 
     const val DEFAULT_PORT = 8080

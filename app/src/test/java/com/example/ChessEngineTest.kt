@@ -171,4 +171,159 @@ class ChessEngineTest {
     assertEquals(ChessMove(ChessSquare(3, 3), ChessSquare(3, 7)), best)
     assertTrue(ChessEngine.legalMoves(state).contains(best))
   }
+
+  @Test
+  fun fenRoundTrip_preservesPositionCastlingEnPassantAndClocks() {
+    val fen = "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3"
+    val parsed = ChessEngine.fromFen(fen)
+    assertEquals(fen, ChessEngine.toFen(parsed))
+    assertEquals(ChessColor.WHITE, parsed.turn)
+    assertEquals(2, parsed.halfmoveClock)
+    assertEquals(3, parsed.fullmoveNumber)
+    assertTrue(parsed.whiteCastleKing)
+    assertTrue(parsed.blackCastleQueen)
+  }
+
+  @Test
+  fun sanNotation_includesCastlesDisambiguationAndMateSuffix() {
+    // 1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7#
+    var state = ChessEngine.initialState()
+    listOf("e2e4", "e7e5", "f1c4", "b8c6", "d1h5", "g8f6", "h5f7").forEach { uci ->
+      val m = ChessEngine.findLegalMoveByUci(state, uci)!!
+      state = ChessEngine.applyMove(state, m)
+    }
+    assertEquals(
+      listOf("e4", "e5", "Bc4", "Nc6", "Qh5", "Nf6", "Qxf7#"),
+      state.moveHistorySan,
+    )
+
+    // Rook file disambiguation: White Rooks on a1 and f1 with King on g1, move a1 -> d1 => Rad1
+    val rookFen = "4k3/8/8/8/8/8/8/R4RK1 w - - 0 1"
+    val rookState = ChessEngine.fromFen(rookFen)
+    val rookMove = ChessEngine.findLegalMoveBySquares(rookState, "a1", "d1")!!
+    val afterRook = ChessEngine.applyMove(rookState, rookMove)
+    assertEquals("Rad1", afterRook.moveHistorySan.last())
+
+    // Kingside castling SAN: O-O
+    val castleFen = "4k3/8/8/8/8/8/8/4K2R w K - 0 1"
+    val castleState = ChessEngine.fromFen(castleFen)
+    val castleMove = ChessEngine.findLegalMoveBySquares(castleState, "e1", "g1")!!
+    val afterCastle = ChessEngine.applyMove(castleState, castleMove)
+    assertEquals("O-O", afterCastle.moveHistorySan.last())
+  }
+
+  @Test
+  fun drawRules_detectInsufficientMaterialFiftyMoveAndThreefoldRepetition() {
+    // Insufficient material: K+B vs K+B on same square color
+    val sameColorBishops =
+      ChessEngine.fromFen("4k3/8/8/8/8/2b5/8/4K1B1 w - - 0 1")
+    assertEquals(ChessGameStatus.DRAW, sameColorBishops.status)
+    assertEquals("Insufficient material", sameColorBishops.drawReason)
+
+    // 50-move rule: halfmoveClock == 100
+    val fiftyMove =
+      ChessEngine.fromFen("4k3/8/8/8/8/8/4R3/4K3 w - - 100 60")
+    assertEquals(ChessGameStatus.DRAW, fiftyMove.status)
+    assertEquals("50-move rule", fiftyMove.drawReason)
+
+    // Threefold repetition via Nf3 Nf6 Ng1 Ng8 twice
+    var repState = ChessEngine.initialState()
+    val cycle = listOf("g1f3", "g8f6", "f3g1", "f6g8")
+    for (i in 0 until 2) {
+      for (uci in cycle) {
+        repState = ChessEngine.applyMove(repState, ChessEngine.findLegalMoveByUci(repState, uci)!!)
+      }
+    }
+    assertEquals(ChessGameStatus.DRAW, repState.status)
+    assertEquals("Threefold repetition", repState.drawReason)
+  }
+
+  @Test
+  fun openingBook_hasZeroInvalidLinesAndIdentifiesMajorOpenings() {
+    assertEquals(0, com.example.lanfilebox.hub.OpeningBook.invalidBookLinesCount)
+    assertTrue(com.example.lanfilebox.hub.OpeningBook.knownPositionCount() >= 80)
+
+    var giuoco = ChessEngine.initialState()
+    listOf("e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5").forEach { uci ->
+      giuoco = ChessEngine.applyMove(giuoco, ChessEngine.findLegalMoveByUci(giuoco, uci)!!)
+    }
+    assertTrue(
+      com.example.lanfilebox.hub.OpeningBook.detectOpeningName(giuoco).contains("Giuoco Piano"),
+    )
+
+    var najdorf = ChessEngine.initialState()
+    listOf("e2e4", "c7c5", "g1f3", "d7d6", "d2d4", "c5d4", "f3d4", "g8f6", "b1c3", "a7a6").forEach { uci ->
+      najdorf = ChessEngine.applyMove(najdorf, ChessEngine.findLegalMoveByUci(najdorf, uci)!!)
+    }
+    assertTrue(
+      com.example.lanfilebox.hub.OpeningBook.detectOpeningName(najdorf).contains("Najdorf"),
+    )
+
+    val bookPick = com.example.lanfilebox.hub.OpeningBook.pickBookMove(ChessEngine.initialState())
+    assertNotNull(bookPick)
+  }
+
+  @Test
+  fun tacticalSearchAndHint_workAcrossDifficultyLevels() {
+    // Forced back-rank mate in 1: Ra1->a8#
+    val mateIn1 = ChessEngine.fromFen("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1")
+    val hardRes =
+      ChessEngine.searchBestMove(
+        mateIn1,
+        difficulty = com.example.lanfilebox.hub.ChessDifficulty.HARD,
+        allowBook = false,
+      )
+    assertNotNull(hardRes)
+    assertEquals("a1a8", hardRes!!.move.toUci())
+    assertEquals("Ra8#", hardRes.san)
+
+    val easyRes =
+      ChessEngine.searchBestMove(
+        ChessEngine.initialState(),
+        difficulty = com.example.lanfilebox.hub.ChessDifficulty.EASY,
+        allowBook = false,
+      )
+    assertNotNull(easyRes)
+    assertTrue(ChessEngine.legalMoves(ChessEngine.initialState()).contains(easyRes!!.move))
+
+    val hint = ChessEngine.computeHint(mateIn1)
+    assertNotNull(hint)
+    assertEquals("a1a8", hint!!.move.toUci())
+    assertTrue(hint.reason.isNotBlank())
+  }
+
+  @Test
+  fun grandmasterDifficultyAndHumanStyle_findForcedMateAndVaryOpeningsNaturally() {
+    val mateIn1 = ChessEngine.fromFen("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1")
+    repeat(6) {
+      val gmMate =
+        ChessEngine.searchBestMove(
+          mateIn1,
+          difficulty = com.example.lanfilebox.hub.ChessDifficulty.GRANDMASTER,
+          allowBook = false,
+          humanStyle = true,
+        )
+      assertNotNull(gmMate)
+      assertEquals("a1a8", gmMate!!.move.toUci())
+      assertEquals("Ra8#", gmMate.san)
+    }
+
+    // Human-style opening book + candidate variety should produce varied opening replies across games
+    val openingMoves = mutableSetOf<String>()
+    repeat(18) {
+      val res =
+        ChessEngine.searchBestMove(
+          ChessEngine.initialState(),
+          difficulty = com.example.lanfilebox.hub.ChessDifficulty.MEDIUM,
+          allowBook = true,
+          humanStyle = true,
+        )
+      assertNotNull(res)
+      openingMoves.add(res!!.move.toUci())
+    }
+    assertTrue(
+      "Expected human-style AI to vary initial openings instead of repeating one move (got $openingMoves)",
+      openingMoves.size >= 2,
+    )
+  }
 }

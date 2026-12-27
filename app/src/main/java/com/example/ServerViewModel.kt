@@ -352,6 +352,12 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { it.copy(settings = prefs.load()) }
   }
 
+  fun setShakeToOpenHub(enabled: Boolean) {
+    prefs.setShakeToOpenHubEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    HttpFileServerService.syncLocks(appContext)
+  }
+
   fun toggleQrCode() {
     _uiState.update { it.copy(showQrCode = !it.showQrCode) }
   }

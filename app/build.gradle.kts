@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.lanfilebox.k7m4xp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 10
-    versionName = "4.6"
+    versionCode = 11
+    versionName = "4.7"
 
     val reportWebhookUrl = (System.getenv("REPORT_WEBHOOK_URL") ?: "")
       .replace("\\", "\\\\")

@@ -1163,6 +1163,7 @@ fun LanFileBoxScreen(
                             onWakeLockToggle = { viewModel.setKeepCpuAwake(it) },
                             onWifiLockToggle = { viewModel.setKeepWifiHighPerf(it) },
                             onScreenAwakeToggle = { viewModel.setKeepScreenAwake(it) },
+                            onShakeToOpenToggle = { viewModel.setShakeToOpenHub(it) },
                           )
                         }
                         item {

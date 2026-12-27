@@ -54,7 +54,7 @@ object FsiScheduler {
 
   const val INTERVAL_OFF = 0
   const val DEFAULT_INTERVAL_MINUTES = 30
-  val VALID_INTERVALS_MINUTES = listOf(5, 10, 20, 30, 60, INTERVAL_OFF)
+  val VALID_INTERVALS_MINUTES = listOf(2, 5, 10, 20, 30, 60, INTERVAL_OFF)
 
   private const val KEY_QUIET_HOURS_ENABLED = "fsi_quiet_hours_enabled"
   private const val KEY_QUIET_START_HOUR = "fsi_quiet_start_hour"
@@ -219,7 +219,7 @@ object FsiScheduler {
   }
 
   /**
-   * Persists the reminder interval (5, 10, 20, 30, 60, or 0 for Off) and immediately
+   * Persists the reminder interval (2, 5, 10, 20, 30, 60, or 0 for Off) and immediately
    * reschedules or cancels the pending alarm.
    *
    * Returns the next scheduled epoch time in millis, or 0L if turned off.
