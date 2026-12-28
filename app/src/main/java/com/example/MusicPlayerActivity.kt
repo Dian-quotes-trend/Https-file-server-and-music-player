@@ -120,7 +120,8 @@ class MusicPlayerActivity : ComponentActivity() {
     configureLockScreenWindow()
     enableEdgeToEdge()
     setContent {
-      ServerHubTheme {
+      val themePreset = ServerPreferences(this).getHubThemePreset()
+      ServerHubTheme(preset = themePreset) {
         MusicPlayerScreen(
           onBack = { finish() },
         )

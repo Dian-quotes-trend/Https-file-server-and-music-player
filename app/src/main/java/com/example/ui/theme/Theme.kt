@@ -79,7 +79,65 @@ fun LanFileBoxTheme(
   MaterialTheme(colorScheme = colorScheme, typography = AppTypography, content = content)
 }
 
-private val HubColorScheme =
+private val HighContrastDarkHubColorScheme =
+  darkColorScheme(
+    primary = Color(0xFFFFD700),
+    onPrimary = Color(0xFF000000),
+    primaryContainer = Color(0xFF332B00),
+    onPrimaryContainer = Color(0xFFFFFAED),
+    secondary = Color(0xFF60A5FA),
+    onSecondary = Color(0xFF000000),
+    secondaryContainer = Color(0xFF1E3A8A),
+    onSecondaryContainer = Color(0xFFEFF6FF),
+    tertiary = Color(0xFF34D399),
+    onTertiary = Color(0xFF000000),
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFFFFFFF),
+    surface = Color(0xFF0D0D0D),
+    onSurface = Color(0xFFFFFFFF),
+    surfaceVariant = Color(0xFF1F1F1F),
+    onSurfaceVariant = Color(0xFFE5E5E5),
+    outline = Color(0xFF737373),
+    outlineVariant = Color(0xFF525252),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF0D0D0D),
+    surfaceContainer = Color(0xFF141414),
+    surfaceContainerHigh = Color(0xFF1F1F1F),
+    surfaceContainerHighest = Color(0xFF2B2B2B),
+    error = Color(0xFFFF5252),
+    onError = Color(0xFF000000),
+  )
+
+private val RetroGreenHubColorScheme =
+  darkColorScheme(
+    primary = Color(0xFF22C55E),
+    onPrimary = Color(0xFF022C0A),
+    primaryContainer = Color(0xFF064E1A),
+    onPrimaryContainer = Color(0xFFDCFCE7),
+    secondary = Color(0xFF10B981),
+    onSecondary = Color(0xFF022C0A),
+    secondaryContainer = Color(0xFF042F1E),
+    onSecondaryContainer = Color(0xFFE6FFFA),
+    tertiary = Color(0xFF4ADE80),
+    onTertiary = Color(0xFF022C0A),
+    background = Color(0xFF020A02),
+    onBackground = Color(0xFF4ADE80),
+    surface = Color(0xFF061A06),
+    onSurface = Color(0xFF4ADE80),
+    surfaceVariant = Color(0xFF0B290B),
+    onSurfaceVariant = Color(0xFF86EFAC),
+    outline = Color(0xFF15803D),
+    outlineVariant = Color(0xFF166534),
+    surfaceContainerLowest = Color(0xFF020A02),
+    surfaceContainerLow = Color(0xFF061A06),
+    surfaceContainer = Color(0xFF082008),
+    surfaceContainerHigh = Color(0xFF0B290B),
+    surfaceContainerHighest = Color(0xFF0F380F),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF330606),
+  )
+
+private val ModernSlateHubColorScheme =
   darkColorScheme(
     primary = HubCyan,
     onPrimary = HubOnCyan,
@@ -109,7 +167,13 @@ private val HubColorScheme =
   )
 
 @Composable
-fun ServerHubTheme(content: @Composable () -> Unit) {
-  MaterialTheme(colorScheme = HubColorScheme, typography = AppTypography, content = content)
+fun ServerHubTheme(preset: String = "modern_slate", content: @Composable () -> Unit) {
+  val colorScheme =
+    when (preset) {
+      "high_contrast_dark" -> HighContrastDarkHubColorScheme
+      "retro_green" -> RetroGreenHubColorScheme
+      else -> ModernSlateHubColorScheme
+    }
+  MaterialTheme(colorScheme = colorScheme, typography = AppTypography, content = content)
 }
 

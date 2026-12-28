@@ -194,8 +194,15 @@ class ServerHubActivity : ComponentActivity() {
     configureLockScreenWindow()
     enableEdgeToEdge()
     setContent {
-      ServerHubTheme {
+      val prefs = remember(this) { ServerPreferences(this) }
+      var hubThemePreset by remember { mutableStateOf(prefs.getHubThemePreset()) }
+      ServerHubTheme(preset = hubThemePreset) {
         ServerHubScreen(
+          currentThemePreset = hubThemePreset,
+          onThemePresetChanged = { preset ->
+            prefs.setHubThemePreset(preset)
+            hubThemePreset = preset
+          },
           onDismissAndClose = {
             FsiScheduler.dismissCurrent(this)
             finish()
@@ -287,6 +294,8 @@ private data class PendingProtectedAction(
 
 @Composable
 private fun ServerHubScreen(
+  currentThemePreset: String,
+  onThemePresetChanged: (String) -> Unit,
   onDismissAndClose: () -> Unit,
   onSnoozeAndClose: () -> Unit,
   onOpenMainDestination: (String) -> Unit,
@@ -1212,6 +1221,8 @@ private fun ServerHubScreen(
     HubCustomizeLayoutDialog(
       orderedIds = orderedCardIds,
       pinnedIds = pinnedCardIds,
+      currentThemePreset = currentThemePreset,
+      onSelectTheme = onThemePresetChanged,
       onTogglePin = { id -> pinnedCardIds = HubLayoutPrefs.togglePinned(context, id) },
       onMove = { id, delta -> orderedCardIds = HubLayoutPrefs.moveCard(context, id, delta) },
       onReset = {
@@ -2161,6 +2172,8 @@ private fun HubBottomWideCard(
 private fun HubCustomizeLayoutDialog(
   orderedIds: List<String>,
   pinnedIds: Set<String>,
+  currentThemePreset: String,
+  onSelectTheme: (String) -> Unit,
   onTogglePin: (String) -> Unit,
   onMove: (String, Int) -> Unit,
   onReset: () -> Unit,
@@ -2184,12 +2197,46 @@ private fun HubCustomizeLayoutDialog(
 
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Customize Hub Cards") },
+    title = { Text("Hub Settings & Customization") },
     text = {
       Column(
-        modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
+        Text(
+          text = "COLOR SCHEME",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.primary,
+          fontWeight = FontWeight.Bold,
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          val themes =
+            listOf(
+              "modern_slate" to "Modern Slate",
+              "high_contrast_dark" to "High Contrast",
+              "retro_green" to "Retro Green",
+            )
+          themes.forEach { (id, label) ->
+            FilterChip(
+              selected = currentThemePreset == id,
+              onClick = { onSelectTheme(id) },
+              label = { Text(label, maxLines = 1) },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_theme_chip_$id"),
+            )
+          }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+          text = "HUB CARDS LAYOUT",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.primary,
+          fontWeight = FontWeight.Bold,
+        )
+
         orderedIds.forEachIndexed { idx, id ->
           val pinned = id in pinnedIds
           Surface(
@@ -2237,7 +2284,7 @@ private fun HubCustomizeLayoutDialog(
     },
     dismissButton = {
       TextButton(onClick = onReset, modifier = Modifier.heightIn(min = 48.dp)) {
-        Text("Reset")
+        Text("Reset Cards")
       }
     },
   )

@@ -351,6 +351,7 @@ data class ServerSettings(
   val autoStopOnUntrustedWifi: Boolean = false,
   val launchHubAsPrimary: Boolean = true,
   val biometricUnlockEnabled: Boolean = true,
+  val hubThemePreset: String = "modern_slate",
 )
 
 class ServerPreferences(context: Context) {
@@ -388,7 +389,16 @@ class ServerPreferences(context: Context) {
       autoStopOnUntrustedWifi = isAutoStopOnUntrustedWifiEnabled(),
       launchHubAsPrimary = isHubPrimaryLaunchEnabled(),
       biometricUnlockEnabled = isBiometricUnlockEnabled(),
+      hubThemePreset = getHubThemePreset(),
     )
+  }
+
+  fun getHubThemePreset(): String {
+    return prefs.getString(KEY_HUB_THEME_PRESET, "modern_slate") ?: "modern_slate"
+  }
+
+  fun setHubThemePreset(preset: String) {
+    prefs.edit().putString(KEY_HUB_THEME_PRESET, preset).apply()
   }
 
   fun getPort(): Int {
@@ -865,6 +875,7 @@ class ServerPreferences(context: Context) {
     private const val KEY_TRUSTED_WIFI_MANUAL_STOP = "trusted_wifi_manual_stop"
     private const val KEY_HUB_PRIMARY_LAUNCH = "hub_primary_launch"
     private const val KEY_BIOMETRIC_UNLOCK_ENABLED = "biometric_unlock_enabled"
+    private const val KEY_HUB_THEME_PRESET = "hub_theme_preset"
     private const val HEX_CHARS = "0123456789abcdef"
 
     const val ROLE_ADMIN = "admin"
