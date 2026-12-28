@@ -274,6 +274,8 @@ class HttpFileServerService : Service() {
   private var lastPeakPublishMs: Long = 0L
   private var windowPeakG: Float = 1.0f
   private var currentNotifText: String = "Starting HTTP server…"
+  private var lastTransferNotifMs: Long = 0L
+  private var lastTransferNotifHadActive: Boolean = false
 
   private val pinAuthenticator =
     object : LanPinAuthenticator {
@@ -970,12 +972,18 @@ class HttpFileServerService : Service() {
         },
         onTransferStart = { id, direction, fileName, clientIp, totalBytes ->
           ServerRuntimeBus.startTransfer(id, direction, fileName, clientIp, totalBytes)
+          maybePostTransferNotification(force = true)
         },
         onTransferProgress = { id, bytesTransferred, totalBytes, fileName ->
           ServerRuntimeBus.updateTransfer(id, bytesTransferred, totalBytes, fileName)
+          maybePostTransferNotification(force = false)
         },
         onTransferFinish = { id ->
           ServerRuntimeBus.finishTransfer(id)
+          maybePostTransferNotification(force = true)
+        },
+        onCheckIpBlocked = { clientIp ->
+          com.example.lanfilebox.IpBlocklistManager.isBlocked(applicationContext, clientIp)
         },
       )
     }
@@ -2331,9 +2339,7 @@ class HttpFileServerService : Service() {
             setReferenceCounted(false)
           }
       }
-      if (wakeLock?.isHeld == false) {
-        wakeLock?.acquire(24L * 60L * 60L * 1000L)
-      }
+      wakeLock?.acquire(30L * 60L * 1000L)
     } catch (e: Exception) {
       Log.w(TAG, "WakeLock renewal failed", e)
     }
@@ -2444,9 +2450,7 @@ class HttpFileServerService : Service() {
               setReferenceCounted(false)
             }
         }
-        if (wakeLock?.isHeld == false) {
-          wakeLock?.acquire(24L * 60L * 60L * 1000L)
-        }
+        wakeLock?.acquire(30L * 60L * 1000L)
       } else {
         if (wakeLock?.isHeld == true) {
           wakeLock?.release()
@@ -2466,9 +2470,7 @@ class HttpFileServerService : Service() {
               "LANFileBox::ScreenAwakeLock",
             ).apply { setReferenceCounted(false) }
         }
-        if (screenWakeLock?.isHeld == false) {
-          screenWakeLock?.acquire(24L * 60L * 60L * 1000L)
-        }
+        screenWakeLock?.acquire(30L * 60L * 1000L)
       } else {
         if (screenWakeLock?.isHeld == true) {
           screenWakeLock?.release()
@@ -2549,14 +2551,37 @@ class HttpFileServerService : Service() {
     }
   }
 
+  private fun maybePostTransferNotification(force: Boolean) {
+    val active = ServerRuntimeBus.state.value.activeTransfers
+    val now = SystemClock.elapsedRealtime()
+    if (!force && active.isNotEmpty() && now - lastTransferNotifMs < 900L) return
+    if (active.isEmpty() && !lastTransferNotifHadActive) return
+    lastTransferNotifMs = now
+    lastTransferNotifHadActive = active.isNotEmpty()
+    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+    val text =
+      if (active.isEmpty()) {
+        currentNotifText
+      } else {
+        val top = active.first()
+        val arrow = if (top.direction.equals("upload", ignoreCase = true)) "↑" else "↓"
+        val pct = if (top.totalBytes > 0L) " ${top.progressPercent}%" else ""
+        val more = if (active.size > 1) " (+${active.size - 1})" else ""
+        "$arrow ${top.fileName}$pct • ${DeviceStats.formatRateBytes(top.speedBytesPerSec)}$more"
+      }
+    runCatching { nm.notify(NOTIFICATION_ID, buildNotification(text, persistBaseText = false)) }
+  }
+
   private fun updateNotification(contentText: String) {
     currentNotifText = contentText
     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     nm.notify(NOTIFICATION_ID, buildNotification(contentText))
   }
 
-  private fun buildNotification(contentText: String): Notification {
-    currentNotifText = contentText
+  private fun buildNotification(contentText: String, persistBaseText: Boolean = true): Notification {
+    if (persistBaseText) {
+      currentNotifText = contentText
+    }
     val openIntent =
       Intent(this, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP

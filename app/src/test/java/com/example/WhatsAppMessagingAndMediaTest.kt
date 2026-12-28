@@ -645,20 +645,40 @@ class WhatsAppMessagingAndMediaTest {
     assertTrue(entryJs.contains("process.env.AUTO_DOWNLOAD_MEDIA = 'false'"))
     assertTrue(entryJs.contains("process.env.AUTO_DOWNLOAD_STATUS = 'false'"))
     assertTrue(entryJs.contains("/__android/recover"))
+    assertTrue("android-entry.js must run anti-idle restart loop", entryJs.contains("JS_ANTI_IDLE_START"))
+    assertTrue("android-entry.js must resume idle/stopped wa even when paused was false", entryJs.contains("wa.stopped || wa.state === 'idle'"))
+    assertTrue("android-entry.js must schedule retry when boot start throws", entryJs.contains("scheduleAutoRecover('boot_start_error')"))
 
     val clientJs = File("src/main/assets/wa-toolkit/src/client.js").readText()
     val resetCount = Regex("this\\._retried405Count\\s*=\\s*0").findAll(clientJs).count()
     assertTrue("client.js must initialize and reset _retried405Count in constructor/start/recover/logout", resetCount >= 4)
     assertTrue("client.js must widen FRESH_APPEND_S to 1800", clientJs.contains("FRESH_APPEND_S = 1800"))
+    assertTrue("client.js must emit live append messages within 24h", clientJs.contains("LIVE_APPEND_EMIT_S = 24 * 3600"))
+    assertTrue("client.js must use tighter watchdog interval", clientJs.contains("WATCHDOG_INTERVAL_MS = 25_000"))
     assertTrue("client.js must track _syncDiag telemetry", clientJs.contains("this._syncDiag"))
     assertTrue("client.js must expose syncDiag in status()", clientJs.contains("syncDiag:"))
     assertTrue("client.js must resolve broadened poster alt fields", clientJs.contains("participantAlt") && clientJs.contains("remoteJidAlt"))
+
+    val messagesJs = File("src/main/assets/wa-toolkit/src/messages.js").readText()
+    assertTrue("messages.js must unwrap deviceSentMessage", messagesJs.contains("deviceSentMessage"))
+    assertTrue("messages.js must unwrap associatedChildMessage", messagesJs.contains("associatedChildMessage"))
+
+    val serverJs = File("src/main/assets/wa-toolkit/src/server.js").readText()
+    assertTrue("server.js must forward contacts-updated over SSE", serverJs.contains("'contacts-updated'"))
+    assertTrue("server.js must disable Nagle buffering for SSE", serverJs.contains("setNoDelay"))
 
     val storeJs = File("src/main/assets/wa-toolkit/src/store.js").readText()
     assertTrue("store.js tsOf must normalize ms timestamps", storeJs.contains("1e12"))
 
     val bridgeKt = File("src/main/java/com/example/lanfilebox/whatsapp/WhatsAppNodeBridge.kt").readText()
-    assertTrue("Extraction marker must be bumped to v12", bridgeKt.contains("engine_extracted_v12"))
+    assertTrue("Extraction marker must be bumped to v13", bridgeKt.contains("engine_extracted_v13"))
+
+    val fgsKt = File("src/main/java/com/example/lanfilebox/whatsapp/WhatsAppForegroundService.kt").readText()
+    assertTrue("FGS must only pause Node engine when userRequestedStop", fgsKt.contains("shutdownEngine(pauseNode = userRequestedStop)"))
+    assertTrue("FGS must hold WakeLock/WifiLock while running", fgsKt.contains("acquireKeepAliveLocks()"))
+
+    val apiKt = File("src/main/java/com/example/lanfilebox/whatsapp/WhatsAppApiClient.kt").readText()
+    assertTrue("WhatsAppApiClient must use DROP_OLDEST overflow for live events", apiKt.contains("BufferOverflow.DROP_OLDEST"))
   }
 
   @Test

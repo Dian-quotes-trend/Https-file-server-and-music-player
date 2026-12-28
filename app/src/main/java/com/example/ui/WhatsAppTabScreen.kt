@@ -337,7 +337,7 @@ fun WhatsAppTabScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WhatsAppCacheManagementCard(
+internal fun WhatsAppCacheManagementCard(
   cacheBytes: Long,
   retentionDays: Int,
   onSelectRetentionDays: (Int) -> Unit,

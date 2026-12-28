@@ -106,7 +106,8 @@ object TrustedWifiMonitor {
     val appCtx = context.applicationContext
     appContext = appCtx
     val prefs = ServerPreferences(appCtx)
-    if (prefs.isTrustedWifiAutoEnabled() && prefs.getTrustedWifiSsids().isNotEmpty()) {
+    val syncRulesActive = com.example.lanfilebox.TrustedWifiSyncManager.init(appCtx).rules.any { it.enabled }
+    if ((prefs.isTrustedWifiAutoEnabled() || syncRulesActive) && prefs.getTrustedWifiSsids().isNotEmpty()) {
       register(appCtx)
       checkNow(appCtx)
     } else {
@@ -164,10 +165,17 @@ object TrustedWifiMonitor {
     val trusted = prefs.getTrustedWifiSsids()
     val autoEnabled = prefs.isTrustedWifiAutoEnabled()
     val autoStop = prefs.isAutoStopOnUntrustedWifiEnabled()
+    val currentSsid = readCurrentWifiSsid(appCtx)
+    val wifiConnected = isWifiConnected(appCtx)
+    val normSsid = normalizeSsid(currentSsid)
+    val onTrustedWifi =
+      wifiConnected &&
+        normSsid != null &&
+        trusted.any { it.equals(normSsid, ignoreCase = true) }
     val running = ServerRuntimeBus.state.value.status == ServerStatus.RUNNING
     val decision = evaluateWifiTransition(
-      currentSsid = readCurrentWifiSsid(appCtx),
-      isWifiConnected = isWifiConnected(appCtx),
+      currentSsid = currentSsid,
+      isWifiConnected = wifiConnected,
       trustedSsids = trusted,
       autoStartEnabled = autoEnabled,
       autoStopEnabled = autoStop,
@@ -179,5 +187,10 @@ object TrustedWifiMonitor {
     } else if (decision.shouldStop) {
       HttpFileServerService.stopService(appCtx)
     }
+    com.example.lanfilebox.TrustedWifiSyncManager.onTrustedWifiEvaluated(
+      context = appCtx,
+      onTrustedWifi = onTrustedWifi,
+      ssid = normSsid,
+    )
   }
 }

@@ -86,25 +86,19 @@ function bearerMatches(req, expectedDigest, crypto) {
 
 let activeApi = null;
 let activeRecoverFn = null;
-const recoveryTimestamps = [];
-const RECOVERY_WINDOW_MS = 10 * 60 * 1000;
-const MAX_RECOVERIES_PER_WINDOW = 5;
+let recoverTimer = null;
+let recoverAttempts = 0;
 
 function scheduleAutoRecover(reason) {
-  if (!activeRecoverFn) return;
-  const now = Date.now();
-  while (recoveryTimestamps.length > 0 && now - recoveryTimestamps[0] > RECOVERY_WINDOW_MS) {
-    recoveryTimestamps.shift();
-  }
-  if (recoveryTimestamps.length >= MAX_RECOVERIES_PER_WINDOW) {
-    trace('JS_RECOVER_THROTTLED', reason);
-    return;
-  }
-  recoveryTimestamps.push(now);
-  trace('JS_RECOVER_SCHEDULED', `${reason} (count=${recoveryTimestamps.length}/${MAX_RECOVERIES_PER_WINDOW})`);
-  setTimeout(() => {
+  if (!activeRecoverFn || recoverTimer) return;
+  recoverAttempts += 1;
+  const delayMs = Math.min(60_000, 1500 * Math.pow(2, Math.min(recoverAttempts - 1, 5)));
+  trace('JS_RECOVER_SCHEDULED', `${reason} (attempt=${recoverAttempts}, delayMs=${delayMs})`);
+  recoverTimer = setTimeout(() => {
+    recoverTimer = null;
     if (activeRecoverFn) activeRecoverFn(reason).catch(() => {});
-  }, 1500).unref?.();
+  }, delayMs);
+  recoverTimer.unref?.();
 }
 
 process.on('unhandledRejection', (e) => {
@@ -149,6 +143,7 @@ async function main() {
       const det = String(evt.detail || '').slice(0, 320);
       trace(`JS_WA_${st.toUpperCase()}`, det);
       if (st === 'open') {
+        recoverAttempts = 0;
         clearLastError();
       } else if (
         st === 'connect_error' ||
@@ -178,6 +173,7 @@ async function main() {
   let closing = false;
   let paused = false;
   let recoveringPromise = null;
+  let keepAliveTimer = null;
   const recoverWa = async (reason = 'manual') => {
     if (closing) return { recovered: false, reason: 'closing' };
     if (recoveringPromise) return recoveringPromise;
@@ -195,6 +191,7 @@ async function main() {
         const msg = e && e.message ? e.message : String(e);
         trace('JS_RECOVER_ERROR', `${reason}: ${msg}`);
         writeLastError('JS_RECOVER_ERROR', e);
+        if (!closing && !paused) scheduleAutoRecover(`retry:${reason}`);
         return { recovered: false, reason, error: msg };
       } finally {
         recoveringPromise = null;
@@ -204,10 +201,27 @@ async function main() {
   };
   activeRecoverFn = recoverWa;
 
+  // Anti-idle safety loop: while the app is live and not explicitly paused/closed,
+  // never let wa stay stopped or idle (e.g. after a transient boot/init error).
+  keepAliveTimer = setInterval(() => {
+    if (closing || paused || recoveringPromise) return;
+    if (wa.stopped || wa.state === 'idle') {
+      trace('JS_ANTI_IDLE_START', `stopped=${wa.stopped} state=${wa.state}`);
+      wa.start().catch((e) => {
+        const msg = e && e.message ? e.message : String(e);
+        trace('JS_ANTI_IDLE_START_ERROR', msg);
+        writeLastError('JS_ANTI_IDLE_START_ERROR', e);
+      });
+    }
+  }, 20_000);
+  keepAliveTimer.unref?.();
+
   const shutdown = async () => {
     if (closing) return;
     closing = true;
     activeRecoverFn = null;
+    if (keepAliveTimer) { clearInterval(keepAliveTimer); keepAliveTimer = null; }
+    if (recoverTimer) { clearTimeout(recoverTimer); recoverTimer = null; }
     trace('JS_SHUTDOWN_BEGIN');
     await wa.stop().catch(() => {});
     await api.close().catch(() => {});
@@ -241,12 +255,13 @@ async function main() {
           res.writeHead(result.recovered ? 200 : 500, { 'content-type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify(result));
         } else {
-          if (paused) {
-            paused = false;
+          paused = false;
+          if (wa.stopped || wa.state === 'idle') {
             wa.start().catch((e) => {
               trace('JS_RESUME_ERROR', e && e.message ? e.message : String(e));
               writeLastError('JS_RESUME_ERROR', e);
               console.error('[wa-android] resume error:', e && e.message ? e.message : e);
+              if (!closing && !paused) scheduleAutoRecover('resume_error');
             });
           }
           res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
@@ -274,7 +289,8 @@ async function main() {
     const msg = e && e.message ? e.message : String(e);
     trace('JS_WA_START_ERROR', msg);
     writeLastError('JS_WA_START_ERROR', e);
-    console.error('[wa-android] wa.start failed (keeping loopback API up for diagnostics):', msg);
+    console.error('[wa-android] wa.start failed (scheduling auto-retry):', msg);
+    scheduleAutoRecover('boot_start_error');
   }
 }
 

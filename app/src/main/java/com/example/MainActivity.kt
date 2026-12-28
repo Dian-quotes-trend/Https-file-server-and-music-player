@@ -32,12 +32,16 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
@@ -55,6 +59,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -139,6 +144,7 @@ import com.example.ui.UsageDiagnosticsConsentCard
 import com.example.ui.VersionProductionPill
 import com.example.ui.VitalsGridSection
 import com.example.ui.theme.LanFileBoxTheme
+import java.io.File
 import java.net.URLEncoder
 import kotlinx.coroutines.launch
 
@@ -234,11 +240,13 @@ class MainActivity : ComponentActivity() {
         )
       }
     }
+    val launchPrefs = ServerPreferences(applicationContext)
     if (
       savedInstanceState == null &&
         intent?.getBooleanExtra(FsiScheduler.EXTRA_SKIP_HUB, false) != true &&
         !intent.hasExtra(FsiScheduler.EXTRA_OPEN_TAB) &&
-        ServerPreferences(applicationContext).isOnboardingCompleted()
+        launchPrefs.isOnboardingCompleted() &&
+        launchPrefs.isHubPrimaryLaunchEnabled()
     ) {
       FsiScheduler.onMainActivityOpened(this)
     }
@@ -745,7 +753,26 @@ fun LanFileBoxScreen(
             }
           },
           actions = {
-            VersionProductionPill(modifier = Modifier.padding(end = 12.dp))
+            FilledTonalButton(
+              onClick = {
+                FsiScheduler.triggerHub(
+                  context = context,
+                  assumeForeground = true,
+                  forceImmediate = true,
+                )
+              },
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+              modifier = Modifier.heightIn(min = 48.dp).padding(end = 6.dp).testTag("main_open_hub_button"),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Dashboard,
+                contentDescription = stringResource(R.string.cd_open_server_hub),
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(stringResource(R.string.action_open_server_hub), maxLines = 1)
+            }
+            VersionProductionPill(modifier = Modifier.padding(end = 10.dp))
           },
         )
       },
@@ -1168,6 +1195,13 @@ fun LanFileBoxScreen(
                           ReliabilityTogglesCard(
                             uiState = uiState,
                             onBootToggle = { viewModel.setStartOnBoot(it) },
+                            onHubPrimaryLaunchToggle = { enabled ->
+                              viewModel.setHubPrimaryLaunch(enabled)
+                              showToastMessage(
+                                if (enabled) "Server Hub set as primary launch screen"
+                                else "Main console set as primary launch screen"
+                              )
+                            },
                             onWakeLockToggle = { viewModel.setKeepCpuAwake(it) },
                             onWifiLockToggle = { viewModel.setKeepWifiHighPerf(it) },
                             onScreenAwakeToggle = { viewModel.setKeepScreenAwake(it) },
@@ -1212,6 +1246,22 @@ fun LanFileBoxScreen(
                               viewModel.removeTrustedWifiSsid(ssid)
                               showToastMessage("Removed '$ssid' from trusted networks")
                             },
+                            onAddBackupRule = { label, src, dst ->
+                              val (rule, msg) = viewModel.addWifiBackupRule(label, src, dst)
+                              if (rule != null) showToastMessage(msg)
+                              (rule != null) to msg
+                            },
+                            onToggleBackupRule = { ruleId, enabled ->
+                              viewModel.toggleWifiBackupRule(ruleId, enabled)
+                            },
+                            onRemoveBackupRule = { ruleId ->
+                              viewModel.removeWifiBackupRule(ruleId)
+                              showToastMessage("Backup rule removed")
+                            },
+                            onSyncBackupsNow = {
+                              viewModel.runWifiBackupSyncNow()
+                              showToastMessage("Syncing backup folders…")
+                            },
                           )
                         }
                         item {
@@ -1222,6 +1272,7 @@ fun LanFileBoxScreen(
                               showToastMessage("Storage drives refreshed")
                             },
                             allFilesGranted = uiState.storagePermissionGranted,
+                            activeRootDir = File(uiState.settings.rootPath),
                             onGrantAllFilesAccess = { requestStorageAccess() },
                             onGrantSafDrive = ::openSafDrivePicker,
                             onRevokeSafDrive = { vol ->
@@ -1316,6 +1367,17 @@ fun LanFileBoxScreen(
                             onSelectBatteryAction = { action ->
                               viewModel.setLowBatteryAction(action)
                             },
+                            onToggleBiometricUnlock = { enabled ->
+                              viewModel.setBiometricUnlockEnabled(enabled)
+                              showToastMessage(
+                                if (enabled) "Biometric Hub unlock enabled"
+                                else "Biometric Hub unlock disabled"
+                              )
+                            },
+                            blockedClientIps = uiState.blockedClientIps,
+                            onBlockIp = { rawIp -> viewModel.blockClientIp(rawIp) },
+                            onUnblockIp = { rawIp -> viewModel.unblockClientIp(rawIp) },
+                            onToast = ::showToastMessage,
                           )
                         }
                         item {

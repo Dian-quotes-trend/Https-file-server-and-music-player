@@ -269,6 +269,7 @@ class FileServerEngine(
     ((id: String, bytesTransferred: Long, totalBytes: Long?, fileName: String?) -> Unit)? =
     null,
   private val onTransferFinish: ((id: String) -> Unit)? = null,
+  private val onCheckIpBlocked: ((String?) -> Boolean)? = null,
 ) {
   private val isRunning = AtomicBoolean(false)
   private val activeConnectionCount = AtomicInteger(0)
@@ -395,6 +396,19 @@ class FileServerEngine(
         fun finishMetric(code: Int, bytes: Long) {
           onRequestCompleted?.invoke(method, path, code, bytes)
           onClientRequestCompleted?.invoke(remoteIp, headers["user-agent"], method, path, code, bytes)
+        }
+
+        if (onCheckIpBlocked?.invoke(remoteIp) == true) {
+          val sent =
+            sendUtf8Response(
+              out,
+              403,
+              "Forbidden",
+              "application/json; charset=utf-8",
+              """{"ok":false,"error":"This client IP is blocked by host."}""",
+            )
+          finishMetric(403, sent)
+          return
         }
 
         // Public icon assets and auth endpoints bypass session check

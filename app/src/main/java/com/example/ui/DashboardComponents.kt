@@ -6,6 +6,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,10 +22,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -40,11 +43,13 @@ import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.FastRewind
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.FlashlightOff
 import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -72,6 +77,7 @@ import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.Sms
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.Visibility
@@ -82,7 +88,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -706,6 +714,7 @@ fun ServerConfigCard(
 fun ReliabilityTogglesCard(
   uiState: MainUiState,
   onBootToggle: (Boolean) -> Unit,
+  onHubPrimaryLaunchToggle: (Boolean) -> Unit = {},
   onWakeLockToggle: (Boolean) -> Unit,
   onWifiLockToggle: (Boolean) -> Unit,
   onScreenAwakeToggle: (Boolean) -> Unit = {},
@@ -745,6 +754,17 @@ fun ReliabilityTogglesCard(
         checked = uiState.settings.startOnBoot,
         onCheckedChange = onBootToggle,
         testTag = "boot_switch",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      ToggleSettingRow(
+        icon = Icons.Outlined.Dashboard,
+        title = stringResource(R.string.label_hub_primary_launch),
+        subtitle = stringResource(R.string.desc_hub_primary_launch),
+        checked = uiState.settings.launchHubAsPrimary,
+        onCheckedChange = onHubPrimaryLaunchToggle,
+        testTag = "hub_primary_launch_switch",
       )
 
       HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -1706,8 +1726,14 @@ fun LanSecurityAndBatteryCard(
   onClearPin: () -> Unit,
   onSelectBatteryThreshold: (Int) -> Unit,
   onSelectBatteryAction: (String) -> Unit,
+  onToggleBiometricUnlock: (Boolean) -> Unit = {},
+  blockedClientIps: Set<String> = emptySet(),
+  onBlockIp: (String) -> Pair<Boolean, String> = { false to "" },
+  onUnblockIp: (String) -> Pair<Boolean, String> = { false to "" },
+  onToast: (String) -> Unit = {},
 ) {
   var pinInput by rememberSaveable { mutableStateOf("") }
+  var ipBlockInput by rememberSaveable { mutableStateOf("") }
   val settings = uiState.settings
 
   ElevatedCard(
@@ -1791,6 +1817,69 @@ fun LanSecurityAndBatteryCard(
         ) {
           Text("Clear Saved PIN & Unlock LAN")
         }
+        ToggleSettingRow(
+          icon = Icons.Outlined.Fingerprint,
+          title = stringResource(R.string.label_biometric_unlock),
+          subtitle = stringResource(R.string.desc_biometric_unlock),
+          checked = settings.biometricUnlockEnabled,
+          onCheckedChange = onToggleBiometricUnlock,
+          testTag = "biometric_unlock_switch",
+        )
+      }
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          text = stringResource(R.string.section_ip_blocklist),
+          style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+          text = stringResource(R.string.desc_ip_blocklist),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalAlignment = Alignment.Top,
+        ) {
+          OutlinedTextField(
+            value = ipBlockInput,
+            onValueChange = { ipBlockInput = it },
+            label = { Text(stringResource(R.string.hint_ip_block_input)) },
+            singleLine = true,
+            modifier = Modifier.weight(1f).testTag("ip_block_input"),
+          )
+          Button(
+            onClick = {
+              val (ok, msg) = onBlockIp(ipBlockInput)
+              if (ok) ipBlockInput = ""
+              if (msg.isNotBlank()) onToast(msg)
+            },
+            modifier = Modifier.padding(top = 6.dp).heightIn(min = 48.dp).testTag("ip_block_add_button"),
+          ) {
+            Text(stringResource(R.string.action_block_ip))
+          }
+        }
+        if (blockedClientIps.isNotEmpty()) {
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            blockedClientIps.sorted().forEach { blockedIp ->
+              FilterChip(
+                selected = true,
+                onClick = {
+                  val (_, msg) = onUnblockIp(blockedIp)
+                  if (msg.isNotBlank()) onToast(msg)
+                },
+                label = { Text("$blockedIp ✕") },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("blocked_ip_chip_$blockedIp"),
+              )
+            }
+          }
+        }
       }
 
       HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -1852,10 +1941,21 @@ fun TrustedWifiCard(
   onAddSsid: (String) -> Unit,
   onAddCurrentWifi: () -> Unit,
   onRemoveSsid: (String) -> Unit,
+  onAddBackupRule: (String, String, String) -> Pair<Boolean, String> = { _, _, _ -> false to "" },
+  onToggleBackupRule: (String, Boolean) -> Unit = { _, _ -> },
+  onRemoveBackupRule: (String) -> Unit = {},
+  onSyncBackupsNow: () -> Unit = {},
 ) {
   var ssidInput by rememberSaveable { mutableStateOf("") }
+  var showAddRuleDialog by rememberSaveable { mutableStateOf(false) }
+  var ruleLabelInput by rememberSaveable { mutableStateOf("") }
+  var ruleSourceInput by rememberSaveable { mutableStateOf("") }
+  var ruleDestInput by rememberSaveable { mutableStateOf("") }
+  var ruleDialogError by remember { mutableStateOf<String?>(null) }
+
   val settings = uiState.settings
   val currentSsid = uiState.currentWifiSsid
+  val wifiSync = uiState.wifiSync
 
   ElevatedCard(
     modifier = Modifier.fillMaxWidth().testTag("trusted_wifi_card"),
@@ -1935,7 +2035,7 @@ fun TrustedWifiCard(
         OutlinedButton(
           onClick = onAddCurrentWifi,
           enabled = !currentSsid.isNullOrBlank(),
-          modifier = Modifier.testTag("add_current_wifi_button"),
+          modifier = Modifier.heightIn(min = 48.dp).testTag("add_current_wifi_button"),
         ) {
           Icon(
             imageVector = Icons.Outlined.Add,
@@ -1976,7 +2076,7 @@ fun TrustedWifiCard(
               ssidInput = ""
             }
           },
-          modifier = Modifier.padding(top = 6.dp).testTag("add_trusted_wifi_button"),
+          modifier = Modifier.padding(top = 6.dp).heightIn(min = 48.dp).testTag("add_trusted_wifi_button"),
         ) {
           Text("Add")
         }
@@ -1999,12 +2099,327 @@ fun TrustedWifiCard(
                   modifier = Modifier.size(16.dp),
                 )
               },
-              modifier = Modifier.testTag("trusted_ssid_chip_$ssid"),
+              modifier = Modifier.heightIn(min = 48.dp).testTag("trusted_ssid_chip_$ssid"),
             )
           }
         }
       }
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      // Auto-sync backup folders over trusted Wi-Fi
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(
+          modifier = Modifier.weight(1f),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Sync,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+          )
+          Text(
+            text = stringResource(R.string.section_trusted_wifi_sync),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+          )
+        }
+        StatusMiniPill(
+          label = "${wifiSync.rules.count { it.enabled }} active",
+          active = wifiSync.rules.any { it.enabled },
+        )
+      }
+
+      Text(
+        text = stringResource(R.string.desc_trusted_wifi_sync),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        FilledTonalButton(
+          onClick = onSyncBackupsNow,
+          enabled = !wifiSync.isSyncing && wifiSync.rules.any { it.enabled },
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("wifi_sync_now_button"),
+        ) {
+          if (wifiSync.isSyncing) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+          } else {
+            Icon(
+              imageVector = Icons.Outlined.Sync,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+          }
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(stringResource(R.string.action_sync_backups_now), maxLines = 1)
+        }
+        OutlinedButton(
+          onClick = {
+            ruleDialogError = null
+            if (ruleSourceInput.isBlank()) {
+              ruleSourceInput = "${settings.rootPath.trimEnd('/')}/DCIM"
+            }
+            if (ruleDestInput.isBlank()) {
+              val removable = uiState.storageVolumes.firstOrNull { it.isRemovable && it.readable }
+              ruleDestInput =
+                removable?.treeUri?.takeIf { it.isNotBlank() && removable.accessSource == "saf" }
+                  ?: "${(removable?.rootDir?.absolutePath ?: settings.rootPath).trimEnd('/')}/Backups"
+            }
+            if (ruleLabelInput.isBlank()) {
+              ruleLabelInput = "DCIM Backup"
+            }
+            showAddRuleDialog = true
+          },
+          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("wifi_add_backup_rule_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Add,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(6.dp))
+          Text(stringResource(R.string.action_add_backup_rule), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+      }
+
+      if (wifiSync.isSyncing) {
+        Text(
+          text = "Mirroring backup folders…",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.primary,
+        )
+      } else {
+        wifiSync.lastSummary?.let { summary ->
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth().testTag("wifi_sync_summary_banner"),
+          ) {
+            Column(
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+              Text(
+                text = summary.message.ifBlank { "Backup sync checked" },
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color =
+                  if (summary.errorCount > 0) RoseError
+                  else MaterialTheme.colorScheme.onSurface,
+              )
+              if (summary.bytesCopied > 0L || summary.skippedFiles > 0) {
+                Text(
+                  text =
+                    "${summary.syncedFiles} copied (${DeviceStats.formatBytes(summary.bytesCopied)}) • ${summary.skippedFiles} up-to-date" +
+                      (summary.ssid?.let { " • Wi-Fi: $it" } ?: ""),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+        }
+      }
+
+      if (wifiSync.rules.isEmpty()) {
+        Text(
+          text = stringResource(R.string.empty_backup_rules),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      } else {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          wifiSync.rules.forEach { rule ->
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+              modifier = Modifier.fillMaxWidth().testTag("backup_rule_row_${rule.id}"),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.FolderOpen,
+                  contentDescription = null,
+                  tint = if (rule.enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(20.dp),
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(
+                    text = rule.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text = "${rule.sourceDirPath} → ${if (rule.destDirPath.startsWith("content://")) "SAF Drive" else rule.destDirPath}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                Switch(
+                  checked = rule.enabled,
+                  onCheckedChange = { onToggleBackupRule(rule.id, it) },
+                  modifier = Modifier.testTag("backup_rule_switch_${rule.id}"),
+                )
+                IconButton(
+                  onClick = { onRemoveBackupRule(rule.id) },
+                  modifier = Modifier.testTag("backup_rule_delete_${rule.id}"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = "Remove backup rule ${rule.label}",
+                    tint = RoseError,
+                    modifier = Modifier.size(20.dp),
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
     }
+  }
+
+  if (showAddRuleDialog) {
+    val srcPresets =
+      listOf(
+        "DCIM" to "${settings.rootPath.trimEnd('/')}/DCIM",
+        "Download" to "${settings.rootPath.trimEnd('/')}/Download",
+        "Documents" to "${settings.rootPath.trimEnd('/')}/Documents",
+        "Pictures" to "${settings.rootPath.trimEnd('/')}/Pictures",
+      )
+    AlertDialog(
+      onDismissRequest = { showAddRuleDialog = false },
+      modifier = Modifier.testTag("add_backup_rule_dialog"),
+      title = { Text(stringResource(R.string.action_add_backup_rule)) },
+      text = {
+        Column(
+          modifier = Modifier.verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          OutlinedTextField(
+            value = ruleLabelInput,
+            onValueChange = { ruleLabelInput = it.take(48) },
+            label = { Text(stringResource(R.string.label_backup_name)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("backup_rule_label_input"),
+          )
+          Text(
+            text = "Quick Source Presets",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            srcPresets.forEach { (name, path) ->
+              FilterChip(
+                selected = ruleSourceInput == path,
+                onClick = {
+                  ruleSourceInput = path
+                  if (ruleLabelInput.isBlank() || srcPresets.any { ruleLabelInput == "${it.first} Backup" }) {
+                    ruleLabelInput = "$name Backup"
+                  }
+                },
+                label = { Text(name) },
+                modifier = Modifier.heightIn(min = 48.dp),
+              )
+            }
+          }
+          OutlinedTextField(
+            value = ruleSourceInput,
+            onValueChange = { ruleSourceInput = it },
+            label = { Text(stringResource(R.string.label_backup_source)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("backup_rule_source_input"),
+          )
+          val destVolumes = uiState.storageVolumes.filter { it.readable && it.writable }
+          if (destVolumes.isNotEmpty()) {
+            Text(
+              text = "Destination Drives",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              destVolumes.forEach { vol ->
+                val target =
+                  if (vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+                    vol.treeUri
+                  } else {
+                    "${vol.rootDir.absolutePath.trimEnd('/')}/Backups"
+                  }
+                FilterChip(
+                  selected = ruleDestInput == target,
+                  onClick = { ruleDestInput = target },
+                  label = { Text(vol.label) },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                )
+              }
+            }
+          }
+          OutlinedTextField(
+            value = ruleDestInput,
+            onValueChange = { ruleDestInput = it },
+            label = { Text(stringResource(R.string.label_backup_dest)) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("backup_rule_dest_input"),
+          )
+          ruleDialogError?.let { err ->
+            Text(
+              text = err,
+              style = MaterialTheme.typography.bodySmall,
+              color = RoseError,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            val (ok, msg) = onAddBackupRule(ruleLabelInput, ruleSourceInput, ruleDestInput)
+            if (ok) {
+              showAddRuleDialog = false
+              ruleLabelInput = ""
+              ruleSourceInput = ""
+              ruleDestInput = ""
+              ruleDialogError = null
+            } else {
+              ruleDialogError = msg.ifBlank { "Please enter valid folders." }
+            }
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("backup_rule_save_button"),
+        ) {
+          Text("Save Rule")
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showAddRuleDialog = false },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(stringResource(R.string.action_cancel))
+        }
+      },
+    )
   }
 }
 

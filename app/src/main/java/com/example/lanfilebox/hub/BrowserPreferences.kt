@@ -2,6 +2,7 @@ package com.example.lanfilebox.hub
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.webkit.MimeTypeMap
 import org.json.JSONArray
 import org.json.JSONObject
@@ -313,16 +314,27 @@ object BrowserPreferences {
     contentDisposition: String? = null,
     mimeType: String? = null,
     cookieHeader: String? = null,
+    referer: String? = null,
     maxBytes: Long = MAX_DOWNLOAD_BYTES,
     isCanceled: (() -> Boolean)? = null,
     onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
   ): BrowserDownloadResult {
-    val parsed = runCatching { Uri.parse(url.trim()) }.getOrNull()
+    val trimmed = url.trim()
+    if (trimmed.startsWith("data:", ignoreCase = true)) {
+      return saveDataUriDownloadToSharedDownloads(
+        dataUri = trimmed,
+        rootDir = rootDir,
+        mimeTypeHint = mimeType,
+        contentDisposition = contentDisposition,
+        maxBytes = maxBytes,
+      )
+    }
+    val parsed = runCatching { Uri.parse(trimmed) }.getOrNull()
     val scheme = parsed?.scheme?.lowercase(Locale.US).orEmpty()
-    if (scheme != "http" && scheme != "https") {
+    if (scheme in setOf("file", "content", "javascript", "about", "android-app", "intent")) {
       return BrowserDownloadResult(
         ok = false,
-        message = "Only HTTP and HTTPS downloads can be saved to shared storage.",
+        message = "This local/internal link scheme cannot be downloaded directly.",
       )
     }
     val downloadsDir = resolveSafeDownloadsDir(rootDir)
@@ -331,46 +343,53 @@ object BrowserPreferences {
         message = "Shared Downloads folder is not accessible or writable.",
       )
 
-    var currentUrl = url.trim()
-    var conn: HttpURLConnection? = null
+    var currentUrl = trimmed
+    var conn: java.net.URLConnection? = null
     try {
       var redirects = 0
       while (true) {
         val u = URL(currentUrl)
         val proto = u.protocol.lowercase(Locale.US)
-        if (proto != "http" && proto != "https") {
-          return BrowserDownloadResult(ok = false, message = "Blocked unsupported redirect protocol.")
+        if (proto in setOf("file", "jar")) {
+          return BrowserDownloadResult(ok = false, message = "Blocked unsupported local redirect protocol.")
         }
-        conn = (u.openConnection() as HttpURLConnection).apply {
-          instanceFollowRedirects = false
-          connectTimeout = 15_000
-          readTimeout = 30_000
-          requestMethod = "GET"
-          if (!userAgent.isNullOrBlank()) setRequestProperty("User-Agent", userAgent)
-          if (!cookieHeader.isNullOrBlank()) setRequestProperty("Cookie", cookieHeader)
-        }
-        val code = conn.responseCode
-        if (code in 300..399) {
-          val loc = conn.getHeaderField("Location").orEmpty().trim()
-          conn.disconnect()
-          if (loc.isEmpty() || redirects >= 5) {
-            return BrowserDownloadResult(ok = false, message = "Too many redirects while downloading.")
+        val opened = u.openConnection()
+        conn = opened
+        opened.connectTimeout = 20_000
+        opened.readTimeout = 45_000
+        if (!userAgent.isNullOrBlank()) opened.setRequestProperty("User-Agent", userAgent)
+        if (!cookieHeader.isNullOrBlank()) opened.setRequestProperty("Cookie", cookieHeader)
+        if (!referer.isNullOrBlank()) opened.setRequestProperty("Referer", referer)
+        opened.setRequestProperty("Accept", "*/*")
+
+        if (opened is HttpURLConnection) {
+          opened.instanceFollowRedirects = false
+          opened.requestMethod = "GET"
+          val code = opened.responseCode
+          if (code in 300..399) {
+            val loc = opened.getHeaderField("Location").orEmpty().trim()
+            opened.disconnect()
+            if (loc.isEmpty() || redirects >= 15) {
+              return BrowserDownloadResult(ok = false, message = "Too many redirects while downloading.")
+            }
+            currentUrl = URL(u, loc).toString()
+            redirects++
+            continue
           }
-          currentUrl = URL(u, loc).toString()
-          redirects++
-          continue
-        }
-        if (code !in 200..299) {
-          conn.disconnect()
-          return BrowserDownloadResult(ok = false, message = "Download failed (HTTP $code).")
+          if (code !in 200..299) {
+            opened.disconnect()
+            return BrowserDownloadResult(ok = false, message = "Download failed (HTTP $code).")
+          }
         }
         break
       }
 
       val activeConn = conn
-      val respContentLen = activeConn.contentLengthLong
+      val respContentLen =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) activeConn.contentLengthLong
+        else activeConn.contentLength.toLong()
       if (maxBytes != Long.MAX_VALUE && respContentLen > maxBytes) {
-        activeConn.disconnect()
+        (activeConn as? HttpURLConnection)?.disconnect()
         return BrowserDownloadResult(
           ok = false,
           message = "File exceeds ${maxBytes / (1024L * 1024L)} MB browser download limit.",
@@ -391,7 +410,7 @@ object BrowserPreferences {
       var totalRead = 0L
       var lastReportedMs = 0L
       try {
-        activeConn.inputStream.use { input ->
+        activeConn.getInputStream().use { input ->
           FileOutputStream(tempFile).use { output ->
             val buf = ByteArray(64 * 1024)
             while (true) {
@@ -427,7 +446,7 @@ object BrowserPreferences {
           message = t.message?.takeIf { it.isNotBlank() } ?: "Download interrupted.",
         )
       } finally {
-        activeConn.disconnect()
+        (activeConn as? HttpURLConnection)?.disconnect()
       }
 
       return BrowserDownloadResult(
@@ -439,7 +458,7 @@ object BrowserPreferences {
         message = "Saved ${targetFile.name} to /Downloads",
       )
     } catch (t: Throwable) {
-      runCatching { conn?.disconnect() }
+      runCatching { (conn as? HttpURLConnection)?.disconnect() }
       return BrowserDownloadResult(
         ok = false,
         message = t.message?.takeIf { it.isNotBlank() } ?: "Could not download file.",

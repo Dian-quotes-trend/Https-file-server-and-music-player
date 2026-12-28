@@ -1,5 +1,6 @@
 package com.example.lanfilebox.hub
 
+import android.content.Context
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -27,6 +28,7 @@ data class BrowserDownloadItem(
   val userAgent: String?,
   val contentDisposition: String?,
   val cookieHeader: String?,
+  val referer: String? = null,
   val downloadedBytes: Long = 0L,
   val totalBytes: Long = -1L,
   val speedBytesPerSec: Long = 0L,
@@ -51,6 +53,12 @@ object BrowserDownloadManager {
   private val cancelFlags = ConcurrentHashMap<String, Boolean>()
   private val _downloads = MutableStateFlow<List<BrowserDownloadItem>>(emptyList())
   val downloads: StateFlow<List<BrowserDownloadItem>> = _downloads.asStateFlow()
+  @Volatile private var appContext: Context? = null
+
+  fun init(context: Context) {
+    appContext = context.applicationContext
+    BrowserDownloadNotificationHelper.ensureChannel(context.applicationContext)
+  }
 
   fun activeCount(): Int = _downloads.value.count { it.status == BrowserDownloadStatus.DOWNLOADING }
 
@@ -61,6 +69,7 @@ object BrowserDownloadManager {
     contentDisposition: String? = null,
     mimeType: String? = null,
     cookieHeader: String? = null,
+    referer: String? = null,
   ): BrowserDownloadItem {
     val initialName =
       BrowserPreferences.sanitizeDownloadFilename(
@@ -79,11 +88,13 @@ object BrowserDownloadManager {
         userAgent = userAgent,
         contentDisposition = contentDisposition,
         cookieHeader = cookieHeader,
+        referer = referer,
         status = BrowserDownloadStatus.DOWNLOADING,
         message = "Starting download…",
       )
     cancelFlags[id] = false
     _downloads.update { current -> listOf(item) + current }
+    BrowserDownloadNotificationHelper.notifyProgress(appContext, item, force = true)
     launchHttpJob(item, rootDir)
     return item
   }
@@ -136,7 +147,9 @@ object BrowserDownloadManager {
             relativePath = result.relativePath,
             message = result.message,
             speedBytesPerSec = 0L,
-          )
+          ).also { done ->
+            BrowserDownloadNotificationHelper.notifyFinished(appContext, done)
+          }
         }
       }
     }
@@ -158,6 +171,7 @@ object BrowserDownloadManager {
         }
       }
     }
+    BrowserDownloadNotificationHelper.cancelNotification(appContext, id)
   }
 
   fun retryDownload(id: String, rootDir: File) {
@@ -205,6 +219,7 @@ object BrowserDownloadManager {
           contentDisposition = item.contentDisposition,
           mimeType = item.mimeType,
           cookieHeader = item.cookieHeader,
+          referer = item.referer,
           maxBytes = Long.MAX_VALUE,
           isCanceled = { cancelFlags[id] == true },
           onProgress = { downloaded, total ->
@@ -223,7 +238,9 @@ object BrowserDownloadManager {
                     } else {
                       BrowserPreferences.formatBytes(downloaded)
                     },
-                )
+                ).also { updated ->
+                  BrowserDownloadNotificationHelper.notifyProgress(appContext, updated, force = false)
+                }
               }
             }
           },
@@ -248,7 +265,9 @@ object BrowserDownloadManager {
               file = result.file,
               relativePath = result.relativePath,
               message = if (nextStatus == BrowserDownloadStatus.CANCELED) "Download canceled." else result.message,
-            )
+            ).also { done ->
+              BrowserDownloadNotificationHelper.notifyFinished(appContext, done)
+            }
           }
         }
       }

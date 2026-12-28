@@ -369,8 +369,8 @@ internal object WhatsAppJsonParser {
     val ca = a.trim().lowercase()
     val cb = b.trim().lowercase()
     if (ca == cb) return true
-    val da = ca.substringBefore("@").filter { it.isDigit() }
-    val db = cb.substringBefore("@").filter { it.isDigit() }
+    val da = ca.substringBefore("@").substringBefore(":").filter { it.isDigit() }
+    val db = cb.substringBefore("@").substringBefore(":").filter { it.isDigit() }
     return da.isNotEmpty() && da == db
   }
 

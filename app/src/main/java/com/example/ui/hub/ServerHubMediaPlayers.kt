@@ -1,0 +1,1886 @@
+package com.example.ui.hub
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfRenderer
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.widget.VideoView
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.NavigateBefore
+import androidx.compose.material.icons.automirrored.outlined.NavigateNext
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.BrightnessMedium
+import androidx.compose.material.icons.outlined.ClosedCaption
+import androidx.compose.material.icons.outlined.ClosedCaptionDisabled
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.RepeatOne
+import androidx.compose.material.icons.outlined.Replay10
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.Slideshow
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Subtitles
+import androidx.compose.material.icons.outlined.TextDecrease
+import androidx.compose.material.icons.outlined.TextIncrease
+import androidx.compose.material.icons.outlined.WrapText
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material.icons.outlined.ZoomOut
+import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.res.stringResource
+import com.example.R
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.example.lanfilebox.StorageOperations
+import com.example.lanfilebox.ThumbnailManager
+import com.example.lanfilebox.hub.BrowserPreferences
+import java.io.File
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.zip.ZipFile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class SubtitleCue(
+  val startMs: Long,
+  val endMs: Long,
+  val text: String,
+)
+
+/**
+ * Parses SRT or WebVTT subtitle content into timed cues.
+ */
+fun parseSubtitles(raw: String): List<SubtitleCue> {
+  val clean = raw.replace("\r\n", "\n").replace("\r", "\n").removePrefix("\uFEFF")
+  val blocks = clean.split(Regex("\n{2,}"))
+  val cues = ArrayList<SubtitleCue>()
+  val timeLineRegex = Regex("""(\d{1,2}:)?\d{2}:\d{2}[.,]\d{1,3}\s*-->\s*(\d{1,2}:)?\d{2}:\d{2}[.,]\d{1,3}""")
+  for (block in blocks) {
+    val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    if (lines.isEmpty()) continue
+    val timeIdx = lines.indexOfFirst { timeLineRegex.containsMatchIn(it) }
+    if (timeIdx < 0) continue
+    val match = timeLineRegex.find(lines[timeIdx]) ?: continue
+    val parts = match.value.split("-->").map { it.trim() }
+    if (parts.size != 2) continue
+    val startMs = parseTimestampMs(parts[0]) ?: continue
+    val endMs = parseTimestampMs(parts[1]) ?: continue
+    val text =
+      lines.drop(timeIdx + 1)
+        .joinToString("\n")
+        .replace(Regex("<[^>]+>"), "")
+        .trim()
+    if (text.isNotEmpty() && endMs > startMs) {
+      cues.add(SubtitleCue(startMs, endMs, text))
+    }
+  }
+  return cues.sortedBy { it.startMs }
+}
+
+private fun parseTimestampMs(token: String): Long? {
+  val normalized = token.replace(',', '.').substringBefore(' ').trim()
+  val hms = normalized.split(':')
+  return runCatching {
+    when (hms.size) {
+      3 -> {
+        val h = hms[0].toLong()
+        val m = hms[1].toLong()
+        val secParts = hms[2].split('.')
+        val s = secParts[0].toLong()
+        val ms = secParts.getOrNull(1)?.padEnd(3, '0')?.take(3)?.toLong() ?: 0L
+        ((h * 3600L) + (m * 60L) + s) * 1000L + ms
+      }
+      2 -> {
+        val m = hms[0].toLong()
+        val secParts = hms[1].split('.')
+        val s = secParts[0].toLong()
+        val ms = secParts.getOrNull(1)?.padEnd(3, '0')?.take(3)?.toLong() ?: 0L
+        ((m * 60L) + s) * 1000L + ms
+      }
+      else -> null
+    }
+  }.getOrNull()
+}
+
+private fun formatDurationMs(ms: Long): String {
+  val totalSec = (ms.coerceAtLeast(0L) / 1000L)
+  val h = totalSec / 3600L
+  val m = (totalSec % 3600L) / 60L
+  val s = totalSec % 60L
+  return if (h > 0L) String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+  else String.format(Locale.US, "%02d:%02d", m, s)
+}
+
+private fun setImmersiveFullscreen(context: Context, immersive: Boolean, landscape: Boolean? = null) {
+  val activity = context as? Activity ?: return
+  val window = activity.window ?: return
+  val controller = WindowCompat.getInsetsController(window, window.decorView)
+  if (immersive) {
+    controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    controller.hide(WindowInsetsCompat.Type.systemBars())
+  } else {
+    controller.show(WindowInsetsCompat.Type.systemBars())
+  }
+  if (landscape != null) {
+    activity.requestedOrientation =
+      if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+      else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+  }
+}
+
+private fun setWindowBrightness(context: Context, brightness: Float?) {
+  val activity = context as? Activity ?: return
+  val attrs = activity.window.attributes
+  attrs.screenBrightness = brightness ?: -1f
+  activity.window.attributes = attrs
+}
+
+private enum class VideoResizeMode(val label: String) {
+  FIT("Fit"),
+  FILL("Fill"),
+  ZOOM("Zoom"),
+}
+
+@Composable
+fun InAppVideoPlayerOverlay(
+  playlist: List<Pair<StorageOperations.FileEntry, File>>,
+  initialIndex: Int,
+  onShareLink: (StorageOperations.FileEntry) -> Unit,
+  onDelete: (StorageOperations.FileEntry) -> Unit,
+  onClose: () -> Unit,
+) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  var currentIndex by remember(initialIndex, playlist) {
+    mutableIntStateOf(initialIndex.coerceIn(0, (playlist.size - 1).coerceAtLeast(0)))
+  }
+  val currentPair = playlist.getOrNull(currentIndex)
+  if (currentPair == null) {
+    LaunchedEffect(Unit) { onClose() }
+    return
+  }
+  val (entry, file) = currentPair
+
+  var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+  var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
+  var isPlaying by remember { mutableStateOf(true) }
+  var isBuffering by remember { mutableStateOf(true) }
+  var errorText by remember { mutableStateOf<String?>(null) }
+  var positionMs by remember { mutableLongStateOf(0L) }
+  var durationMs by remember { mutableLongStateOf(0L) }
+  var isSeeking by remember { mutableStateOf(false) }
+
+  var controlsVisible by remember { mutableStateOf(true) }
+  var controlsInteractionTick by remember { mutableIntStateOf(0) }
+  var controlsLocked by remember { mutableStateOf(false) }
+  var isFullscreen by remember { mutableStateOf(false) }
+  var isMuted by remember { mutableStateOf(false) }
+  var volume by remember { mutableFloatStateOf(1f) }
+  var showBrightnessBar by remember { mutableStateOf(false) }
+  var playerBrightness by remember { mutableFloatStateOf(0.8f) }
+  var loopEnabled by remember { mutableStateOf(false) }
+  var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+  var showSpeedMenu by remember { mutableStateOf(false) }
+  var resizeMode by remember { mutableStateOf(VideoResizeMode.FIT) }
+  var doubleTapFeedback by remember { mutableStateOf<String?>(null) }
+  var showInfoDialog by remember { mutableStateOf(false) }
+  var showDeleteConfirm by remember { mutableStateOf(false) }
+
+  // Subtitles
+  var subtitleCues by remember(file) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+  var subtitleName by remember(file) { mutableStateOf<String?>(null) }
+  var subtitlesEnabled by remember { mutableStateOf(true) }
+  var showSubtitleMenu by remember { mutableStateOf(false) }
+
+  val subtitlePicker =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri == null) return@rememberLauncherForActivityResult
+      scope.launch {
+        val loaded =
+          withContext(Dispatchers.IO) {
+            runCatching {
+              context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()
+          }
+        if (!loaded.isNullOrBlank()) {
+          val parsed = parseSubtitles(loaded)
+          subtitleCues = parsed
+          subtitleName = uri.lastPathSegment?.substringAfterLast('/') ?: "Subtitles"
+          subtitlesEnabled = true
+        }
+      }
+    }
+
+  // Auto-detect matching .srt or .vtt beside the video file
+  LaunchedEffect(file) {
+    val autoSub =
+      withContext(Dispatchers.IO) {
+        val base = file.nameWithoutExtension
+        val parent = file.parentFile ?: return@withContext null
+        val candidates = listOf(File(parent, "$base.srt"), File(parent, "$base.vtt"))
+        val hit = candidates.firstOrNull { it.exists() && it.isFile && it.length() <= 2 * 1024 * 1024L }
+          ?: return@withContext null
+        val text = runCatching { hit.readText() }.getOrNull() ?: return@withContext null
+        hit.name to parseSubtitles(text)
+      }
+    if (autoSub != null && autoSub.second.isNotEmpty()) {
+      subtitleName = autoSub.first
+      subtitleCues = autoSub.second
+      subtitlesEnabled = true
+    } else {
+      subtitleName = null
+      subtitleCues = emptyList()
+    }
+  }
+
+  fun bumpControls() {
+    controlsVisible = true
+    controlsInteractionTick++
+  }
+
+  fun applyAudioVolume(mp: MediaPlayer?) {
+    val level = if (isMuted) 0f else volume.coerceIn(0f, 1f)
+    runCatching { mp?.setVolume(level, level) }
+  }
+
+  fun applySpeed(mp: MediaPlayer?, speed: Float) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && mp != null) {
+      runCatching {
+        val params = mp.playbackParams
+        params.speed = speed
+        mp.playbackParams = params
+        if (!isPlaying) mp.pause()
+      }
+    }
+  }
+
+  // Auto-hide controls after 3.5s when playing
+  LaunchedEffect(controlsVisible, isPlaying, controlsInteractionTick, controlsLocked) {
+    if (controlsVisible && isPlaying && !showSpeedMenu && !showSubtitleMenu && !showInfoDialog && !showDeleteConfirm) {
+      delay(3_500L)
+      controlsVisible = false
+    }
+  }
+
+  LaunchedEffect(doubleTapFeedback) {
+    if (doubleTapFeedback != null) {
+      delay(700L)
+      doubleTapFeedback = null
+    }
+  }
+
+  // Progress poll
+  LaunchedEffect(videoViewRef, isPlaying, isSeeking) {
+    while (true) {
+      val vv = videoViewRef
+      if (vv != null && !isSeeking) {
+        runCatching {
+          val pos = vv.currentPosition.toLong().coerceAtLeast(0L)
+          val dur = vv.duration.toLong().coerceAtLeast(0L)
+          positionMs = pos
+          if (dur > 0L) durationMs = dur
+        }
+      }
+      delay(250L)
+    }
+  }
+
+  // Manage system bars & orientation cleanly
+  LaunchedEffect(isFullscreen) {
+    setImmersiveFullscreen(context, immersive = true, landscape = isFullscreen)
+  }
+
+  DisposableEffect(Unit) {
+    setImmersiveFullscreen(context, immersive = true, landscape = null)
+    onDispose {
+      setImmersiveFullscreen(context, immersive = false, landscape = false)
+      setWindowBrightness(context, null)
+      runCatching { videoViewRef?.stopPlayback() }
+    }
+  }
+
+  BackHandler {
+    when {
+      isFullscreen -> isFullscreen = false
+      else -> onClose()
+    }
+  }
+
+  val activeSubtitleText =
+    remember(subtitleCues, positionMs, subtitlesEnabled) {
+      if (!subtitlesEnabled || subtitleCues.isEmpty()) ""
+      else subtitleCues.firstOrNull { positionMs in it.startMs..it.endMs }?.text.orEmpty()
+    }
+
+  val videoScale =
+    when (resizeMode) {
+      VideoResizeMode.FIT -> 1f
+      VideoResizeMode.FILL -> 1.18f
+      VideoResizeMode.ZOOM -> 1.4f
+    }
+
+  Box(
+    modifier =
+      Modifier.fillMaxSize()
+        .background(Color.Black)
+        .testTag("hub_video_player_overlay")
+        .pointerInput(controlsLocked) {
+          detectTapGestures(
+            onTap = {
+              if (controlsVisible) {
+                controlsVisible = false
+              } else {
+                bumpControls()
+              }
+            },
+            onDoubleTap = { offset ->
+              if (controlsLocked) {
+                bumpControls()
+                return@detectTapGestures
+              }
+              val vv = videoViewRef ?: return@detectTapGestures
+              val delta = if (offset.x < size.width / 2f) -10_000 else 10_000
+              val next = (vv.currentPosition + delta).coerceIn(0, durationMs.toInt().coerceAtLeast(0))
+              runCatching { vv.seekTo(next) }
+              positionMs = next.toLong()
+              doubleTapFeedback = if (delta < 0) "−10s" else "+10s"
+              bumpControls()
+            },
+          )
+        },
+  ) {
+    // Video surface
+    AndroidView(
+      modifier =
+        Modifier.fillMaxSize()
+          .graphicsLayer(scaleX = videoScale, scaleY = videoScale),
+      factory = { ctx ->
+        VideoView(ctx).apply {
+          setOnPreparedListener { mp ->
+            mediaPlayerRef = mp
+            mp.isLooping = loopEnabled
+            durationMs = mp.duration.toLong().coerceAtLeast(0L)
+            isBuffering = false
+            errorText = null
+            applyAudioVolume(mp)
+            applySpeed(mp, playbackSpeed)
+            start()
+            isPlaying = true
+            bumpControls()
+          }
+          setOnCompletionListener {
+            if (loopEnabled) {
+              seekTo(0)
+              start()
+            } else if (currentIndex < playlist.lastIndex) {
+              currentIndex++
+            } else {
+              isPlaying = false
+              controlsVisible = true
+            }
+          }
+          setOnErrorListener { _, _, _ ->
+            isBuffering = false
+            errorText = "Unable to decode this video format."
+            controlsVisible = true
+            true
+          }
+        }
+      },
+      update = { vv ->
+        videoViewRef = vv
+        val targetPath = file.absolutePath
+        if (vv.tag != targetPath) {
+          vv.tag = targetPath
+          isBuffering = true
+          errorText = null
+          positionMs = 0L
+          durationMs = 0L
+          vv.setVideoURI(Uri.fromFile(file))
+          vv.start()
+          isPlaying = true
+        }
+      },
+    )
+
+    if (isBuffering && errorText == null) {
+      CircularProgressIndicator(
+        color = Color.White,
+        modifier = Modifier.align(Alignment.Center),
+      )
+    }
+
+    if (errorText != null) {
+      Column(
+        modifier = Modifier.align(Alignment.Center).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Text(errorText.orEmpty(), color = Color.White, style = MaterialTheme.typography.bodyMedium)
+        OutlinedButton(onClick = { onShareLink(entry) }) {
+          Text("Copy Share Link", color = Color.White)
+        }
+      }
+    }
+
+    // Double-tap seek pill
+    AnimatedVisibility(
+      visible = doubleTapFeedback != null,
+      enter = fadeIn(),
+      exit = fadeOut(),
+      modifier = Modifier.align(Alignment.Center),
+    ) {
+      Surface(shape = RoundedCornerShape(24.dp), color = Color.Black.copy(alpha = 0.72f)) {
+        Text(
+          text = doubleTapFeedback.orEmpty(),
+          color = Color.White,
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.Bold,
+          modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+        )
+      }
+    }
+
+    // Timed Subtitles overlay
+    if (activeSubtitleText.isNotEmpty()) {
+      Box(
+        modifier =
+          Modifier.align(Alignment.BottomCenter)
+            .padding(horizontal = 24.dp, vertical = if (controlsVisible) 130.dp else 32.dp),
+      ) {
+        Surface(
+          shape = RoundedCornerShape(6.dp),
+          color = Color.Black.copy(alpha = 0.68f),
+        ) {
+          Text(
+            text = activeSubtitleText,
+            color = Color.White,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+          )
+        }
+      }
+    }
+
+    // Auto-hiding Controls Overlay
+    AnimatedVisibility(
+      visible = controlsVisible,
+      enter = fadeIn(),
+      exit = fadeOut(),
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      Box(modifier = Modifier.fillMaxSize()) {
+        // Lock button (always accessible when controls visible)
+        if (controlsLocked) {
+          IconButton(
+            onClick = {
+              controlsLocked = false
+              bumpControls()
+            },
+            modifier =
+              Modifier.align(Alignment.CenterStart)
+                .padding(16.dp)
+                .background(Color.Black.copy(alpha = 0.55f), CircleShape),
+          ) {
+            Icon(Icons.Outlined.Lock, contentDescription = "Unlock player controls", tint = Color.White)
+          }
+        } else {
+          // Top gradient bar
+          Column(
+            modifier =
+              Modifier.align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(
+                  Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent))
+                )
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              IconButton(onClick = onClose, modifier = Modifier.testTag("video_player_close")) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close video", tint = Color.White)
+              }
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = entry.name,
+                  color = Color.White,
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitleName != null) {
+                  Text(
+                    text = "CC: $subtitleName",
+                    color = Color(0xFF93C5FD),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+              // Subtitles menu
+              Box {
+                IconButton(
+                  onClick = {
+                    showSubtitleMenu = true
+                    bumpControls()
+                  },
+                  modifier = Modifier.testTag("video_player_subtitles"),
+                ) {
+                  Icon(
+                    imageVector = if (subtitlesEnabled && subtitleCues.isNotEmpty()) Icons.Outlined.ClosedCaption else Icons.Outlined.ClosedCaptionDisabled,
+                    contentDescription = "Subtitles",
+                    tint = Color.White,
+                  )
+                }
+                DropdownMenu(expanded = showSubtitleMenu, onDismissRequest = { showSubtitleMenu = false }) {
+                  DropdownMenuItem(
+                    text = { Text("Add subtitle file (.srt / .vtt)") },
+                    leadingIcon = { Icon(Icons.Outlined.Subtitles, contentDescription = null) },
+                    onClick = {
+                      showSubtitleMenu = false
+                      subtitlePicker.launch(arrayOf("*/*"))
+                    },
+                  )
+                  if (subtitleCues.isNotEmpty()) {
+                    DropdownMenuItem(
+                      text = { Text(if (subtitlesEnabled) "Hide subtitles" else "Show subtitles") },
+                      onClick = {
+                        subtitlesEnabled = !subtitlesEnabled
+                        showSubtitleMenu = false
+                      },
+                    )
+                    DropdownMenuItem(
+                      text = { Text("Clear subtitles") },
+                      onClick = {
+                        subtitleCues = emptyList()
+                        subtitleName = null
+                        showSubtitleMenu = false
+                      },
+                    )
+                  }
+                }
+              }
+              // Speed menu
+              Box {
+                IconButton(
+                  onClick = {
+                    showSpeedMenu = true
+                    bumpControls()
+                  },
+                  modifier = Modifier.testTag("video_player_speed"),
+                ) {
+                  Icon(Icons.Outlined.Speed, contentDescription = "Playback speed", tint = Color.White)
+                }
+                DropdownMenu(expanded = showSpeedMenu, onDismissRequest = { showSpeedMenu = false }) {
+                  listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { sp ->
+                    DropdownMenuItem(
+                      text = { Text("${if (playbackSpeed == sp) "✓ " else ""}${sp}×") },
+                      onClick = {
+                        playbackSpeed = sp
+                        applySpeed(mediaPlayerRef, sp)
+                        showSpeedMenu = false
+                        bumpControls()
+                      },
+                    )
+                  }
+                }
+              }
+              IconButton(onClick = { onShareLink(entry); bumpControls() }) {
+                Icon(Icons.Outlined.Link, contentDescription = "Share link", tint = Color.White)
+              }
+              IconButton(onClick = { showInfoDialog = true; bumpControls() }) {
+                Icon(Icons.Outlined.Info, contentDescription = "Video info", tint = Color.White)
+              }
+              IconButton(onClick = { showDeleteConfirm = true; bumpControls() }) {
+                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete video", tint = Color(0xFFFCA5A5))
+              }
+            }
+          }
+
+          // Center transport buttons
+          Row(
+            modifier = Modifier.align(Alignment.Center),
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            if (playlist.size > 1) {
+              IconButton(
+                onClick = {
+                  if (currentIndex > 0) currentIndex--
+                  bumpControls()
+                },
+                enabled = currentIndex > 0,
+                modifier = Modifier.background(Color.Black.copy(alpha = 0.45f), CircleShape),
+              ) {
+                Icon(Icons.Outlined.SkipPrevious, contentDescription = "Previous video", tint = Color.White, modifier = Modifier.size(30.dp))
+              }
+            }
+            IconButton(
+              onClick = {
+                val vv = videoViewRef
+                if (vv != null) {
+                  val next = (vv.currentPosition - 10_000).coerceAtLeast(0)
+                  vv.seekTo(next)
+                  positionMs = next.toLong()
+                }
+                bumpControls()
+              },
+              modifier = Modifier.background(Color.Black.copy(alpha = 0.45f), CircleShape),
+            ) {
+              Icon(Icons.Outlined.Replay10, contentDescription = "Rewind 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+            }
+            Surface(
+              shape = CircleShape,
+              color = Color.Black.copy(alpha = 0.58f),
+              modifier =
+                Modifier.size(68.dp)
+                  .clip(CircleShape)
+                  .clickable {
+                    val vv = videoViewRef
+                    if (vv != null) {
+                      if (isPlaying) {
+                        vv.pause()
+                        isPlaying = false
+                      } else {
+                        vv.start()
+                        applySpeed(mediaPlayerRef, playbackSpeed)
+                        isPlaying = true
+                      }
+                    }
+                    bumpControls()
+                  }
+                  .testTag("video_player_play_pause"),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                  contentDescription = if (isPlaying) "Pause" else "Play",
+                  tint = Color.White,
+                  modifier = Modifier.size(40.dp),
+                )
+              }
+            }
+            IconButton(
+              onClick = {
+                val vv = videoViewRef
+                if (vv != null) {
+                  val next = (vv.currentPosition + 10_000).coerceAtMost(durationMs.toInt().coerceAtLeast(0))
+                  vv.seekTo(next)
+                  positionMs = next.toLong()
+                }
+                bumpControls()
+              },
+              modifier = Modifier.background(Color.Black.copy(alpha = 0.45f), CircleShape),
+            ) {
+              Icon(Icons.Outlined.Forward10, contentDescription = "Forward 10 seconds", tint = Color.White, modifier = Modifier.size(30.dp))
+            }
+            if (playlist.size > 1) {
+              IconButton(
+                onClick = {
+                  if (currentIndex < playlist.lastIndex) currentIndex++
+                  bumpControls()
+                },
+                enabled = currentIndex < playlist.lastIndex,
+                modifier = Modifier.background(Color.Black.copy(alpha = 0.45f), CircleShape),
+              ) {
+                Icon(Icons.Outlined.SkipNext, contentDescription = "Next video", tint = Color.White, modifier = Modifier.size(30.dp))
+              }
+            }
+          }
+
+          // Bottom gradient bar (seek + utility controls)
+          Column(
+            modifier =
+              Modifier.align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                  Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))
+                )
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+          ) {
+            if (showBrightnessBar) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(Icons.Outlined.BrightnessMedium, contentDescription = "Brightness", tint = Color.White, modifier = Modifier.size(18.dp))
+                Slider(
+                  value = playerBrightness,
+                  onValueChange = {
+                    playerBrightness = it
+                    setWindowBrightness(context, it.coerceIn(0.05f, 1f))
+                    bumpControls()
+                  },
+                  modifier = Modifier.weight(1f),
+                  colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White),
+                )
+              }
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(formatDurationMs(positionMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
+              Slider(
+                value = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                onValueChange = { frac ->
+                  isSeeking = true
+                  positionMs = (frac * durationMs).toLong()
+                  bumpControls()
+                },
+                onValueChangeFinished = {
+                  videoViewRef?.seekTo(positionMs.toInt())
+                  isSeeking = false
+                  bumpControls()
+                },
+                modifier = Modifier.weight(1f).testTag("video_player_seekbar"),
+                colors = SliderDefaults.colors(
+                  thumbColor = MaterialTheme.colorScheme.primary,
+                  activeTrackColor = MaterialTheme.colorScheme.primary,
+                  inactiveTrackColor = Color.White.copy(alpha = 0.3f),
+                ),
+              )
+              Text(formatDurationMs(durationMs), color = Color.White, style = MaterialTheme.typography.labelSmall)
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                  onClick = {
+                    isMuted = !isMuted
+                    applyAudioVolume(mediaPlayerRef)
+                    bumpControls()
+                  },
+                ) {
+                  Icon(
+                    imageVector = if (isMuted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
+                    contentDescription = if (isMuted) "Unmute" else "Mute",
+                    tint = Color.White,
+                  )
+                }
+                IconButton(
+                  onClick = {
+                    showBrightnessBar = !showBrightnessBar
+                    bumpControls()
+                  },
+                ) {
+                  Icon(Icons.Outlined.BrightnessMedium, contentDescription = "Brightness control", tint = if (showBrightnessBar) Color(0xFFFDE047) else Color.White)
+                }
+                IconButton(
+                  onClick = {
+                    loopEnabled = !loopEnabled
+                    mediaPlayerRef?.isLooping = loopEnabled
+                    bumpControls()
+                  },
+                ) {
+                  Icon(
+                    imageVector = if (loopEnabled) Icons.Outlined.RepeatOne else Icons.Outlined.Repeat,
+                    contentDescription = "Toggle loop",
+                    tint = if (loopEnabled) Color(0xFF93C5FD) else Color.White,
+                  )
+                }
+                IconButton(
+                  onClick = {
+                    controlsLocked = true
+                    bumpControls()
+                  },
+                ) {
+                  Icon(Icons.Outlined.LockOpen, contentDescription = "Lock controls", tint = Color.White)
+                }
+              }
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                FilterChip(
+                  selected = resizeMode != VideoResizeMode.FIT,
+                  onClick = {
+                    resizeMode =
+                      when (resizeMode) {
+                        VideoResizeMode.FIT -> VideoResizeMode.FILL
+                        VideoResizeMode.FILL -> VideoResizeMode.ZOOM
+                        VideoResizeMode.ZOOM -> VideoResizeMode.FIT
+                      }
+                    bumpControls()
+                  },
+                  leadingIcon = { Icon(Icons.Outlined.AspectRatio, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                  label = { Text(resizeMode.label) },
+                  modifier = Modifier.heightIn(min = 48.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                IconButton(
+                  onClick = {
+                    isFullscreen = !isFullscreen
+                    bumpControls()
+                  },
+                  modifier = Modifier.testTag("video_player_fullscreen"),
+                ) {
+                  Icon(
+                    imageVector = if (isFullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                    contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen landscape",
+                    tint = Color.White,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (showInfoDialog) {
+    AlertDialog(
+      onDismissRequest = { showInfoDialog = false },
+      title = { Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("Path: ${entry.path}", style = MaterialTheme.typography.bodySmall)
+          Text("Size: ${BrowserPreferences.formatBytes(entry.size)}", style = MaterialTheme.typography.bodySmall)
+          Text("Duration: ${formatDurationMs(durationMs)}", style = MaterialTheme.typography.bodySmall)
+          Text("Speed: ${playbackSpeed}×", style = MaterialTheme.typography.bodySmall)
+          Text("Modified: ${entry.modified}", style = MaterialTheme.typography.bodySmall)
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showInfoDialog = false }) { Text("Close") }
+      },
+    )
+  }
+
+  if (showDeleteConfirm) {
+    AlertDialog(
+      onDismissRequest = { showDeleteConfirm = false },
+      title = { Text("Delete video?") },
+      text = { Text("Delete \"${entry.name}\"? This cannot be undone.") },
+      confirmButton = {
+        Button(
+          onClick = {
+            showDeleteConfirm = false
+            onDelete(entry)
+            onClose()
+          },
+        ) { Text("Delete") }
+      },
+      dismissButton = {
+        TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+      },
+    )
+  }
+}
+
+@Composable
+fun InAppAudioPlayerOverlay(
+  playlist: List<Pair<StorageOperations.FileEntry, File>>,
+  initialIndex: Int,
+  onShareLink: (StorageOperations.FileEntry) -> Unit,
+  onDelete: (StorageOperations.FileEntry) -> Unit,
+  onPlayInBackground: ((StorageOperations.FileEntry, File) -> Unit)? = null,
+  onClose: () -> Unit,
+) {
+  val context = LocalContext.current
+  var currentIndex by remember(initialIndex, playlist) {
+    mutableIntStateOf(initialIndex.coerceIn(0, (playlist.size - 1).coerceAtLeast(0)))
+  }
+  val currentPair = playlist.getOrNull(currentIndex)
+  if (currentPair == null) {
+    LaunchedEffect(Unit) { onClose() }
+    return
+  }
+  val (entry, file) = currentPair
+
+  var player by remember { mutableStateOf<MediaPlayer?>(null) }
+  var isPlaying by remember { mutableStateOf(false) }
+  var positionMs by remember { mutableLongStateOf(0L) }
+  var durationMs by remember { mutableLongStateOf(0L) }
+  var isSeeking by remember { mutableStateOf(false) }
+  var loopEnabled by remember { mutableStateOf(false) }
+  var isMuted by remember { mutableStateOf(false) }
+  var speed by remember { mutableFloatStateOf(1.0f) }
+  var artwork by remember(file) { mutableStateOf<Bitmap?>(null) }
+  var showDeleteConfirm by remember { mutableStateOf(false) }
+
+  LaunchedEffect(file) {
+    artwork =
+      withContext(Dispatchers.IO) {
+        val bytes = ThumbnailManager.getThumbnailBytes(file, context.cacheDir) ?: return@withContext null
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+      }
+  }
+
+  DisposableEffect(file) {
+    val mp =
+      MediaPlayer().apply {
+        setAudioAttributes(
+          AudioAttributes.Builder()
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .build()
+        )
+        runCatching {
+          setDataSource(file.absolutePath)
+          prepare()
+          durationMs = duration.toLong().coerceAtLeast(0L)
+          isLooping = loopEnabled
+          val vol = if (isMuted) 0f else 1f
+          setVolume(vol, vol)
+          start()
+          isPlaying = true
+        }
+        setOnCompletionListener {
+          if (loopEnabled) {
+            seekTo(0)
+            start()
+          } else if (currentIndex < playlist.lastIndex) {
+            currentIndex++
+          } else {
+            isPlaying = false
+          }
+        }
+      }
+    player = mp
+    onDispose {
+      runCatching {
+        mp.stop()
+        mp.release()
+      }
+      if (player === mp) player = null
+    }
+  }
+
+  LaunchedEffect(player, isSeeking) {
+    while (true) {
+      val mp = player
+      if (mp != null && !isSeeking) {
+        runCatching {
+          positionMs = mp.currentPosition.toLong().coerceAtLeast(0L)
+          durationMs = mp.duration.toLong().coerceAtLeast(0L)
+        }
+      }
+      delay(250L)
+    }
+  }
+
+  BackHandler { onClose() }
+
+  Surface(
+    modifier = Modifier.fillMaxSize().testTag("hub_audio_player_overlay"),
+    color = MaterialTheme.colorScheme.background,
+  ) {
+    Column(
+      modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(20.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onClose) {
+          Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close audio player")
+        }
+        Text("Audio Player", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        if (onPlayInBackground != null) {
+          TextButton(
+            onClick = {
+              runCatching { player?.pause() }
+              isPlaying = false
+              onPlayInBackground(entry, file)
+              onClose()
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("hub_audio_play_background"),
+          ) {
+            Text(stringResource(R.string.player_play_background))
+          }
+        }
+        IconButton(onClick = { onShareLink(entry) }) {
+          Icon(Icons.Outlined.Link, contentDescription = "Share link")
+        }
+        IconButton(onClick = { showDeleteConfirm = true }) {
+          Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+        }
+      }
+      Spacer(modifier = Modifier.weight(1f))
+      Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.size(220.dp),
+      ) {
+        val art = artwork
+        if (art != null) {
+          Image(bitmap = art.asImageBitmap(), contentDescription = entry.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.MusicNote, contentDescription = null, modifier = Modifier.size(84.dp), tint = MaterialTheme.colorScheme.primary)
+          }
+        }
+      }
+      Spacer(modifier = Modifier.height(24.dp))
+      Text(entry.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+      Text("${BrowserPreferences.formatBytes(entry.size)} • Track ${currentIndex + 1}/${playlist.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Spacer(modifier = Modifier.height(24.dp))
+      Slider(
+        value = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+        onValueChange = {
+          isSeeking = true
+          positionMs = (it * durationMs).toLong()
+        },
+        onValueChangeFinished = {
+          player?.seekTo(positionMs.toInt())
+          isSeeking = false
+        },
+        modifier = Modifier.fillMaxWidth(),
+      )
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(formatDurationMs(positionMs), style = MaterialTheme.typography.labelSmall)
+        Text(formatDurationMs(durationMs), style = MaterialTheme.typography.labelSmall)
+      }
+      Spacer(modifier = Modifier.height(16.dp))
+      Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = { if (currentIndex > 0) currentIndex-- }, enabled = currentIndex > 0) {
+          Icon(Icons.Outlined.SkipPrevious, contentDescription = "Previous track", modifier = Modifier.size(32.dp))
+        }
+        IconButton(onClick = { player?.let { val p = (it.currentPosition - 10_000).coerceAtLeast(0); it.seekTo(p); positionMs = p.toLong() } }) {
+          Icon(Icons.Outlined.Replay10, contentDescription = "Rewind 10s", modifier = Modifier.size(28.dp))
+        }
+        Surface(
+          shape = CircleShape,
+          color = MaterialTheme.colorScheme.primary,
+          modifier =
+            Modifier.size(64.dp).clip(CircleShape).clickable {
+              player?.let { mp ->
+                if (isPlaying) {
+                  mp.pause()
+                  isPlaying = false
+                } else {
+                  mp.start()
+                  isPlaying = true
+                }
+              }
+            },
+        ) {
+          Box(contentAlignment = Alignment.Center) {
+            Icon(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = if (isPlaying) "Pause" else "Play", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(36.dp))
+          }
+        }
+        IconButton(onClick = { player?.let { val p = (it.currentPosition + 10_000).coerceAtMost(durationMs.toInt()); it.seekTo(p); positionMs = p.toLong() } }) {
+          Icon(Icons.Outlined.Forward10, contentDescription = "Forward 10s", modifier = Modifier.size(28.dp))
+        }
+        IconButton(onClick = { if (currentIndex < playlist.lastIndex) currentIndex++ }, enabled = currentIndex < playlist.lastIndex) {
+          Icon(Icons.Outlined.SkipNext, contentDescription = "Next track", modifier = Modifier.size(32.dp))
+        }
+      }
+      Spacer(modifier = Modifier.height(16.dp))
+      Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilterChip(
+          selected = loopEnabled,
+          onClick = { loopEnabled = !loopEnabled; player?.isLooping = loopEnabled },
+          leadingIcon = { Icon(if (loopEnabled) Icons.Outlined.RepeatOne else Icons.Outlined.Repeat, contentDescription = null, modifier = Modifier.size(16.dp)) },
+          label = { Text("Loop") },
+          modifier = Modifier.heightIn(min = 48.dp),
+        )
+        FilterChip(
+          selected = isMuted,
+          onClick = { isMuted = !isMuted; val v = if (isMuted) 0f else 1f; player?.setVolume(v, v) },
+          leadingIcon = { Icon(if (isMuted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp)) },
+          label = { Text(if (isMuted) "Muted" else "Sound") },
+          modifier = Modifier.heightIn(min = 48.dp),
+        )
+        FilterChip(
+          selected = speed != 1.0f,
+          onClick = {
+            speed = when (speed) { 1.0f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2.0f; else -> 1.0f }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+              player?.let { mp ->
+                runCatching {
+                  val p = mp.playbackParams
+                  p.speed = speed
+                  mp.playbackParams = p
+                  if (!isPlaying) mp.pause()
+                }
+              }
+            }
+          },
+          label = { Text("${speed}×") },
+          modifier = Modifier.heightIn(min = 48.dp),
+        )
+      }
+      Spacer(modifier = Modifier.weight(1f))
+    }
+  }
+
+  if (showDeleteConfirm) {
+    AlertDialog(
+      onDismissRequest = { showDeleteConfirm = false },
+      title = { Text("Delete audio?") },
+      text = { Text("Delete \"${entry.name}\"?") },
+      confirmButton = {
+        Button(onClick = { showDeleteConfirm = false; onDelete(entry); onClose() }) { Text("Delete") }
+      },
+      dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") } },
+    )
+  }
+}
+
+@Composable
+fun InAppImageViewerOverlay(
+  images: List<Pair<StorageOperations.FileEntry, File>>,
+  initialIndex: Int,
+  onShareLink: (StorageOperations.FileEntry) -> Unit,
+  onDelete: (StorageOperations.FileEntry) -> Unit,
+  onClose: () -> Unit,
+) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  if (images.isEmpty()) {
+    LaunchedEffect(Unit) { onClose() }
+    return
+  }
+
+  val pagerState =
+    rememberPagerState(
+      initialPage = initialIndex.coerceIn(0, images.lastIndex),
+      pageCount = { images.size },
+    )
+  val currentPair = images.getOrNull(pagerState.currentPage) ?: images.first()
+  val (entry, _) = currentPair
+
+  var controlsVisible by remember { mutableStateOf(true) }
+  var interactionTick by remember { mutableIntStateOf(0) }
+  var slideshowEnabled by remember { mutableStateOf(false) }
+  var slideshowSeconds by remember { mutableIntStateOf(3) }
+  var rotationDeg by remember(pagerState.currentPage) { mutableFloatStateOf(0f) }
+  var zoomScale by remember(pagerState.currentPage) { mutableFloatStateOf(1f) }
+  var panOffset by remember(pagerState.currentPage) { mutableStateOf(Offset.Zero) }
+  var showInfoDialog by remember { mutableStateOf(false) }
+  var showDeleteConfirm by remember { mutableStateOf(false) }
+
+  LaunchedEffect(Unit) { setImmersiveFullscreen(context, immersive = true) }
+  DisposableEffect(Unit) { onDispose { setImmersiveFullscreen(context, immersive = false) } }
+
+  LaunchedEffect(controlsVisible, slideshowEnabled, interactionTick) {
+    if (controlsVisible && !showInfoDialog && !showDeleteConfirm) {
+      delay(if (slideshowEnabled) 2_000L else 4_000L)
+      controlsVisible = false
+    }
+  }
+
+  LaunchedEffect(slideshowEnabled, slideshowSeconds, images.size) {
+    if (slideshowEnabled && images.size > 1) {
+      while (slideshowEnabled) {
+        delay(slideshowSeconds * 1_000L)
+        val next = (pagerState.currentPage + 1) % images.size
+        pagerState.animateScrollToPage(next)
+      }
+    }
+  }
+
+  BackHandler { onClose() }
+
+  Box(
+    modifier =
+      Modifier.fillMaxSize()
+        .background(Color.Black)
+        .testTag("hub_image_viewer_overlay"),
+  ) {
+    HorizontalPager(
+      state = pagerState,
+      userScrollEnabled = zoomScale <= 1.02f,
+      modifier = Modifier.fillMaxSize(),
+    ) { page ->
+      val (imgEntry, imgFile) = images[page]
+      var bmp by remember(imgFile) { mutableStateOf<Bitmap?>(null) }
+      LaunchedEffect(imgFile) {
+        bmp = withContext(Dispatchers.IO) { decodeViewerBitmap(imgFile, maxDim = 2048) }
+      }
+      Box(
+        modifier =
+          Modifier.fillMaxSize()
+            .pointerInput(page) {
+              detectTapGestures(
+                onTap = {
+                  controlsVisible = !controlsVisible
+                  interactionTick++
+                },
+                onDoubleTap = {
+                  if (zoomScale > 1.05f) {
+                    zoomScale = 1f
+                    panOffset = Offset.Zero
+                  } else {
+                    zoomScale = 2.5f
+                  }
+                  interactionTick++
+                },
+              )
+            }
+            .pointerInput(page) {
+              detectTransformGestures { _, pan, zoom, _ ->
+                if (zoom != 1f || zoomScale > 1.02f) {
+                  val nextScale = (zoomScale * zoom).coerceIn(1f, 5f)
+                  zoomScale = nextScale
+                  if (nextScale > 1f) {
+                    panOffset += pan
+                  } else {
+                    panOffset = Offset.Zero
+                  }
+                }
+              }
+            },
+        contentAlignment = Alignment.Center,
+      ) {
+        val loaded = bmp
+        if (loaded != null) {
+          Image(
+            bitmap = loaded.asImageBitmap(),
+            contentDescription = imgEntry.name,
+            contentScale = ContentScale.Fit,
+            modifier =
+              Modifier.fillMaxSize()
+                .graphicsLayer(
+                  scaleX = if (page == pagerState.currentPage) zoomScale else 1f,
+                  scaleY = if (page == pagerState.currentPage) zoomScale else 1f,
+                  translationX = if (page == pagerState.currentPage) panOffset.x else 0f,
+                  translationY = if (page == pagerState.currentPage) panOffset.y else 0f,
+                  rotationZ = if (page == pagerState.currentPage) rotationDeg else 0f,
+                ),
+          )
+        } else {
+          CircularProgressIndicator(color = Color.White)
+        }
+      }
+    }
+
+    // Slideshow badge when playing with hidden controls
+    if (slideshowEnabled && !controlsVisible) {
+      Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = Color.Black.copy(alpha = 0.6f),
+        modifier = Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.safeDrawing).padding(12.dp),
+      ) {
+        Text("Slideshow • ${slideshowSeconds}s", color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+      }
+    }
+
+    // Auto-hiding top & bottom controls
+    AnimatedVisibility(
+      visible = controlsVisible,
+      enter = fadeIn(),
+      exit = fadeOut(),
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      Box(modifier = Modifier.fillMaxSize()) {
+        Row(
+          modifier =
+            Modifier.align(Alignment.TopCenter)
+              .fillMaxWidth()
+              .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.8f), Color.Transparent)))
+              .windowInsetsPadding(WindowInsets.safeDrawing)
+              .padding(horizontal = 6.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          IconButton(onClick = onClose, modifier = Modifier.testTag("image_viewer_close")) {
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close image viewer", tint = Color.White)
+          }
+          Column(modifier = Modifier.weight(1f)) {
+            Text(entry.name, color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${pagerState.currentPage + 1} / ${images.size} • ${BrowserPreferences.formatBytes(entry.size)}", color = Color.White.copy(alpha = 0.78f), style = MaterialTheme.typography.labelSmall)
+          }
+          IconButton(
+            onClick = {
+              val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+              cm.setPrimaryClip(ClipData.newPlainText("File name", entry.name))
+              interactionTick++
+            },
+          ) {
+            Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy filename", tint = Color.White)
+          }
+          IconButton(onClick = { showInfoDialog = true }) {
+            Icon(Icons.Outlined.Info, contentDescription = "Image info", tint = Color.White)
+          }
+        }
+
+        Column(
+          modifier =
+            Modifier.align(Alignment.BottomCenter)
+              .fillMaxWidth()
+              .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))))
+              .windowInsetsPadding(WindowInsets.safeDrawing)
+              .padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (slideshowEnabled) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.Center,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text("Interval: ", color = Color.White, style = MaterialTheme.typography.labelSmall)
+              listOf(3, 5, 8).forEach { sec ->
+                FilterChip(
+                  selected = slideshowSeconds == sec,
+                  onClick = { slideshowSeconds = sec; interactionTick++ },
+                  label = { Text("${sec}s") },
+                  modifier = Modifier.padding(horizontal = 3.dp).heightIn(min = 48.dp),
+                )
+              }
+            }
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            IconButton(
+              onClick = {
+                scope.launch {
+                  if (pagerState.currentPage > 0) pagerState.animateScrollToPage(pagerState.currentPage - 1)
+                }
+                interactionTick++
+              },
+              enabled = pagerState.currentPage > 0,
+            ) {
+              Icon(Icons.AutoMirrored.Outlined.NavigateBefore, contentDescription = "Previous image", tint = Color.White)
+            }
+            IconButton(
+              onClick = {
+                slideshowEnabled = !slideshowEnabled
+                interactionTick++
+              },
+              modifier = Modifier.testTag("image_viewer_slideshow"),
+            ) {
+              Icon(
+                imageVector = if (slideshowEnabled) Icons.Filled.Pause else Icons.Outlined.Slideshow,
+                contentDescription = if (slideshowEnabled) "Pause slideshow" else "Start slideshow",
+                tint = if (slideshowEnabled) Color(0xFF93C5FD) else Color.White,
+              )
+            }
+            IconButton(
+              onClick = {
+                rotationDeg = (rotationDeg + 90f) % 360f
+                interactionTick++
+              },
+            ) {
+              Icon(Icons.AutoMirrored.Outlined.RotateRight, contentDescription = "Rotate 90 degrees", tint = Color.White)
+            }
+            IconButton(onClick = { onShareLink(entry); interactionTick++ }) {
+              Icon(Icons.Outlined.Link, contentDescription = "Share link", tint = Color.White)
+            }
+            IconButton(
+              onClick = { showDeleteConfirm = true },
+              modifier = Modifier.testTag("image_viewer_delete"),
+            ) {
+              Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete image", tint = Color(0xFFFCA5A5))
+            }
+            IconButton(
+              onClick = {
+                scope.launch {
+                  if (pagerState.currentPage < images.lastIndex) pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                }
+                interactionTick++
+              },
+              enabled = pagerState.currentPage < images.lastIndex,
+            ) {
+              Icon(Icons.AutoMirrored.Outlined.NavigateNext, contentDescription = "Next image", tint = Color.White)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (showInfoDialog) {
+    AlertDialog(
+      onDismissRequest = { showInfoDialog = false },
+      title = { Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text("Path: ${entry.path}", style = MaterialTheme.typography.bodySmall)
+          Text("Size: ${BrowserPreferences.formatBytes(entry.size)}", style = MaterialTheme.typography.bodySmall)
+          Text("Modified: ${entry.modified}", style = MaterialTheme.typography.bodySmall)
+        }
+      },
+      confirmButton = { TextButton(onClick = { showInfoDialog = false }) { Text("Close") } },
+    )
+  }
+
+  if (showDeleteConfirm) {
+    AlertDialog(
+      onDismissRequest = { showDeleteConfirm = false },
+      title = { Text("Delete image?") },
+      text = { Text("Delete \"${entry.name}\"? This cannot be undone.") },
+      confirmButton = {
+        Button(
+          onClick = {
+            showDeleteConfirm = false
+            onDelete(entry)
+            if (images.size <= 1) onClose()
+          },
+        ) { Text("Delete") }
+      },
+      dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") } },
+    )
+  }
+}
+
+@Composable
+fun InAppPdfViewerOverlay(
+  entry: StorageOperations.FileEntry,
+  file: File,
+  onShareLink: (StorageOperations.FileEntry) -> Unit,
+  onDelete: (StorageOperations.FileEntry) -> Unit,
+  onClose: () -> Unit,
+) {
+  var pageIndex by remember { mutableIntStateOf(0) }
+  var pageCount by remember { mutableIntStateOf(0) }
+  var pageBitmap by remember { mutableStateOf<Bitmap?>(null) }
+  var zoom by remember { mutableFloatStateOf(1f) }
+  var errorText by remember { mutableStateOf<String?>(null) }
+  var showDelete by remember { mutableStateOf(false) }
+
+  LaunchedEffect(file, pageIndex) {
+    val result =
+      withContext(Dispatchers.IO) {
+        runCatching {
+          ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            PdfRenderer(pfd).use { renderer ->
+              val total = renderer.pageCount
+              val safeIdx = pageIndex.coerceIn(0, (total - 1).coerceAtLeast(0))
+              if (total <= 0) return@use 0 to null
+              renderer.openPage(safeIdx).use { page ->
+                val bmp = Bitmap.createBitmap((page.width * 2).coerceAtMost(2048), (page.height * 2).coerceAtMost(2800), Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(android.graphics.Color.WHITE)
+                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                total to bmp
+              }
+            }
+          }
+        }
+      }
+    result.onSuccess { (total, bmp) ->
+      pageCount = total
+      pageBitmap = bmp
+      errorText = if (total == 0) "This PDF has no pages." else null
+    }.onFailure {
+      errorText = "Unable to render PDF inside app."
+    }
+  }
+
+  BackHandler { onClose() }
+
+  Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close PDF") }
+        Column(modifier = Modifier.weight(1f)) {
+          Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text("Page ${if (pageCount > 0) pageIndex + 1 else 0} / $pageCount", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        IconButton(onClick = { zoom = (zoom - 0.25f).coerceAtLeast(1f) }) { Icon(Icons.Outlined.ZoomOut, contentDescription = "Zoom out") }
+        IconButton(onClick = { zoom = (zoom + 0.25f).coerceAtMost(3f) }) { Icon(Icons.Outlined.ZoomIn, contentDescription = "Zoom in") }
+        IconButton(onClick = { onShareLink(entry) }) { Icon(Icons.Outlined.Link, contentDescription = "Share link") }
+        IconButton(onClick = { showDelete = true }) { Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error) }
+      }
+      Box(
+        modifier = Modifier.weight(1f).fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow),
+        contentAlignment = Alignment.Center,
+      ) {
+        val bmp = pageBitmap
+        when {
+          errorText != null -> Text(errorText.orEmpty(), color = MaterialTheme.colorScheme.error)
+          bmp != null -> Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = "PDF page ${pageIndex + 1}",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize().padding(8.dp).graphicsLayer(scaleX = zoom, scaleY = zoom),
+          )
+          else -> CircularProgressIndicator()
+        }
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        OutlinedButton(onClick = { if (pageIndex > 0) pageIndex-- }, enabled = pageIndex > 0, modifier = Modifier.heightIn(min = 48.dp)) {
+          Icon(Icons.AutoMirrored.Outlined.NavigateBefore, contentDescription = null)
+          Text("Prev")
+        }
+        Text("${pageIndex + 1} / $pageCount", style = MaterialTheme.typography.labelLarge)
+        OutlinedButton(onClick = { if (pageIndex < pageCount - 1) pageIndex++ }, enabled = pageIndex < pageCount - 1, modifier = Modifier.heightIn(min = 48.dp)) {
+          Text("Next")
+          Icon(Icons.AutoMirrored.Outlined.NavigateNext, contentDescription = null)
+        }
+      }
+    }
+  }
+
+  if (showDelete) {
+    AlertDialog(
+      onDismissRequest = { showDelete = false },
+      title = { Text("Delete PDF?") },
+      text = { Text("Delete \"${entry.name}\"?") },
+      confirmButton = { Button(onClick = { showDelete = false; onDelete(entry); onClose() }) { Text("Delete") } },
+      dismissButton = { TextButton(onClick = { showDelete = false }) { Text("Cancel") } },
+    )
+  }
+}
+
+@Composable
+fun InAppZipViewerOverlay(
+  entry: StorageOperations.FileEntry,
+  file: File,
+  onShareLink: (StorageOperations.FileEntry) -> Unit,
+  onDelete: (StorageOperations.FileEntry) -> Unit,
+  onClose: () -> Unit,
+) {
+  var zipEntries by remember { mutableStateOf<List<Pair<String, Long>>>(emptyList()) }
+  var isLoading by remember { mutableStateOf(true) }
+  var errorText by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(file) {
+    val res =
+      withContext(Dispatchers.IO) {
+        runCatching {
+          ZipFile(file).use { zf ->
+            zf.entries().asSequence().take(500).map { it.name to it.size }.toList()
+          }
+        }
+      }
+    res.onSuccess { zipEntries = it }.onFailure { errorText = "Could not inspect archive." }
+    isLoading = false
+  }
+
+  BackHandler { onClose() }
+
+  Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+      Row(modifier = Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close archive") }
+        Column(modifier = Modifier.weight(1f)) {
+          Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text("${zipEntries.size} entries • ${BrowserPreferences.formatBytes(entry.size)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        IconButton(onClick = { onShareLink(entry) }) { Icon(Icons.Outlined.Link, contentDescription = "Share link") }
+        IconButton(onClick = { onDelete(entry); onClose() }) { Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error) }
+      }
+      HorizontalDivider()
+      Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        when {
+          isLoading -> CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+          errorText != null -> Text(errorText.orEmpty(), modifier = Modifier.align(Alignment.Center), color = MaterialTheme.colorScheme.error)
+          else -> LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(zipEntries, key = { it.first }) { (name, sz) ->
+              Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Icon(Icons.Outlined.FolderZip, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                  Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                  if (sz >= 0L) Text(BrowserPreferences.formatBytes(sz), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun InAppTextReaderOverlay(
+  entry: StorageOperations.FileEntry,
+  content: String,
+  onShareLink: (StorageOperations.FileEntry) -> Unit,
+  onDelete: (StorageOperations.FileEntry) -> Unit,
+  onClose: () -> Unit,
+) {
+  val context = LocalContext.current
+  var fontSizeSp by remember { mutableFloatStateOf(13f) }
+  var wrapLines by remember { mutableStateOf(true) }
+  var searchOpen by remember { mutableStateOf(false) }
+  var searchText by remember { mutableStateOf("") }
+
+  val displayed =
+    remember(content, searchText) {
+      if (searchText.isBlank()) content
+      else content.lines().filter { it.contains(searchText, ignoreCase = true) }.joinToString("\n")
+        .ifBlank { "No lines match \"$searchText\"." }
+    }
+
+  BackHandler { onClose() }
+
+  Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+      Row(modifier = Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close reader") }
+        Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        IconButton(onClick = { searchOpen = !searchOpen }) { Icon(Icons.Outlined.Search, contentDescription = "Search text") }
+        IconButton(onClick = { wrapLines = !wrapLines }) { Icon(Icons.Outlined.WrapText, contentDescription = "Toggle line wrap") }
+        IconButton(onClick = { fontSizeSp = (fontSizeSp - 2f).coerceAtLeast(9f) }) { Icon(Icons.Outlined.TextDecrease, contentDescription = "Decrease text size") }
+        IconButton(onClick = { fontSizeSp = (fontSizeSp + 2f).coerceAtMost(24f) }) { Icon(Icons.Outlined.TextIncrease, contentDescription = "Increase text size") }
+        IconButton(onClick = {
+          val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+          cm.setPrimaryClip(ClipData.newPlainText(entry.name, content))
+        }) { Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy text") }
+      }
+      if (searchOpen) {
+        OutlinedTextField(
+          value = searchText,
+          onValueChange = { searchText = it },
+          placeholder = { Text("Filter matching lines…") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+      }
+      HorizontalDivider()
+      val vScroll = rememberScrollState()
+      val hScroll = rememberScrollState()
+      Text(
+        text = displayed,
+        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = fontSizeSp.sp),
+        modifier =
+          Modifier.weight(1f)
+            .fillMaxWidth()
+            .verticalScroll(vScroll)
+            .let { if (wrapLines) it else it.horizontalScroll(hScroll) }
+            .padding(12.dp),
+      )
+      Row(modifier = Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.End) {
+        TextButton(onClick = { onShareLink(entry) }) { Text("Share Link") }
+        TextButton(onClick = { onDelete(entry); onClose() }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+      }
+    }
+  }
+}
+
+@Composable
+fun InAppFileInspectorOverlay(
+  entry: StorageOperations.FileEntry,
+  file: File,
+  onShareLink: (StorageOperations.FileEntry) -> Unit,
+  onDelete: (StorageOperations.FileEntry) -> Unit,
+  onClose: () -> Unit,
+) {
+  val scope = rememberCoroutineScope()
+  var sha256 by remember { mutableStateOf<String?>(null) }
+  var computingHash by remember { mutableStateOf(false) }
+  var hexPreview by remember { mutableStateOf("") }
+
+  LaunchedEffect(file) {
+    hexPreview =
+      withContext(Dispatchers.IO) {
+        runCatching {
+          RandomAccessFile(file, "r").use { raf ->
+            val buf = ByteArray(192.coerceAtMost(file.length().toInt().coerceAtLeast(0)))
+            val n = raf.read(buf)
+            if (n <= 0) "Empty file"
+            else buf.take(n).chunked(8).joinToString("\n") { chunk ->
+              val hex = chunk.joinToString(" ") { String.format(Locale.US, "%02X", it.toInt() and 0xFF) }
+              val ascii = chunk.map { b -> val c = b.toInt() and 0xFF; if (c in 32..126) c.toChar() else '.' }.joinToString("")
+              "$hex  |$ascii|"
+            }
+          }
+        }.getOrDefault("Preview unavailable.")
+      }
+  }
+
+  BackHandler { onClose() }
+
+  Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Column(
+      modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close inspector") }
+        Text("File Inspector", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+      }
+      Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)), modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+          Text("Path: ${entry.path}", style = MaterialTheme.typography.bodySmall)
+          Text("Type: ${entry.kind} (${file.extension.uppercase(Locale.US).ifBlank { "BINARY" }})", style = MaterialTheme.typography.bodySmall)
+          Text("Size: ${BrowserPreferences.formatBytes(entry.size)} (${entry.size} bytes)", style = MaterialTheme.typography.bodySmall)
+          Text("Modified: ${entry.modified}", style = MaterialTheme.typography.bodySmall)
+        }
+      }
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { onShareLink(entry) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Share Link") }
+        OutlinedButton(
+          onClick = {
+            if (computingHash) return@OutlinedButton
+            computingHash = true
+            scope.launch {
+              sha256 =
+                withContext(Dispatchers.IO) {
+                  runCatching {
+                    val md = MessageDigest.getInstance("SHA-256")
+                    file.inputStream().use { input ->
+                      val buf = ByteArray(64 * 1024)
+                      while (true) {
+                        val n = input.read(buf)
+                        if (n == -1) break
+                        md.update(buf, 0, n)
+                      }
+                    }
+                    md.digest().joinToString("") { String.format(Locale.US, "%02x", it.toInt() and 0xFF) }
+                  }.getOrDefault("Error computing checksum")
+                }
+              computingHash = false
+            }
+          },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) { Text(if (computingHash) "Hashing…" else "Compute SHA-256") }
+        OutlinedButton(onClick = { onDelete(entry); onClose() }, modifier = Modifier.heightIn(min = 48.dp)) {
+          Text("Delete", color = MaterialTheme.colorScheme.error)
+        }
+      }
+      sha256?.let { hash ->
+        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+          Text("SHA-256: $hash", style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.padding(10.dp))
+        }
+      }
+      Text("Header Preview (Hex)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+      Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+        Text(hexPreview, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = 11.sp), modifier = Modifier.padding(10.dp))
+      }
+    }
+  }
+}
+
+private fun decodeViewerBitmap(file: File, maxDim: Int): Bitmap? {
+  return runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+      sample *= 2
+    }
+    BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+  }.getOrNull()
+}

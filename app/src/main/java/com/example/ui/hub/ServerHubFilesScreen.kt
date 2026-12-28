@@ -37,17 +37,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -56,14 +63,20 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.FolderZip
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Sort
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.VideoFile
@@ -106,11 +119,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.ServerPreferences
+import androidx.compose.foundation.layout.aspectRatio
+import com.example.DeviceStats
+import com.example.QrCodeGenerator
+import com.example.lanfilebox.HostAudioManager
+import com.example.lanfilebox.SafDriveManager
 import com.example.lanfilebox.ShareAccessManager
+import com.example.lanfilebox.StorageBreakdownAnalyzer
+import com.example.lanfilebox.StorageBreakdownSnapshot
+import com.example.lanfilebox.StorageFileCategory
 import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.StorageVolumeInfo
 import com.example.lanfilebox.StorageVolumeRegistry
+import com.example.lanfilebox.ThumbnailManager
 import com.example.lanfilebox.hub.BrowserPreferences
+import com.example.lanfilebox.hub.FileFavoritesStore
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -120,11 +143,14 @@ import kotlinx.coroutines.withContext
 
 private enum class FilesCategoryFilter(val label: String) {
   ALL("All"),
+  FAVORITES("Favorites"),
+  RECENT("Recent"),
   FOLDERS("Folders"),
   IMAGES("Images"),
   VIDEOS("Videos"),
   AUDIO("Audio"),
   DOCS("Docs"),
+  OTHER("Other"),
 }
 
 private enum class FilesSortMode(val label: String) {
@@ -139,9 +165,17 @@ private sealed interface FilesDialogState {
   data class DeleteConfirm(val paths: List<String>, val summary: String) : FilesDialogState
   data class Info(val entry: StorageOperations.FileEntry, val file: File?) : FilesDialogState
   data class ShareLink(val entry: StorageOperations.FileEntry, val url: String, val token: String) : FilesDialogState
-  data class ImagePreview(val entry: StorageOperations.FileEntry, val file: File) : FilesDialogState
-  data class TextPreview(val entry: StorageOperations.FileEntry, val content: String) : FilesDialogState
   data class MoveOrCopy(val paths: List<String>, val isCopy: Boolean) : FilesDialogState
+}
+
+private sealed interface FilesOverlayState {
+  data class ImageViewer(val items: List<Pair<StorageOperations.FileEntry, File>>, val initialIndex: Int) : FilesOverlayState
+  data class VideoPlayer(val items: List<Pair<StorageOperations.FileEntry, File>>, val initialIndex: Int) : FilesOverlayState
+  data class AudioPlayer(val items: List<Pair<StorageOperations.FileEntry, File>>, val initialIndex: Int) : FilesOverlayState
+  data class PdfViewer(val entry: StorageOperations.FileEntry, val file: File) : FilesOverlayState
+  data class ZipViewer(val entry: StorageOperations.FileEntry, val file: File) : FilesOverlayState
+  data class TextReader(val entry: StorageOperations.FileEntry, val content: String) : FilesOverlayState
+  data class Inspector(val entry: StorageOperations.FileEntry, val file: File) : FilesOverlayState
 }
 
 /**
@@ -155,6 +189,7 @@ private sealed interface FilesDialogState {
 fun ServerHubFilesScreen(
   activeLanBaseUrl: String,
   initialRelativePath: String = "/",
+  initialShowBreakdown: Boolean = false,
   onBackToHub: () -> Unit,
 ) {
   val context = LocalContext.current
@@ -174,14 +209,35 @@ fun ServerHubFilesScreen(
     remember(activeVolume, prefs) {
       activeVolume?.rootDir ?: prefs.getRootDirectory()
     }
+  val safTreeUri: Uri? =
+    remember(activeVolume) {
+      activeVolume
+        ?.takeIf { it.hasSafGrant && it.accessSource == "saf" && !it.treeUri.isNullOrBlank() }
+        ?.treeUri
+        ?.let { Uri.parse(it) }
+    }
+  val isDetachedVolume = activeVolume?.mountState == "detached"
+  val isVolumeReadable = !isDetachedVolume && (activeVolume?.readable ?: true)
+  val isVolumeWritable = !isDetachedVolume && isVolumeReadable && (activeVolume?.writable ?: true)
 
   var currentRelPath by remember { mutableStateOf(initialRelativePath.ifBlank { "/" }) }
   var searchQuery by remember { mutableStateOf("") }
   var categoryFilter by remember { mutableStateOf(FilesCategoryFilter.ALL) }
   var sortMode by remember { mutableStateOf(FilesSortMode.NAME) }
+  var isGridView by remember { mutableStateOf(false) }
   var showSortMenu by remember { mutableStateOf(false) }
+  var showBreakdown by remember(initialShowBreakdown) { mutableStateOf(initialShowBreakdown) }
+  var breakdownSnapshot by remember { mutableStateOf<StorageBreakdownSnapshot?>(null) }
+  var isBreakdownScanning by remember { mutableStateOf(false) }
+  var breakdownNonce by remember { mutableIntStateOf(0) }
 
   var rawEntries by remember { mutableStateOf<List<StorageOperations.FileEntry>>(emptyList()) }
+  var favoritePaths by remember(context, selectedDriveId) {
+    mutableStateOf(FileFavoritesStore.getFavorites(context, selectedDriveId))
+  }
+  var recentPaths by remember(context, selectedDriveId) {
+    mutableStateOf(FileFavoritesStore.getRecentPaths(context, selectedDriveId))
+  }
   var isLoading by remember { mutableStateOf(true) }
   var refreshNonce by remember { mutableIntStateOf(0) }
   var noticeBanner by remember { mutableStateOf<String?>(null) }
@@ -189,6 +245,8 @@ fun ServerHubFilesScreen(
   var selectionMode by remember { mutableStateOf(false) }
   var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
   var activeDialog by remember { mutableStateOf<FilesDialogState?>(null) }
+  var activeOverlay by remember { mutableStateOf<FilesOverlayState?>(null) }
+  var showCleanupWizard by remember { mutableStateOf(false) }
   var folderInput by remember { mutableStateOf("") }
   var renameInput by remember { mutableStateOf("") }
 
@@ -223,9 +281,32 @@ fun ServerHubFilesScreen(
 
   BackHandler { navigateUpOrBack() }
 
+  val safGrantLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+      val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+      val flags = result.data?.flags ?: 0
+      val saved = SafDriveManager.saveGrant(context, uri, activeVolume, flags)
+      if (saved != null) {
+        volumes =
+          runCatching { StorageVolumeRegistry.refresh(context, prefs.getRootDirectory()) }
+            .getOrDefault(volumes)
+        selectedDriveId = saved.driveId
+        currentRelPath = "/"
+        noticeBanner = "Access granted for \"${saved.label}\"."
+        refreshNonce++
+      } else {
+        noticeBanner = "Could not persist access for selected folder."
+      }
+    }
+
   val importLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
       if (uris.isEmpty()) return@rememberLauncherForActivityResult
+      if (!isVolumeWritable) {
+        noticeBanner = "Selected drive is read-only or detached."
+        return@rememberLauncherForActivityResult
+      }
+      val activeSafUri = safTreeUri
       val targetDir = resolveSafe(currentRelPath) ?: rootDir
       scope.launch {
         var imported = 0
@@ -233,15 +314,21 @@ fun ServerHubFilesScreen(
           for (uri in uris) {
             val displayName = resolveDocumentName(context, uri) ?: "import_${System.currentTimeMillis()}"
             val safeName = StorageOperations.sanitizeEntryName(displayName).ifBlank { "file_${System.currentTimeMillis()}" }
-            val dest = BrowserPreferences.deduplicateDownloadFile(targetDir, safeName)
             runCatching {
               context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(dest).use { output ->
-                  input.copyTo(output, bufferSize = 32 * 1024)
-                  output.flush()
+                if (activeSafUri != null) {
+                  if (SafDriveManager.writeFileFromStream(context, activeSafUri, currentRelPath, safeName, input) != null) {
+                    imported++
+                  }
+                } else {
+                  val dest = BrowserPreferences.deduplicateDownloadFile(targetDir, safeName)
+                  FileOutputStream(dest).use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                    output.flush()
+                  }
+                  imported++
                 }
               }
-              imported++
             }
           }
         }
@@ -250,15 +337,55 @@ fun ServerHubFilesScreen(
       }
     }
 
-  LaunchedEffect(rootDir, currentRelPath, searchQuery, refreshNonce) {
+  LaunchedEffect(rootDir, safTreeUri, isVolumeReadable, currentRelPath, searchQuery, refreshNonce, categoryFilter, favoritePaths, recentPaths) {
     isLoading = true
     val loaded =
-      withContext(Dispatchers.IO) {
-        val dir = resolveSafe(currentRelPath) ?: rootDir
-        if (!dir.exists() && currentRelPath == "/Downloads") {
-          runCatching { dir.mkdirs() }
+      if (!isVolumeReadable) {
+        emptyList()
+      } else {
+        withContext(Dispatchers.IO) {
+          val activeSafUri = safTreeUri
+          if (activeSafUri != null) {
+            when (categoryFilter) {
+              FilesCategoryFilter.FAVORITES ->
+                favoritePaths.mapNotNull { rel -> SafDriveManager.resolveFileEntry(context, activeSafUri, rel) }
+              FilesCategoryFilter.RECENT ->
+                recentPaths.mapNotNull { rel ->
+                  SafDriveManager.resolveFileEntry(context, activeSafUri, rel)?.takeIf { !it.isDirectory }
+                }
+              else ->
+                SafDriveManager.listFileEntries(
+                  context = context,
+                  treeUri = activeSafUri,
+                  relPathRaw = currentRelPath,
+                  query = searchQuery,
+                  dirsOnly = false,
+                )
+            }
+          } else {
+            when (categoryFilter) {
+              FilesCategoryFilter.FAVORITES ->
+                favoritePaths.mapNotNull { rel ->
+                  val f = resolveSafe(rel) ?: return@mapNotNull null
+                  if (!f.exists()) return@mapNotNull null
+                  StorageOperations.toFileEntry(rootDir, f)
+                }
+              FilesCategoryFilter.RECENT ->
+                recentPaths.mapNotNull { rel ->
+                  val f = resolveSafe(rel) ?: return@mapNotNull null
+                  if (!f.exists() || f.isDirectory) return@mapNotNull null
+                  StorageOperations.toFileEntry(rootDir, f)
+                }
+              else -> {
+                val dir = resolveSafe(currentRelPath) ?: rootDir
+                if (!dir.exists() && currentRelPath == "/Downloads") {
+                  runCatching { dir.mkdirs() }
+                }
+                StorageOperations.listEntries(rootDir, dir, searchQuery, dirsOnly = false)
+              }
+            }
+          }
         }
-        StorageOperations.listEntries(rootDir, dir, searchQuery, dirsOnly = false)
       }
     rawEntries = loaded
     isLoading = false
@@ -271,35 +398,82 @@ fun ServerHubFilesScreen(
     }
   }
 
+  LaunchedEffect(showBreakdown, rootDir, safTreeUri, isVolumeReadable, currentRelPath, refreshNonce, breakdownNonce) {
+    if (!showBreakdown || !isVolumeReadable) return@LaunchedEffect
+    isBreakdownScanning = true
+    val label =
+      if (currentRelPath == "/") (activeVolume?.label ?: rootDir.name.ifBlank { "Storage" })
+      else "${activeVolume?.label ?: rootDir.name}$currentRelPath"
+    val activeSafUri = safTreeUri
+    val scanned =
+      withContext(Dispatchers.IO) {
+        if (activeSafUri != null) {
+          SafDriveManager.analyzeBreakdown(
+            context = context,
+            treeUri = activeSafUri,
+            relPathRaw = currentRelPath,
+            rootLabel = label,
+            volumeFreeBytes = activeVolume?.freeBytes ?: 0L,
+            volumeTotalBytes = activeVolume?.totalBytes ?: 0L,
+          )
+        } else {
+          val targetDir = resolveSafe(currentRelPath) ?: rootDir
+          StorageBreakdownAnalyzer.analyze(rootDir = targetDir, rootLabel = label)
+        }
+      }
+    breakdownSnapshot = scanned
+    isBreakdownScanning = false
+  }
+
   val displayedEntries =
-    remember(rawEntries, categoryFilter, sortMode) {
+    remember(rawEntries, categoryFilter, sortMode, searchQuery) {
+      val q = searchQuery.trim().lowercase(Locale.US)
       val filtered =
         rawEntries.filter { entry ->
+          if (q.isNotEmpty() && !entry.name.lowercase(Locale.US).contains(q)) return@filter false
           when (categoryFilter) {
-            FilesCategoryFilter.ALL -> true
+            FilesCategoryFilter.ALL,
+            FilesCategoryFilter.FAVORITES,
+            FilesCategoryFilter.RECENT -> true
             FilesCategoryFilter.FOLDERS -> entry.isDirectory
             FilesCategoryFilter.IMAGES -> entry.kind == "image"
             FilesCategoryFilter.VIDEOS -> entry.kind == "video"
             FilesCategoryFilter.AUDIO -> entry.kind == "audio"
-            FilesCategoryFilter.DOCS -> entry.kind == "document" || entry.kind == "text" || entry.kind == "archive" || entry.kind == "other"
+            FilesCategoryFilter.DOCS ->
+              entry.kind == "pdf" ||
+                entry.kind == "doc" ||
+                entry.kind == "code" ||
+                entry.kind == "document" ||
+                entry.kind == "text"
+            FilesCategoryFilter.OTHER ->
+              !entry.isDirectory &&
+                (entry.kind == "image" ||
+                  entry.kind == "archive" ||
+                  entry.kind == "apk" ||
+                  entry.kind == "file" ||
+                  entry.kind == "other")
           }
         }
-      when (sortMode) {
-        FilesSortMode.NAME ->
-          filtered.sortedWith(
-            compareByDescending<StorageOperations.FileEntry> { it.isDirectory }
-              .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-          )
-        FilesSortMode.NEWEST ->
-          filtered.sortedWith(
-            compareByDescending<StorageOperations.FileEntry> { it.isDirectory }
-              .thenByDescending { it.modified }
-          )
-        FilesSortMode.LARGEST ->
-          filtered.sortedWith(
-            compareByDescending<StorageOperations.FileEntry> { it.isDirectory }
-              .thenByDescending { it.size }
-          )
+      if (categoryFilter == FilesCategoryFilter.RECENT) {
+        filtered
+      } else {
+        when (sortMode) {
+          FilesSortMode.NAME ->
+            filtered.sortedWith(
+              compareByDescending<StorageOperations.FileEntry> { it.isDirectory }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            )
+          FilesSortMode.NEWEST ->
+            filtered.sortedWith(
+              compareByDescending<StorageOperations.FileEntry> { it.isDirectory }
+                .thenByDescending { it.modified }
+            )
+          FilesSortMode.LARGEST ->
+            filtered.sortedWith(
+              compareByDescending<StorageOperations.FileEntry> { it.isDirectory }
+                .thenByDescending { it.size }
+            )
+        }
       }
     }
 
@@ -308,6 +482,84 @@ fun ServerHubFilesScreen(
       if (currentRelPath == "/") emptyList()
       else currentRelPath.trim('/').split('/').filter { it.isNotBlank() }
     }
+
+  fun createShareLinkFor(entry: StorageOperations.FileEntry) {
+    val share =
+      ShareAccessManager.createShare(
+        context = context,
+        driveId = activeVolume?.id ?: StorageVolumeRegistry.INTERNAL_ID,
+        relPath = entry.path,
+        isDirectory = entry.isDirectory,
+        expiresInMinutes = 60,
+        maxUses = 0,
+      )
+    val base = activeLanBaseUrl.trimEnd('/')
+    activeDialog =
+      FilesDialogState.ShareLink(
+        entry = entry,
+        url = "$base/s/${share.token}",
+        token = share.token,
+      )
+  }
+
+  fun deleteSingleEntryNow(entry: StorageOperations.FileEntry) {
+    if (!isVolumeWritable) {
+      noticeBanner = "Drive is read-only or detached."
+      return
+    }
+    val activeSafUri = safTreeUri
+    scope.launch {
+      val (code, _) =
+        withContext(Dispatchers.IO) {
+          if (activeSafUri != null) {
+            SafDriveManager.deleteTarget(context, activeSafUri, entry.path)
+          } else {
+            StorageOperations.deleteTarget(rootDir, resolveSafe(entry.path))
+          }
+        }
+      noticeBanner = if (code in 200..299) "Deleted \"${entry.name}\"." else "Delete failed."
+      refreshNonce++
+    }
+  }
+
+  fun openFileViewerWithFile(entry: StorageOperations.FileEntry, file: File, playlistItems: List<Pair<StorageOperations.FileEntry, File>>? = null) {
+    val ext = file.extension.lowercase(Locale.US)
+    when {
+      entry.kind == "image" -> {
+        val items = playlistItems ?: listOf(entry to file)
+        val idx = items.indexOfFirst { it.first.path == entry.path }.coerceAtLeast(0)
+        if (items.isNotEmpty()) activeOverlay = FilesOverlayState.ImageViewer(items, idx)
+      }
+      entry.kind == "video" -> {
+        val items = playlistItems ?: listOf(entry to file)
+        val idx = items.indexOfFirst { it.first.path == entry.path }.coerceAtLeast(0)
+        if (items.isNotEmpty()) activeOverlay = FilesOverlayState.VideoPlayer(items, idx)
+      }
+      entry.kind == "audio" -> {
+        val items = playlistItems ?: listOf(entry to file)
+        val idx = items.indexOfFirst { it.first.path == entry.path }.coerceAtLeast(0)
+        if (items.isNotEmpty()) activeOverlay = FilesOverlayState.AudioPlayer(items, idx)
+      }
+      ext == "pdf" -> {
+        activeOverlay = FilesOverlayState.PdfViewer(entry, file)
+      }
+      ext in setOf("zip", "jar", "apk", "aab") -> {
+        activeOverlay = FilesOverlayState.ZipViewer(entry, file)
+      }
+      ext in setOf(
+        "txt", "md", "json", "csv", "log", "xml", "yml", "yaml", "ini",
+        "html", "htm", "js", "ts", "css", "kt", "java", "py", "sh", "srt", "vtt", "properties", "gradle"
+      ) && file.length() <= 2L * 1024L * 1024L -> {
+        scope.launch {
+          val text = withContext(Dispatchers.IO) { runCatching { file.readText() }.getOrDefault("Unable to read text file.") }
+          activeOverlay = FilesOverlayState.TextReader(entry, text)
+        }
+      }
+      else -> {
+        activeOverlay = FilesOverlayState.Inspector(entry, file)
+      }
+    }
+  }
 
   fun openEntry(entry: StorageOperations.FileEntry) {
     if (selectionMode) {
@@ -319,42 +571,57 @@ fun ServerHubFilesScreen(
     }
     if (entry.isDirectory) {
       searchQuery = ""
+      if (categoryFilter == FilesCategoryFilter.FAVORITES || categoryFilter == FilesCategoryFilter.RECENT) {
+        categoryFilter = FilesCategoryFilter.ALL
+      }
       currentRelPath = entry.path
       return
     }
-    val file = resolveSafe(entry.path) ?: return
-    val ext = file.extension.lowercase(Locale.US)
-    when {
-      entry.kind == "image" -> {
-        activeDialog = FilesDialogState.ImagePreview(entry, file)
-      }
-      ext in setOf("txt", "md", "json", "csv", "log", "xml", "yml", "yaml", "ini", "html", "htm", "js", "css", "kt", "java", "py", "sh") && file.length() <= 512 * 1024L -> {
-        scope.launch {
-          val text = withContext(Dispatchers.IO) { runCatching { file.readText() }.getOrDefault("Unable to read text file.") }
-          activeDialog = FilesDialogState.TextPreview(entry, text)
-        }
-      }
-      else -> {
-        val shareUrl = buildLoopbackMediaUrl(activeLanBaseUrl, entry.path)
-        runCatching {
-          val mime =
-            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-              ?: when (entry.kind) {
-                "video" -> "video/*"
-                "audio" -> "audio/*"
-                else -> "*/*"
-              }
-          val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse(shareUrl), mime)
-            addCategory(Intent.CATEGORY_BROWSABLE)
+    val driveId = activeVolume?.id ?: StorageVolumeRegistry.INTERNAL_ID
+    recentPaths = FileFavoritesStore.recordRecent(context, driveId, entry.path)
+
+    val activeSafUri = safTreeUri
+    if (activeSafUri != null) {
+      noticeBanner = "Loading ${entry.name}…"
+      scope.launch {
+        val stagedFile =
+          withContext(Dispatchers.IO) {
+            SafDriveManager.copySafDocToCacheFile(context, activeSafUri, entry.path)
           }
-          context.startActivity(intent)
-        }.onFailure {
-          activeDialog = FilesDialogState.Info(entry, file)
-          noticeBanner = "No external viewer available. Use Share Link or Info."
+        if (stagedFile == null) {
+          noticeBanner = "Unable to open \"${entry.name}\" from external drive."
+          return@launch
         }
+        val playlist =
+          if (entry.kind == "image" || entry.kind == "audio") {
+            withContext(Dispatchers.IO) {
+              val siblings = displayedEntries.filter { it.kind == entry.kind }.take(12)
+              val staged =
+                siblings.mapNotNull { sib ->
+                  if (sib.path == entry.path) entry to stagedFile
+                  else if (sib.size <= 24L * 1024L * 1024L) {
+                    SafDriveManager.copySafDocToCacheFile(context, activeSafUri, sib.path)?.let { sib to it }
+                  } else null
+                }
+              staged.ifEmpty { listOf(entry to stagedFile) }
+            }
+          } else {
+            listOf(entry to stagedFile)
+          }
+        noticeBanner = null
+        openFileViewerWithFile(entry, stagedFile, playlist)
       }
+      return
     }
+
+    val file = resolveSafe(entry.path) ?: return
+    val playlist =
+      if (entry.kind == "image" || entry.kind == "video" || entry.kind == "audio") {
+        displayedEntries.filter { it.kind == entry.kind }.mapNotNull { e -> resolveSafe(e.path)?.let { e to it } }
+      } else {
+        null
+      }
+    openFileViewerWithFile(entry, file, playlist)
   }
 
   Surface(
@@ -415,17 +682,25 @@ fun ServerHubFilesScreen(
                 }
                 IconButton(
                   onClick = {
-                    activeDialog = FilesDialogState.MoveOrCopy(selectedPaths.toList(), isCopy = false)
+                    if (isVolumeWritable) {
+                      activeDialog = FilesDialogState.MoveOrCopy(selectedPaths.toList(), isCopy = false)
+                    } else {
+                      noticeBanner = "Drive is read-only; use Copy instead."
+                    }
                   },
                 ) {
                   Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = "Move selected")
                 }
                 IconButton(
                   onClick = {
-                    activeDialog = FilesDialogState.DeleteConfirm(
-                      paths = selectedPaths.toList(),
-                      summary = "Delete ${selectedPaths.size} selected item(s)?",
-                    )
+                    if (isVolumeWritable) {
+                      activeDialog = FilesDialogState.DeleteConfirm(
+                        paths = selectedPaths.toList(),
+                        summary = "Delete ${selectedPaths.size} selected item(s)?",
+                      )
+                    } else {
+                      noticeBanner = "Drive is read-only; delete is disabled."
+                    }
                   },
                   modifier = Modifier.testTag("hub_files_batch_delete"),
                 ) {
@@ -433,13 +708,45 @@ fun ServerHubFilesScreen(
                 }
               } else {
                 IconButton(
-                  onClick = {
-                    folderInput = ""
-                    activeDialog = FilesDialogState.NewFolder
-                  },
-                  modifier = Modifier.testTag("hub_files_new_folder"),
+                  onClick = { showCleanupWizard = true },
+                  modifier = Modifier.testTag("hub_files_cleanup_button"),
                 ) {
-                  Icon(Icons.Outlined.CreateNewFolder, contentDescription = stringResource(R.string.files_new_folder))
+                  Icon(
+                    imageVector = Icons.Outlined.CleaningServices,
+                    contentDescription = stringResource(R.string.cleanup_wizard_title),
+                  )
+                }
+                IconButton(
+                  onClick = { showBreakdown = !showBreakdown },
+                  modifier = Modifier.testTag("hub_files_breakdown_toggle"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.PieChart,
+                    contentDescription = stringResource(R.string.storage_breakdown_title),
+                    tint =
+                      if (showBreakdown) MaterialTheme.colorScheme.primary
+                      else MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+                IconButton(
+                  onClick = { isGridView = !isGridView },
+                  modifier = Modifier.testTag("hub_files_view_toggle"),
+                ) {
+                  Icon(
+                    imageVector = if (isGridView) Icons.AutoMirrored.Outlined.ViewList else Icons.Outlined.GridView,
+                    contentDescription = if (isGridView) stringResource(R.string.files_list_view) else stringResource(R.string.files_grid_view),
+                  )
+                }
+                if (isVolumeWritable) {
+                  IconButton(
+                    onClick = {
+                      folderInput = ""
+                      activeDialog = FilesDialogState.NewFolder
+                    },
+                    modifier = Modifier.testTag("hub_files_new_folder"),
+                  ) {
+                    Icon(Icons.Outlined.CreateNewFolder, contentDescription = stringResource(R.string.files_new_folder))
+                  }
                 }
                 Box {
                   IconButton(
@@ -464,7 +771,12 @@ fun ServerHubFilesScreen(
                   }
                 }
                 IconButton(
-                  onClick = { refreshNonce++ },
+                  onClick = {
+                    volumes =
+                      runCatching { StorageVolumeRegistry.reprobeDrives(context, prefs.getRootDirectory()) }
+                        .getOrDefault(volumes)
+                    refreshNonce++
+                  },
                   modifier = Modifier.testTag("hub_files_refresh"),
                 ) {
                   Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
@@ -549,7 +861,7 @@ fun ServerHubFilesScreen(
               }
             }
 
-            // Category filter strip
+            // Category filter strip (includes Storage Breakdown toggle chip)
             Row(
               modifier =
                 Modifier.fillMaxWidth()
@@ -557,6 +869,32 @@ fun ServerHubFilesScreen(
                   .padding(horizontal = 12.dp, vertical = 2.dp),
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+              FilterChip(
+                selected = showCleanupWizard,
+                onClick = { showCleanupWizard = true },
+                leadingIcon = {
+                  Icon(
+                    imageVector = Icons.Outlined.CleaningServices,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                },
+                label = { Text(stringResource(R.string.cleanup_action_open)) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_cleanup_chip"),
+              )
+              FilterChip(
+                selected = showBreakdown,
+                onClick = { showBreakdown = !showBreakdown },
+                leadingIcon = {
+                  Icon(
+                    imageVector = Icons.Outlined.PieChart,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                },
+                label = { Text(stringResource(R.string.storage_breakdown_title)) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_breakdown_chip"),
+              )
               FilesCategoryFilter.entries.forEach { cat ->
                 FilterChip(
                   selected = categoryFilter == cat,
@@ -567,6 +905,79 @@ fun ServerHubFilesScreen(
               }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+          }
+        }
+
+        // Expandable interactive Storage Breakdown visualization
+        AnimatedVisibility(visible = showBreakdown) {
+          Box(
+            modifier =
+              Modifier.fillMaxWidth()
+                .heightIn(max = 460.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+          ) {
+            StorageBreakdownChartCard(
+              snapshot = breakdownSnapshot,
+              isScanning = isBreakdownScanning,
+              onRescan = { breakdownNonce++ },
+              onFilterCategory = { category ->
+                categoryFilter =
+                  when (category) {
+                    StorageFileCategory.VIDEO -> FilesCategoryFilter.VIDEOS
+                    StorageFileCategory.AUDIO -> FilesCategoryFilter.AUDIO
+                    StorageFileCategory.DOCUMENTS -> FilesCategoryFilter.DOCS
+                    StorageFileCategory.OTHER -> FilesCategoryFilter.OTHER
+                  }
+                showBreakdown = false
+                noticeBanner = "Showing ${category.label} files in $currentRelPath"
+              },
+            )
+          }
+        }
+
+        // Drive permission / read-only / detached banner
+        if (isDetachedVolume || !isVolumeReadable || !isVolumeWritable) {
+          val bannerText =
+            when {
+              isDetachedVolume -> stringResource(R.string.saf_drive_detached)
+              !isVolumeReadable ->
+                activeVolume?.accessHint?.ifBlank { "Grant folder permission to browse this external drive." }
+                  ?: "Grant folder permission to browse this external drive."
+              else -> stringResource(R.string.saf_drive_readonly)
+            }
+          Surface(
+            modifier = Modifier.fillMaxWidth().testTag("hub_files_drive_status_banner"),
+            color =
+              if (isDetachedVolume || !isVolumeReadable) MaterialTheme.colorScheme.errorContainer
+              else MaterialTheme.colorScheme.secondaryContainer,
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Text(
+                text = bannerText,
+                style = MaterialTheme.typography.bodySmall,
+                color =
+                  if (isDetachedVolume || !isVolumeReadable) MaterialTheme.colorScheme.onErrorContainer
+                  else MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.weight(1f),
+              )
+              if (!isDetachedVolume && !isVolumeReadable) {
+                Spacer(modifier = Modifier.width(8.dp))
+                OutlinedButton(
+                  onClick = {
+                    val intent = SafDriveManager.buildOpenTreeIntent(context, activeVolume)
+                    safGrantLauncher.launch(intent)
+                  },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_grant_saf_button"),
+                ) {
+                  Text("Grant Access")
+                }
+              }
+            }
           }
         }
 
@@ -612,6 +1023,53 @@ fun ServerHubFilesScreen(
                 )
               }
             }
+            isGridView -> {
+              LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 112.dp),
+                modifier = Modifier.fillMaxSize().testTag("hub_files_grid"),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 92.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                gridItems(displayedEntries, key = { it.path }) { entry ->
+                  val mediaFile =
+                    if (safTreeUri == null && (entry.kind == "image" || entry.kind == "video" || entry.kind == "audio")) resolveSafe(entry.path)
+                    else null
+                  FileEntryGridCard(
+                    entry = entry,
+                    file = mediaFile,
+                    safTreeUri = safTreeUri,
+                    cacheDir = context.cacheDir,
+                    selectionMode = selectionMode,
+                    isSelected = entry.path in selectedPaths,
+                    isFavorite = entry.path in favoritePaths,
+                    isWritable = isVolumeWritable,
+                    onClick = { openEntry(entry) },
+                    onLongClick = {
+                      selectionMode = true
+                      selectedPaths = selectedPaths + entry.path
+                    },
+                    onToggleFavorite = {
+                      val driveId = activeVolume?.id ?: StorageVolumeRegistry.INTERNAL_ID
+                      val wasFav = entry.path in favoritePaths
+                      favoritePaths = FileFavoritesStore.toggleFavorite(context, driveId, entry.path)
+                      noticeBanner = if (wasFav) "Removed from Favorites." else "Added to Favorites."
+                    },
+                    onRename = { renameInput = entry.name; activeDialog = FilesDialogState.Rename(entry) },
+                    onCopy = { activeDialog = FilesDialogState.MoveOrCopy(listOf(entry.path), isCopy = true) },
+                    onMove = { activeDialog = FilesDialogState.MoveOrCopy(listOf(entry.path), isCopy = false) },
+                    onShareLink = { createShareLinkFor(entry) },
+                    onInfo = { activeDialog = FilesDialogState.Info(entry, if (safTreeUri == null) resolveSafe(entry.path) else null) },
+                    onDelete = {
+                      activeDialog = FilesDialogState.DeleteConfirm(
+                        paths = listOf(entry.path),
+                        summary = "Delete \"${entry.name}\"? This cannot be undone.",
+                      )
+                    },
+                  )
+                }
+              }
+            }
             else -> {
               LazyColumn(
                 modifier = Modifier.fillMaxSize().testTag("hub_files_list"),
@@ -619,47 +1077,39 @@ fun ServerHubFilesScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
               ) {
                 items(displayedEntries, key = { it.path }) { entry ->
+                  val mediaFile =
+                    if (safTreeUri == null && (entry.kind == "image" || entry.kind == "video" || entry.kind == "audio")) resolveSafe(entry.path)
+                    else null
                   FileEntryRow(
                     entry = entry,
-                    file = if (entry.kind == "image") resolveSafe(entry.path) else null,
+                    file = mediaFile,
+                    safTreeUri = safTreeUri,
+                    cacheDir = context.cacheDir,
                     selectionMode = selectionMode,
                     isSelected = entry.path in selectedPaths,
+                    isFavorite = entry.path in favoritePaths,
+                    isWritable = isVolumeWritable,
                     onClick = { openEntry(entry) },
                     onLongClick = {
                       selectionMode = true
                       selectedPaths = selectedPaths + entry.path
                     },
-                    onRename = {
-                      renameInput = entry.name
-                      activeDialog = FilesDialogState.Rename(entry)
+                    onToggleFavorite = {
+                      val driveId = activeVolume?.id ?: StorageVolumeRegistry.INTERNAL_ID
+                      val wasFav = entry.path in favoritePaths
+                      favoritePaths = FileFavoritesStore.toggleFavorite(context, driveId, entry.path)
+                      noticeBanner = if (wasFav) "Removed from Favorites." else "Added to Favorites."
                     },
+                    onRename = { renameInput = entry.name; activeDialog = FilesDialogState.Rename(entry) },
                     onCopy = { activeDialog = FilesDialogState.MoveOrCopy(listOf(entry.path), isCopy = true) },
                     onMove = { activeDialog = FilesDialogState.MoveOrCopy(listOf(entry.path), isCopy = false) },
-                    onShareLink = {
-                      val share =
-                        ShareAccessManager.createShare(
-                          context = context,
-                          driveId = activeVolume?.id ?: StorageVolumeRegistry.INTERNAL_ID,
-                          relPath = entry.path,
-                          isDirectory = entry.isDirectory,
-                          expiresInMinutes = 60,
-                          maxUses = 0,
-                        )
-                      val base = activeLanBaseUrl.trimEnd('/')
-                      activeDialog =
-                        FilesDialogState.ShareLink(
-                          entry = entry,
-                          url = "$base/s/${share.token}",
-                          token = share.token,
-                        )
-                    },
-                    onInfo = { activeDialog = FilesDialogState.Info(entry, resolveSafe(entry.path)) },
+                    onShareLink = { createShareLinkFor(entry) },
+                    onInfo = { activeDialog = FilesDialogState.Info(entry, if (safTreeUri == null) resolveSafe(entry.path) else null) },
                     onDelete = {
-                      activeDialog =
-                        FilesDialogState.DeleteConfirm(
-                          paths = listOf(entry.path),
-                          summary = "Delete \"${entry.name}\"? This cannot be undone.",
-                        )
+                      activeDialog = FilesDialogState.DeleteConfirm(
+                        paths = listOf(entry.path),
+                        summary = "Delete \"${entry.name}\"? This cannot be undone.",
+                      )
                     },
                   )
                 }
@@ -670,7 +1120,7 @@ fun ServerHubFilesScreen(
       }
 
       // Floating Import / Upload button
-      if (!selectionMode) {
+      if (!selectionMode && isVolumeWritable) {
         FloatingActionButton(
           onClick = { importLauncher.launch(arrayOf("*/*")) },
           modifier =
@@ -689,6 +1139,22 @@ fun ServerHubFilesScreen(
   }
 
   // Action dialogs
+  if (showCleanupWizard) {
+    StorageCleanupWizardDialog(
+      volumes = volumes,
+      onDismiss = { showCleanupWizard = false },
+      onCleanupCompleted = { res ->
+        volumes =
+          runCatching { StorageVolumeRegistry.refresh(context, prefs.getRootDirectory()) }
+            .getOrDefault(volumes)
+        refreshNonce++
+        breakdownNonce++
+        noticeBanner =
+          "Cleaned ${res.deletedFilesCount} duplicate(s) and ${res.deletedFoldersCount} empty folder(s) (${DeviceStats.formatBytes(res.reclaimedBytes)})"
+      },
+    )
+  }
+
   when (val dlg = activeDialog) {
     FilesDialogState.NewFolder -> {
       AlertDialog(
@@ -709,9 +1175,19 @@ fun ServerHubFilesScreen(
               val name = folderInput.trim()
               activeDialog = null
               if (name.isNotEmpty()) {
-                val (code, _) = StorageOperations.createFolder(rootDir, resolveSafe(currentRelPath), name)
-                noticeBanner = if (code in 200..299) "Created folder \"$name\"." else "Could not create folder."
-                refreshNonce++
+                val activeSafUri = safTreeUri
+                scope.launch {
+                  val (code, _) =
+                    withContext(Dispatchers.IO) {
+                      if (activeSafUri != null) {
+                        SafDriveManager.createFolder(context, activeSafUri, currentRelPath, name)
+                      } else {
+                        StorageOperations.createFolder(rootDir, resolveSafe(currentRelPath), name)
+                      }
+                    }
+                  noticeBanner = if (code in 200..299) "Created folder \"$name\"." else "Could not create folder."
+                  refreshNonce++
+                }
               }
             },
             modifier = Modifier.heightIn(min = 48.dp),
@@ -742,9 +1218,19 @@ fun ServerHubFilesScreen(
               val next = renameInput.trim()
               activeDialog = null
               if (next.isNotEmpty() && next != dlg.entry.name) {
-                val (code, _) = StorageOperations.renameTarget(rootDir, resolveSafe(dlg.entry.path), next)
-                noticeBanner = if (code in 200..299) "Renamed to \"$next\"." else "Rename failed."
-                refreshNonce++
+                val activeSafUri = safTreeUri
+                scope.launch {
+                  val (code, _) =
+                    withContext(Dispatchers.IO) {
+                      if (activeSafUri != null) {
+                        SafDriveManager.renameTarget(context, activeSafUri, dlg.entry.path, next)
+                      } else {
+                        StorageOperations.renameTarget(rootDir, resolveSafe(dlg.entry.path), next)
+                      }
+                    }
+                  noticeBanner = if (code in 200..299) "Renamed to \"$next\"." else "Rename failed."
+                  refreshNonce++
+                }
               }
             },
             modifier = Modifier.heightIn(min = 48.dp),
@@ -766,13 +1252,22 @@ fun ServerHubFilesScreen(
           Button(
             onClick = {
               activeDialog = null
+              val activeSafUri = safTreeUri
               scope.launch {
                 val (code, _) =
                   withContext(Dispatchers.IO) {
-                    if (dlg.paths.size == 1) {
-                      StorageOperations.deleteTarget(rootDir, resolveSafe(dlg.paths.first()))
+                    if (activeSafUri != null) {
+                      if (dlg.paths.size == 1) {
+                        SafDriveManager.deleteTarget(context, activeSafUri, dlg.paths.first())
+                      } else {
+                        SafDriveManager.batchDelete(context, activeSafUri, dlg.paths)
+                      }
                     } else {
-                      StorageOperations.batchDelete(rootDir, ::resolveSafe, dlg.paths)
+                      if (dlg.paths.size == 1) {
+                        StorageOperations.deleteTarget(rootDir, resolveSafe(dlg.paths.first()))
+                      } else {
+                        StorageOperations.batchDelete(rootDir, ::resolveSafe, dlg.paths)
+                      }
                     }
                   }
                 selectionMode = false
@@ -813,12 +1308,38 @@ fun ServerHubFilesScreen(
       )
     }
     is FilesDialogState.ShareLink -> {
+      val qrBitmap =
+        remember(dlg.url) {
+          runCatching {
+            QrCodeGenerator.renderBitmap(
+              dlg.url,
+              targetPixelSize = 480,
+              quietZoneModules = QrCodeGenerator.DEFAULT_QUIET_ZONE_MODULES,
+            )
+          }.getOrNull()
+        }
       AlertDialog(
         onDismissRequest = { activeDialog = null },
         title = { Text("Share Link Created") },
         text = {
-          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+          ) {
             Text("Anyone on your LAN can open \"${dlg.entry.name}\" for 60 minutes:", style = MaterialTheme.typography.bodySmall)
+            if (qrBitmap != null) {
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color.White,
+                modifier = Modifier.size(180.dp).padding(4.dp),
+              ) {
+                Image(
+                  bitmap = qrBitmap.asImageBitmap(),
+                  contentDescription = "QR code for share link",
+                  modifier = Modifier.fillMaxSize().padding(6.dp),
+                )
+              }
+            }
             Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
               Text(
                 text = dlg.url,
@@ -846,76 +1367,63 @@ fun ServerHubFilesScreen(
         },
       )
     }
-    is FilesDialogState.ImagePreview -> {
-      var bmp by remember(dlg.file) { mutableStateOf<Bitmap?>(null) }
-      LaunchedEffect(dlg.file) {
-        bmp = withContext(Dispatchers.IO) { decodeSampledBitmap(dlg.file, maxDim = 1280) }
+    is FilesDialogState.MoveOrCopy -> {
+      val writableVolumes = remember(volumes, activeVolume) {
+        volumes.filter { it.readable && it.writable && it.mountState != "detached" }
+          .ifEmpty { listOfNotNull(activeVolume) }
       }
-      AlertDialog(
-        onDismissRequest = { activeDialog = null },
-        title = { Text(dlg.entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        text = {
-          Box(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 420.dp),
-            contentAlignment = Alignment.Center,
-          ) {
-            val loaded = bmp
-            if (loaded != null) {
-              Image(
-                bitmap = loaded.asImageBitmap(),
-                contentDescription = dlg.entry.name,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)),
-              )
+      var targetVolId by remember { mutableStateOf(activeVolume?.id ?: writableVolumes.firstOrNull()?.id ?: StorageVolumeRegistry.INTERNAL_ID) }
+      val destVolume = writableVolumes.firstOrNull { it.id == targetVolId } ?: activeVolume
+      var targetDest by remember { mutableStateOf(currentRelPath) }
+      var foldersHere by remember { mutableStateOf<List<StorageOperations.FileEntry>>(emptyList()) }
+
+      LaunchedEffect(targetDest, destVolume) {
+        foldersHere =
+          withContext(Dispatchers.IO) {
+            val vol = destVolume ?: return@withContext emptyList()
+            val dstSafUri =
+              if (vol.hasSafGrant && vol.accessSource == "saf" && !vol.treeUri.isNullOrBlank()) {
+                Uri.parse(vol.treeUri)
+              } else {
+                null
+              }
+            if (dstSafUri != null) {
+              SafDriveManager.listFileEntries(context, dstSafUri, targetDest, "", dirsOnly = true)
             } else {
-              CircularProgressIndicator()
+              StorageOperations.listEntries(
+                vol.rootDir,
+                StorageVolumeRegistry.resolveSafeTarget(vol, targetDest) ?: vol.rootDir,
+                "",
+                dirsOnly = true,
+              )
             }
           }
-        },
-        confirmButton = {
-          TextButton(onClick = { activeDialog = null }, modifier = Modifier.heightIn(min = 48.dp)) {
-            Text(stringResource(R.string.action_close))
-          }
-        },
-      )
-    }
-    is FilesDialogState.TextPreview -> {
-      AlertDialog(
-        onDismissRequest = { activeDialog = null },
-        title = { Text(dlg.entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        text = {
-          Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
-          ) {
-            Text(
-              text = dlg.content,
-              style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-              modifier = Modifier.verticalScroll(rememberScrollState()).padding(10.dp),
-            )
-          }
-        },
-        confirmButton = {
-          TextButton(onClick = { activeDialog = null }, modifier = Modifier.heightIn(min = 48.dp)) {
-            Text(stringResource(R.string.action_close))
-          }
-        },
-      )
-    }
-    is FilesDialogState.MoveOrCopy -> {
-      var targetDest by remember { mutableStateOf(currentRelPath) }
-      val foldersHere by remember(targetDest, rootDir) {
-        mutableStateOf(
-          StorageOperations.listEntries(rootDir, resolveSafe(targetDest) ?: rootDir, "", dirsOnly = true)
-        )
       }
+
       AlertDialog(
         onDismissRequest = { activeDialog = null },
         title = { Text(if (dlg.isCopy) "Copy to Folder" else "Move to Folder") },
         text = {
           Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Destination: $targetDest", style = MaterialTheme.typography.labelMedium)
+            if (writableVolumes.size > 1) {
+              Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                writableVolumes.forEach { vol ->
+                  FilterChip(
+                    selected = vol.id == destVolume?.id,
+                    onClick = {
+                      targetVolId = vol.id
+                      targetDest = "/"
+                    },
+                    label = { Text(vol.label, maxLines = 1) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                  )
+                }
+              }
+            }
+            Text("Destination: ${destVolume?.label ?: "Storage"} • $targetDest", style = MaterialTheme.typography.labelMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               OutlinedButton(
                 onClick = { targetDest = "/" },
@@ -931,7 +1439,7 @@ fun ServerHubFilesScreen(
                 ) { Text("Up") }
               }
             }
-            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)) {
+            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp)) {
               items(foldersHere, key = { it.path }) { folder ->
                 Row(
                   modifier =
@@ -953,38 +1461,53 @@ fun ServerHubFilesScreen(
           Button(
             onClick = {
               activeDialog = null
+              val srcVol = activeVolume
+              val dstVol = destVolume
+              if (srcVol == null || dstVol == null) return@Button
               scope.launch {
-                val destDir = resolveSafe(targetDest)
                 val (code, _) =
                   withContext(Dispatchers.IO) {
-                    val activeDrive = activeVolume?.id ?: StorageVolumeRegistry.INTERNAL_ID
-                    if (dlg.isCopy) {
-                      StorageOperations.copyTargets(
-                        sourceRootDir = rootDir,
-                        destRootDir = rootDir,
-                        resolveSourceSafe = ::resolveSafe,
-                        destDir = destDir,
+                    val srcIsSaf = srcVol.hasSafGrant && srcVol.accessSource == "saf"
+                    val dstIsSaf = dstVol.hasSafGrant && dstVol.accessSource == "saf"
+                    if (srcIsSaf || dstIsSaf) {
+                      SafDriveManager.transferTargets(
+                        context = context,
+                        srcVol = srcVol,
+                        dstVol = dstVol,
+                        destDirRel = targetDest,
                         paths = dlg.paths,
-                        sourceDriveId = activeDrive,
-                        destDriveId = activeDrive,
+                        isCopy = dlg.isCopy,
                       )
                     } else {
-                      StorageOperations.moveTargets(
-                        sourceRootDir = rootDir,
-                        destRootDir = rootDir,
-                        resolveSourceSafe = ::resolveSafe,
-                        destDir = destDir,
-                        paths = dlg.paths,
-                        sourceDriveId = activeDrive,
-                        destDriveId = activeDrive,
-                      )
+                      val destDir = StorageVolumeRegistry.resolveSafeTarget(dstVol, targetDest)
+                      if (dlg.isCopy) {
+                        StorageOperations.copyTargets(
+                          sourceRootDir = srcVol.rootDir,
+                          destRootDir = dstVol.rootDir,
+                          resolveSourceSafe = { p -> StorageVolumeRegistry.resolveSafeTarget(srcVol, p) },
+                          destDir = destDir,
+                          paths = dlg.paths,
+                          sourceDriveId = srcVol.id,
+                          destDriveId = dstVol.id,
+                        )
+                      } else {
+                        StorageOperations.moveTargets(
+                          sourceRootDir = srcVol.rootDir,
+                          destRootDir = dstVol.rootDir,
+                          resolveSourceSafe = { p -> StorageVolumeRegistry.resolveSafeTarget(srcVol, p) },
+                          destDir = destDir,
+                          paths = dlg.paths,
+                          sourceDriveId = srcVol.id,
+                          destDriveId = dstVol.id,
+                        )
+                      }
                     }
                   }
                 selectionMode = false
                 selectedPaths = emptySet()
                 noticeBanner =
                   if (code in 200..299) {
-                    "${if (dlg.isCopy) "Copied" else "Moved"} ${dlg.paths.size} item(s) to $targetDest"
+                    "${if (dlg.isCopy) "Copied" else "Moved"} ${dlg.paths.size} item(s) to ${dstVol.label}$targetDest"
                   } else {
                     "Operation failed."
                   }
@@ -1003,17 +1526,98 @@ fun ServerHubFilesScreen(
     }
     null -> Unit
   }
+
+  // Full-screen in-app viewers (never opens external apps)
+  when (val ov = activeOverlay) {
+    is FilesOverlayState.VideoPlayer -> {
+      InAppVideoPlayerOverlay(
+        playlist = ov.items,
+        initialIndex = ov.initialIndex,
+        onShareLink = { createShareLinkFor(it) },
+        onDelete = { deleteSingleEntryNow(it) },
+        onClose = { activeOverlay = null },
+      )
+    }
+    is FilesOverlayState.AudioPlayer -> {
+      InAppAudioPlayerOverlay(
+        playlist = ov.items,
+        initialIndex = ov.initialIndex,
+        onShareLink = { createShareLinkFor(it) },
+        onDelete = { deleteSingleEntryNow(it) },
+        onPlayInBackground = { entry, file ->
+          HostAudioManager.playTargetOrAuto(context, rootDir, file, file.parentFile)
+          noticeBanner = "Playing \"${entry.name}\" in background."
+        },
+        onClose = { activeOverlay = null },
+      )
+    }
+    is FilesOverlayState.ImageViewer -> {
+      InAppImageViewerOverlay(
+        images = ov.items,
+        initialIndex = ov.initialIndex,
+        onShareLink = { createShareLinkFor(it) },
+        onDelete = { entry ->
+          deleteSingleEntryNow(entry)
+          val remaining = ov.items.filterNot { it.first.path == entry.path }
+          activeOverlay = if (remaining.isEmpty()) null else ov.copy(items = remaining, initialIndex = ov.initialIndex.coerceAtMost(remaining.lastIndex))
+        },
+        onClose = { activeOverlay = null },
+      )
+    }
+    is FilesOverlayState.PdfViewer -> {
+      InAppPdfViewerOverlay(
+        entry = ov.entry,
+        file = ov.file,
+        onShareLink = { createShareLinkFor(it) },
+        onDelete = { deleteSingleEntryNow(it) },
+        onClose = { activeOverlay = null },
+      )
+    }
+    is FilesOverlayState.ZipViewer -> {
+      InAppZipViewerOverlay(
+        entry = ov.entry,
+        file = ov.file,
+        onShareLink = { createShareLinkFor(it) },
+        onDelete = { deleteSingleEntryNow(it) },
+        onClose = { activeOverlay = null },
+      )
+    }
+    is FilesOverlayState.TextReader -> {
+      InAppTextReaderOverlay(
+        entry = ov.entry,
+        content = ov.content,
+        onShareLink = { createShareLinkFor(it) },
+        onDelete = { deleteSingleEntryNow(it) },
+        onClose = { activeOverlay = null },
+      )
+    }
+    is FilesOverlayState.Inspector -> {
+      InAppFileInspectorOverlay(
+        entry = ov.entry,
+        file = ov.file,
+        onShareLink = { createShareLinkFor(it) },
+        onDelete = { deleteSingleEntryNow(it) },
+        onClose = { activeOverlay = null },
+      )
+    }
+    null -> Unit
+  }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun FileEntryRow(
+private fun FileEntryGridCard(
   entry: StorageOperations.FileEntry,
   file: File?,
+  safTreeUri: Uri? = null,
+  cacheDir: File,
   selectionMode: Boolean,
   isSelected: Boolean,
+  isFavorite: Boolean,
+  isWritable: Boolean = true,
   onClick: () -> Unit,
   onLongClick: () -> Unit,
+  onToggleFavorite: () -> Unit,
   onRename: () -> Unit,
   onCopy: () -> Unit,
   onMove: () -> Unit,
@@ -1021,12 +1625,137 @@ private fun FileEntryRow(
   onInfo: () -> Unit,
   onDelete: () -> Unit,
 ) {
+  val context = LocalContext.current
   var menuOpen by remember { mutableStateOf(false) }
-  var thumb by remember(file) { mutableStateOf<Bitmap?>(null) }
+  var thumb by remember(file, safTreeUri, entry.path) { mutableStateOf<Bitmap?>(null) }
 
-  LaunchedEffect(file) {
-    if (file != null && entry.kind == "image") {
-      thumb = withContext(Dispatchers.IO) { decodeSampledBitmap(file, maxDim = 96) }
+  LaunchedEffect(file, safTreeUri, entry.path) {
+    if (file != null && (entry.kind == "image" || entry.kind == "video" || entry.kind == "audio")) {
+      thumb = withContext(Dispatchers.IO) { loadCachedMediaThumb(file, cacheDir) }
+    } else if (safTreeUri != null && (entry.kind == "image" || entry.kind == "video")) {
+      thumb = withContext(Dispatchers.IO) { loadSafMediaThumb(context, safTreeUri, entry.path) }
+    }
+  }
+
+  Surface(
+    shape = RoundedCornerShape(14.dp),
+    color =
+      if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+      else MaterialTheme.colorScheme.surfaceContainer,
+    border =
+      if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+      else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+    modifier =
+      Modifier.fillMaxWidth()
+        .clip(RoundedCornerShape(14.dp))
+        .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+  ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+      Box(
+        modifier = Modifier.fillMaxWidth().aspectRatio(1.1f).background(MaterialTheme.colorScheme.surfaceContainerHigh),
+        contentAlignment = Alignment.Center,
+      ) {
+        val loadedThumb = thumb
+        if (loadedThumb != null) {
+          Image(
+            bitmap = loadedThumb.asImageBitmap(),
+            contentDescription = entry.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+          )
+        } else {
+          val (icon, tint) = iconForEntry(entry)
+          Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(38.dp))
+        }
+        if (entry.kind == "video") {
+          Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.6f), modifier = Modifier.size(32.dp)) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(Icons.Filled.PlayArrow, contentDescription = "Video", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+          }
+        }
+        if (selectionMode) {
+          Icon(
+            imageVector = if (isSelected) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank,
+            contentDescription = null,
+            tint = if (isSelected) MaterialTheme.colorScheme.primary else Color.White,
+            modifier = Modifier.align(Alignment.TopStart).padding(6.dp).background(Color.Black.copy(alpha = 0.35f), CircleShape),
+          )
+        } else {
+          Box(modifier = Modifier.align(Alignment.TopEnd)) {
+            IconButton(onClick = { menuOpen = true }) {
+              Icon(Icons.Outlined.MoreVert, contentDescription = "More actions", tint = if (loadedThumb != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.background(if (loadedThumb != null) Color.Black.copy(alpha = 0.4f) else Color.Transparent, CircleShape).padding(2.dp).size(18.dp))
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+              DropdownMenuItem(text = { Text(if (isFavorite) "Remove Favorite" else "Add to Favorites") }, onClick = { menuOpen = false; onToggleFavorite() })
+              DropdownMenuItem(text = { Text("Share Link") }, onClick = { menuOpen = false; onShareLink() })
+              if (isWritable) {
+                DropdownMenuItem(text = { Text("Rename") }, onClick = { menuOpen = false; onRename() })
+              }
+              DropdownMenuItem(text = { Text("Copy") }, onClick = { menuOpen = false; onCopy() })
+              if (isWritable) {
+                DropdownMenuItem(text = { Text("Move") }, onClick = { menuOpen = false; onMove() })
+              }
+              DropdownMenuItem(text = { Text("Info") }, onClick = { menuOpen = false; onInfo() })
+              if (isWritable) {
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, onClick = { menuOpen = false; onDelete() })
+              }
+            }
+          }
+        }
+        if (isFavorite && !selectionMode) {
+          Icon(
+            imageVector = Icons.Filled.Star,
+            contentDescription = "Favorite",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.align(Alignment.TopStart).padding(6.dp).size(16.dp),
+          )
+        }
+      }
+      Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+        Text(entry.name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+          text = if (entry.isDirectory) "Folder" else BrowserPreferences.formatBytes(entry.size),
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+        )
+      }
+    }
+  }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FileEntryRow(
+  entry: StorageOperations.FileEntry,
+  file: File?,
+  safTreeUri: Uri? = null,
+  cacheDir: File,
+  selectionMode: Boolean,
+  isSelected: Boolean,
+  isFavorite: Boolean,
+  isWritable: Boolean = true,
+  onClick: () -> Unit,
+  onLongClick: () -> Unit,
+  onToggleFavorite: () -> Unit,
+  onRename: () -> Unit,
+  onCopy: () -> Unit,
+  onMove: () -> Unit,
+  onShareLink: () -> Unit,
+  onInfo: () -> Unit,
+  onDelete: () -> Unit,
+) {
+  val context = LocalContext.current
+  var menuOpen by remember { mutableStateOf(false) }
+  var thumb by remember(file, safTreeUri, entry.path) { mutableStateOf<Bitmap?>(null) }
+
+  LaunchedEffect(file, safTreeUri, entry.path) {
+    if (file != null && (entry.kind == "image" || entry.kind == "video" || entry.kind == "audio")) {
+      thumb = withContext(Dispatchers.IO) { loadCachedMediaThumb(file, cacheDir) }
+    } else if (safTreeUri != null && (entry.kind == "image" || entry.kind == "video")) {
+      thumb = withContext(Dispatchers.IO) { loadSafMediaThumb(context, safTreeUri, entry.path) }
     }
   }
 
@@ -1057,26 +1786,27 @@ private fun FileEntryRow(
       }
       val loadedThumb = thumb
       if (loadedThumb != null) {
-        Image(
-          bitmap = loadedThumb.asImageBitmap(),
-          contentDescription = entry.name,
-          contentScale = ContentScale.Crop,
-          modifier = Modifier.size(42.dp).clip(RoundedCornerShape(10.dp)),
-        )
-      } else {
-        val (icon, tint) =
-          when {
-            entry.isDirectory -> Icons.Outlined.Folder to MaterialTheme.colorScheme.primary
-            entry.kind == "image" -> Icons.Outlined.Image to Color(0xFF10B981)
-            entry.kind == "video" -> Icons.Outlined.VideoFile to Color(0xFF8B5CF6)
-            entry.kind == "audio" -> Icons.Outlined.AudioFile to Color(0xFFF59E0B)
-            entry.kind == "document" || entry.kind == "text" -> Icons.Outlined.Description to Color(0xFF3B82F6)
-            else -> Icons.AutoMirrored.Outlined.InsertDriveFile to MaterialTheme.colorScheme.onSurfaceVariant
+        Box(modifier = Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+          Image(
+            bitmap = loadedThumb.asImageBitmap(),
+            contentDescription = entry.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+          )
+          if (entry.kind == "video") {
+            Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.58f), modifier = Modifier.size(22.dp)) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+              }
+            }
           }
+        }
+      } else {
+        val (icon, tint) = iconForEntry(entry)
         Surface(
           shape = RoundedCornerShape(10.dp),
           color = tint.copy(alpha = 0.14f),
-          modifier = Modifier.size(42.dp),
+          modifier = Modifier.size(46.dp),
         ) {
           Box(contentAlignment = Alignment.Center) {
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
@@ -1102,42 +1832,61 @@ private fun FileEntryRow(
         )
       }
       if (!selectionMode) {
+        if (isFavorite) {
+          Icon(
+            imageVector = Icons.Filled.Star,
+            contentDescription = "Favorite",
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(16.dp),
+          )
+        }
         Box {
           IconButton(onClick = { menuOpen = true }) {
             Icon(Icons.Outlined.MoreVert, contentDescription = "More actions for ${entry.name}")
           }
           DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
             DropdownMenuItem(
+              text = { Text(if (isFavorite) "Remove Favorite" else "Add to Favorites") },
+              leadingIcon = { Icon(if (isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder, contentDescription = null) },
+              onClick = { menuOpen = false; onToggleFavorite() },
+            )
+            DropdownMenuItem(
               text = { Text("Share Link") },
               leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
               onClick = { menuOpen = false; onShareLink() },
             )
-            DropdownMenuItem(
-              text = { Text("Rename") },
-              leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-              onClick = { menuOpen = false; onRename() },
-            )
+            if (isWritable) {
+              DropdownMenuItem(
+                text = { Text("Rename") },
+                leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                onClick = { menuOpen = false; onRename() },
+              )
+            }
             DropdownMenuItem(
               text = { Text("Copy") },
               leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
               onClick = { menuOpen = false; onCopy() },
             )
-            DropdownMenuItem(
-              text = { Text("Move") },
-              leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null) },
-              onClick = { menuOpen = false; onMove() },
-            )
+            if (isWritable) {
+              DropdownMenuItem(
+                text = { Text("Move") },
+                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null) },
+                onClick = { menuOpen = false; onMove() },
+              )
+            }
             DropdownMenuItem(
               text = { Text("Info") },
               leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null) },
               onClick = { menuOpen = false; onInfo() },
             )
-            HorizontalDivider()
-            DropdownMenuItem(
-              text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-              leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-              onClick = { menuOpen = false; onDelete() },
-            )
+            if (isWritable) {
+              HorizontalDivider()
+              DropdownMenuItem(
+                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                onClick = { menuOpen = false; onDelete() },
+              )
+            }
           }
         }
       }
@@ -1153,22 +1902,32 @@ private fun resolveDocumentName(context: Context, uri: Uri): String? {
   }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
 }
 
-private fun buildLoopbackMediaUrl(baseUrl: String, relPath: String): String {
-  val cleanBase = baseUrl.trimEnd('/')
-  val encoded = relPath.split('/').joinToString("/") { Uri.encode(it) }
-  return "$cleanBase/file?p=$encoded"
+@Composable
+private fun iconForEntry(entry: StorageOperations.FileEntry) =
+  when {
+    entry.isDirectory -> Icons.Outlined.Folder to MaterialTheme.colorScheme.primary
+    entry.kind == "image" -> Icons.Outlined.Image to Color(0xFF10B981)
+    entry.kind == "video" -> Icons.Outlined.VideoFile to Color(0xFF8B5CF6)
+    entry.kind == "audio" -> Icons.Outlined.AudioFile to Color(0xFFF59E0B)
+    entry.name.endsWith(".pdf", ignoreCase = true) -> Icons.Outlined.PictureAsPdf to Color(0xFFEF4444)
+    entry.name.endsWith(".zip", ignoreCase = true) || entry.name.endsWith(".apk", ignoreCase = true) -> Icons.Outlined.FolderZip to Color(0xFFF97316)
+    entry.kind == "document" || entry.kind == "text" -> Icons.Outlined.Description to Color(0xFF3B82F6)
+    else -> Icons.AutoMirrored.Outlined.InsertDriveFile to MaterialTheme.colorScheme.onSurfaceVariant
+  }
+
+private fun loadCachedMediaThumb(file: File, cacheDir: File): Bitmap? {
+  val bytes = ThumbnailManager.getThumbnailBytes(file, cacheDir)
+  if (bytes != null && bytes.isNotEmpty()) {
+    return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+  }
+  return null
 }
 
-private fun decodeSampledBitmap(file: File, maxDim: Int): Bitmap? {
-  return runCatching {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeFile(file.absolutePath, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
-      sample *= 2
-    }
-    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-    BitmapFactory.decodeFile(file.absolutePath, opts)
-  }.getOrNull()
+private fun loadSafMediaThumb(context: Context, treeUri: Uri, relPath: String): Bitmap? {
+  val bytes = SafDriveManager.getThumbnailBytes(context, treeUri, relPath)
+  if (bytes != null && bytes.isNotEmpty()) {
+    return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+  }
+  return null
 }
+

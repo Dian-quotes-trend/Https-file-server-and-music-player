@@ -349,6 +349,8 @@ data class ServerSettings(
   val trustedWifiAutoEnabled: Boolean = false,
   val trustedWifiSsids: Set<String> = emptySet(),
   val autoStopOnUntrustedWifi: Boolean = false,
+  val launchHubAsPrimary: Boolean = true,
+  val biometricUnlockEnabled: Boolean = true,
 )
 
 class ServerPreferences(context: Context) {
@@ -384,6 +386,8 @@ class ServerPreferences(context: Context) {
       trustedWifiAutoEnabled = isTrustedWifiAutoEnabled(),
       trustedWifiSsids = getTrustedWifiSsids(),
       autoStopOnUntrustedWifi = isAutoStopOnUntrustedWifiEnabled(),
+      launchHubAsPrimary = isHubPrimaryLaunchEnabled(),
+      biometricUnlockEnabled = isBiometricUnlockEnabled(),
     )
   }
 
@@ -706,6 +710,18 @@ class ServerPreferences(context: Context) {
     prefs.edit().putBoolean(KEY_TRUSTED_WIFI_MANUAL_STOP, stopped).apply()
   }
 
+  fun isHubPrimaryLaunchEnabled(): Boolean = prefs.getBoolean(KEY_HUB_PRIMARY_LAUNCH, true)
+
+  fun setHubPrimaryLaunchEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_HUB_PRIMARY_LAUNCH, enabled).apply()
+  }
+
+  fun isBiometricUnlockEnabled(): Boolean = prefs.getBoolean(KEY_BIOMETRIC_UNLOCK_ENABLED, true)
+
+  fun setBiometricUnlockEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_BIOMETRIC_UNLOCK_ENABLED, enabled).apply()
+  }
+
   fun getLowBatteryThresholdPercent(): Int {
     val saved = prefs.getInt(KEY_LOW_BATTERY_THRESHOLD, LOW_BATTERY_OFF)
     return if (saved in VALID_LOW_BATTERY_THRESHOLDS) saved else LOW_BATTERY_OFF
@@ -847,6 +863,8 @@ class ServerPreferences(context: Context) {
     private const val KEY_TRUSTED_WIFI_SSIDS = "trusted_wifi_ssids"
     private const val KEY_TRUSTED_WIFI_AUTO_STOP = "trusted_wifi_auto_stop"
     private const val KEY_TRUSTED_WIFI_MANUAL_STOP = "trusted_wifi_manual_stop"
+    private const val KEY_HUB_PRIMARY_LAUNCH = "hub_primary_launch"
+    private const val KEY_BIOMETRIC_UNLOCK_ENABLED = "biometric_unlock_enabled"
     private const val HEX_CHARS = "0123456789abcdef"
 
     const val ROLE_ADMIN = "admin"

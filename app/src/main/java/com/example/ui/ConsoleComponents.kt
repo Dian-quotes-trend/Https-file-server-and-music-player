@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Refresh
@@ -43,6 +44,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,10 +63,17 @@ import com.example.BuildConfig
 import com.example.DeviceStats
 import com.example.MainUiState
 import com.example.R
+import com.example.lanfilebox.StorageBreakdownAnalyzer
+import com.example.lanfilebox.StorageBreakdownSnapshot
 import com.example.lanfilebox.StorageVolumeInfo
 import com.example.lanfilebox.StorageVolumeType
+import com.example.ui.hub.StorageBreakdownChartCard
+import com.example.ui.hub.StorageCleanupWizardDialog
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.EmeraldOnline
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 data class SubTabOption<T>(
   val value: T,
@@ -519,10 +533,33 @@ fun StorageDrivesStatusCard(
   volumes: List<StorageVolumeInfo>,
   onRefresh: () -> Unit,
   allFilesGranted: Boolean = true,
+  activeRootDir: File? = null,
   onGrantAllFilesAccess: (() -> Unit)? = null,
   onGrantSafDrive: ((StorageVolumeInfo?) -> Unit)? = null,
   onRevokeSafDrive: ((StorageVolumeInfo) -> Unit)? = null,
 ) {
+  val scanTargetDir =
+    remember(activeRootDir, volumes) {
+      activeRootDir?.takeIf { it.exists() } ?: volumes.firstOrNull { it.readable && it.rootDir != null }?.rootDir
+    }
+  var breakdownSnapshot by remember { mutableStateOf<StorageBreakdownSnapshot?>(null) }
+  var isBreakdownScanning by remember { mutableStateOf(false) }
+  var scanNonce by remember { mutableIntStateOf(0) }
+  var showCleanupWizard by remember { mutableStateOf(false) }
+
+  LaunchedEffect(scanTargetDir, scanNonce) {
+    val target = scanTargetDir ?: return@LaunchedEffect
+    isBreakdownScanning = true
+    val result =
+      withContext(Dispatchers.IO) {
+        StorageBreakdownAnalyzer.analyze(
+          rootDir = target,
+          rootLabel = target.name.ifBlank { "Shared Root" },
+        )
+      }
+    breakdownSnapshot = result
+    isBreakdownScanning = false
+  }
   OutlinedCard(
     modifier = Modifier.fillMaxWidth().testTag("storage_drives_card"),
     shape = RoundedCornerShape(18.dp),
@@ -579,6 +616,18 @@ fun StorageDrivesStatusCard(
           Text(stringResource(R.string.action_grant_saf_drive))
         }
       }
+      OutlinedButton(
+        onClick = { showCleanupWizard = true },
+        modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize().testTag("drives_cleanup_wizard_button"),
+      ) {
+        Icon(
+          imageVector = Icons.Outlined.CleaningServices,
+          contentDescription = null,
+          modifier = Modifier.size(18.dp),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(stringResource(R.string.cleanup_wizard_title))
+      }
       if (!allFilesGranted && onGrantAllFilesAccess != null) {
         OutlinedButton(
           onClick = onGrantAllFilesAccess,
@@ -609,6 +658,7 @@ fun StorageDrivesStatusCard(
             }
           val badgeText =
             when {
+              !vol.readable && vol.mountState == "detached" -> "Disconnected"
               !vol.readable && vol.mountState == "attached" -> "Permission Needed"
               !vol.readable -> "Access Needed"
               vol.hasSafGrant && vol.accessSource == "saf" && vol.writable -> "SAF • Read / Write"
@@ -690,7 +740,25 @@ fun StorageDrivesStatusCard(
           }
         }
       }
+      if (scanTargetDir != null) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        StorageBreakdownChartCard(
+          snapshot = breakdownSnapshot,
+          isScanning = isBreakdownScanning,
+          onRescan = { scanNonce++ },
+        )
+      }
     }
+  }
+  if (showCleanupWizard) {
+    StorageCleanupWizardDialog(
+      volumes = volumes,
+      onDismiss = { showCleanupWizard = false },
+      onCleanupCompleted = {
+        onRefresh()
+        scanNonce++
+      },
+    )
   }
 }
 

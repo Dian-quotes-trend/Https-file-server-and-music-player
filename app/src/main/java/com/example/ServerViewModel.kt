@@ -24,6 +24,7 @@ import com.example.lanfilebox.HostPlaybackState
 import com.example.lanfilebox.HostSmsManager
 import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.HostUtilitiesStatus
+import com.example.lanfilebox.IpBlocklistManager
 import com.example.lanfilebox.ReportDispatchResult
 import com.example.lanfilebox.ShareAccessManager
 import com.example.lanfilebox.ShareLinkEntry
@@ -34,6 +35,8 @@ import com.example.lanfilebox.TelemetrySnapshot
 import com.example.lanfilebox.TlsCertificateInfo
 import com.example.lanfilebox.TlsCertificateManager
 import com.example.lanfilebox.TlsOperationResult
+import com.example.lanfilebox.TrustedWifiSyncManager
+import com.example.lanfilebox.TrustedWifiSyncState
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -91,6 +94,8 @@ data class MainUiState(
   val tlsRestartRequired: Boolean = false,
   val currentWifiSsid: String? = null,
   val activeShares: List<ShareLinkEntry> = emptyList(),
+  val wifiSync: TrustedWifiSyncState = TrustedWifiSyncState(),
+  val blockedClientIps: Set<String> = emptySet(),
 ) {
   val isHttpsDisplayed: Boolean
     get() =
@@ -185,6 +190,18 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(telemetry = snap) }
       }
     }
+    TrustedWifiSyncManager.init(appContext)
+    viewModelScope.launch {
+      TrustedWifiSyncManager.state.collect { syncState ->
+        _uiState.update { it.copy(wifiSync = syncState) }
+      }
+    }
+    IpBlocklistManager.init(appContext)
+    viewModelScope.launch {
+      IpBlocklistManager.blockedIps.collect { blocked ->
+        _uiState.update { it.copy(blockedClientIps = blocked) }
+      }
+    }
     ensureAutoStartedOnLaunch()
     viewModelScope.launch {
       while (isActive) {
@@ -242,6 +259,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
       rootPresets = buildRootPresets(),
       currentWifiSsid = TrustedWifiMonitor.readCurrentWifiSsid(appContext),
       activeShares = ShareAccessManager.listShares(appContext),
+      blockedClientIps = IpBlocklistManager.getBlockedIps(appContext),
     )
   }
 
@@ -285,7 +303,7 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
 
   fun refreshStorageVolumes() {
     val root = prefs.getRootDirectory()
-    val vols = StorageVolumeRegistry.refresh(appContext, root)
+    val vols = StorageVolumeRegistry.reprobeDrives(appContext, root)
     _uiState.update { it.copy(storageVolumes = vols) }
   }
 
@@ -387,6 +405,11 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     prefs.setWakeHubOnScreenOnEnabled(enabled)
     _uiState.update { it.copy(settings = prefs.load()) }
     HttpFileServerService.syncLocks(appContext)
+  }
+
+  fun setHubPrimaryLaunch(enabled: Boolean) {
+    prefs.setHubPrimaryLaunchEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
   }
 
   fun clearHubSnooze() {
@@ -582,6 +605,23 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { it.copy(settings = prefs.load()) }
   }
 
+  fun setBiometricUnlockEnabled(enabled: Boolean) {
+    prefs.setBiometricUnlockEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+  }
+
+  fun blockClientIp(rawIp: String): Pair<Boolean, String> {
+    val result = IpBlocklistManager.blockIp(appContext, rawIp)
+    _uiState.update { it.copy(blockedClientIps = IpBlocklistManager.getBlockedIps(appContext)) }
+    return result
+  }
+
+  fun unblockClientIp(rawIp: String): Pair<Boolean, String> {
+    val result = IpBlocklistManager.unblockIp(appContext, rawIp)
+    _uiState.update { it.copy(blockedClientIps = IpBlocklistManager.getBlockedIps(appContext)) }
+    return result
+  }
+
   fun setLowBatteryThreshold(percent: Int) {
     prefs.setLowBatteryThresholdPercent(percent)
     _uiState.update { it.copy(settings = prefs.load()) }
@@ -628,6 +668,30 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     prefs.removeTrustedWifiSsid(ssid)
     _uiState.update { it.copy(settings = prefs.load()) }
     TrustedWifiMonitor.syncWithPrefs(appContext)
+  }
+
+  fun addWifiBackupRule(label: String, sourcePath: String, destPath: String): Pair<Boolean, String> {
+    val (rule, msg) = TrustedWifiSyncManager.addRule(appContext, label, sourcePath, destPath)
+    if (rule != null) {
+      TrustedWifiMonitor.syncWithPrefs(appContext)
+    }
+    return (rule != null) to msg
+  }
+
+  fun toggleWifiBackupRule(ruleId: String, enabled: Boolean) {
+    TrustedWifiSyncManager.setRuleEnabled(appContext, ruleId, enabled)
+    TrustedWifiMonitor.syncWithPrefs(appContext)
+  }
+
+  fun removeWifiBackupRule(ruleId: String) {
+    TrustedWifiSyncManager.removeRule(appContext, ruleId)
+    TrustedWifiMonitor.syncWithPrefs(appContext)
+  }
+
+  fun runWifiBackupSyncNow(): String {
+    val ssid = TrustedWifiMonitor.readCurrentWifiSsid(appContext)
+    TrustedWifiSyncManager.triggerManualSyncAsync(appContext, ssid = ssid)
+    return "Running folder backup sync…"
   }
 
   fun setGuestModeEnabled(enabled: Boolean): Boolean {

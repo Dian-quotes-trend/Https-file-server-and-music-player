@@ -119,6 +119,39 @@ object ThumbnailManager {
     }
   }
 
+  /**
+   * Trims cached thumbnails and negative markers under low-memory pressure down to 50% capacity.
+   */
+  fun trimForMemoryPressure(cacheBaseDir: File) {
+    val thumbDir = File(cacheBaseDir, THUMB_DIR_NAME)
+    if (!thumbDir.exists() || !thumbDir.isDirectory) return
+    synchronized(cacheLock) {
+      val files = thumbDir.listFiles() ?: return
+      val remaining = ArrayList<File>(files.size)
+      for (f in files) {
+        if (f.name.endsWith(".none") || f.name.endsWith(".tmp")) {
+          runCatching { f.delete() }
+        } else {
+          remaining.add(f)
+        }
+      }
+      val targetFiles = MAX_CACHE_FILES / 2
+      val targetBytes = MAX_CACHE_BYTES / 2L
+      var count = remaining.size
+      var totalBytes = remaining.sumOf { it.length() }
+      if (count <= targetFiles && totalBytes <= targetBytes) return
+      val sorted = remaining.sortedBy { it.lastModified() }
+      for (f in sorted) {
+        if (count <= targetFiles && totalBytes <= targetBytes) break
+        val len = f.length()
+        if (runCatching { f.delete() }.getOrDefault(false)) {
+          count--
+          totalBytes = (totalBytes - len).coerceAtLeast(0L)
+        }
+      }
+    }
+  }
+
   private fun extractImageThumbnail(file: File): ByteArray? {
     if (file.length() <= 0L || file.length() > MAX_DECODE_SOURCE_BYTES) return null
     var rawBitmap: Bitmap? = null
@@ -130,10 +163,12 @@ object ThumbnailManager {
       if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
       val sample = calculateInSampleSize(bounds.outWidth, bounds.outHeight, TARGET_MAX_PX, TARGET_MAX_PX)
+      val mime = bounds.outMimeType?.lowercase(Locale.US).orEmpty()
+      val needsAlpha = mime == "image/png" || mime == "image/webp" || mime == "image/gif"
       val decodeOpts =
         BitmapFactory.Options().apply {
           inSampleSize = sample
-          inPreferredConfig = Bitmap.Config.ARGB_8888
+          inPreferredConfig = if (needsAlpha) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
         }
       rawBitmap = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
 
@@ -224,11 +259,13 @@ object ThumbnailManager {
       BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
       if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
+      val mime = bounds.outMimeType?.lowercase(Locale.US).orEmpty()
+      val needsAlpha = mime == "image/png" || mime == "image/webp" || mime == "image/gif"
       val opts =
         BitmapFactory.Options().apply {
           inSampleSize =
             calculateInSampleSize(bounds.outWidth, bounds.outHeight, TARGET_MAX_PX, TARGET_MAX_PX)
-          inPreferredConfig = Bitmap.Config.ARGB_8888
+          inPreferredConfig = if (needsAlpha) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
         }
       decoded = BitmapFactory.decodeByteArray(data, 0, data.size, opts) ?: return null
       scaled = scaleToMaxDimension(decoded, TARGET_MAX_PX)

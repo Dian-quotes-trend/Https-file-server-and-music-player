@@ -193,12 +193,13 @@ class Store {
     let m = raw.message;
     let viewOnce = false;
     const voKeys = ['viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension'];
-    const plainKeys = ['ephemeralMessage', 'documentWithCaptionMessage', 'editedMessage', 'botInvokeMessage', 'lottieStickerMessage'];
-    for (let i = 0; i < 6; i++) {
+    const plainKeys = ['ephemeralMessage', 'documentWithCaptionMessage', 'editedMessage', 'botInvokeMessage', 'lottieStickerMessage', 'deviceSentMessage', 'associatedChildMessage', 'groupStatusMessage', 'groupStatusMessageV2', 'questionMessage'];
+    for (let i = 0; i < 10; i++) {
       const vo = voKeys.find((k) => m[k]?.message);
       if (vo) { viewOnce = true; m = m[vo].message; continue; }
       const pw = plainKeys.find((k) => m[k]?.message);
       if (pw) { m = m[pw].message; continue; }
+      if (m.futureProofMessage?.message) { m = m.futureProofMessage.message; continue; }
       break;
     }
     if (m.imageMessage?.viewOnce || m.videoMessage?.viewOnce || m.audioMessage?.viewOnce) viewOnce = true;
@@ -216,13 +217,18 @@ class Store {
     else if (m.locationMessage || m.liveLocationMessage) { const l = m.locationMessage || m.liveLocationMessage; type = 'location'; text = String(l.name || l.address || ''); }
     else if (m.contactMessage) { type = 'contact'; text = String(m.contactMessage.displayName || ''); }
     else if (m.contactsArrayMessage) { type = 'contact'; text = `${(m.contactsArrayMessage.contacts || []).length} contacts`; }
-    else if (m.pollCreationMessage || m.pollCreationMessageV3) { const p = m.pollCreationMessage || m.pollCreationMessageV3; type = 'poll'; text = String(p.name || ''); }
+    else if (m.pollCreationMessage || m.pollCreationMessageV2 || m.pollCreationMessageV3 || m.pollCreationMessageV4) { const p = m.pollCreationMessage || m.pollCreationMessageV2 || m.pollCreationMessageV3 || m.pollCreationMessageV4; type = 'poll'; text = String(p.name || ''); }
+    else if (m.buttonsMessage) { type = 'text'; text = String(m.buttonsMessage.contentText || m.buttonsMessage.text || ''); }
+    else if (m.templateMessage?.hydratedTemplate) { type = 'text'; text = String(m.templateMessage.hydratedTemplate.hydratedContentText || m.templateMessage.hydratedTemplate.hydratedTitleText || ''); }
+    else if (m.listMessage) { type = 'text'; text = String(m.listMessage.description || m.listMessage.title || ''); }
+    else if (m.interactiveMessage?.body?.text) { type = 'text'; text = String(m.interactiveMessage.body.text); }
+    else if (m.eventMessage?.name) { type = 'text'; text = String(m.eventMessage.name); }
     return {
       id: raw.key?.id || '',
       fromMe: !!raw.key?.fromMe,
       type,
       text: text.slice(0, 140),
-      timestamp: tsOf(raw),
+      timestamp: tsOf(raw) || Math.floor(this.now() / 1000),
       viewOnce,
       deleted: !!raw._deleted,
       edited: !!raw._edited,
@@ -237,11 +243,15 @@ class Store {
     const chat = this.canonical(jid);
     const list = this._load(chat);
     if (list.some((m) => m.key.id === raw.key.id)) return null;
+    const rawTs = tsOf(raw);
+    if (!rawTs) {
+      raw.messageTimestamp = Math.floor(this.now() / 1000);
+    }
     list.push(raw);
     if (list.length > 1 && tsOf(list[list.length - 2]) > tsOf(raw)) list.sort((a, b) => tsOf(a) - tsOf(b));
     if (list.length > this.maxPerChat) list.splice(0, list.length - this.maxPerChat);
     const existing = this.chats.get(chat);
-    const ts = tsOf(raw);
+    const ts = tsOf(raw) || Math.floor(this.now() / 1000);
     const isLatest = !existing?.lastMessageAt || ts >= existing.lastMessageAt;
     const patch = { lastMessageAt: ts };
     if (isLatest) patch.lastMessage = this._previewOf(raw);

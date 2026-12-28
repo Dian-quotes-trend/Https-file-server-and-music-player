@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -83,17 +84,30 @@ object StorageVolumeRegistry {
             refresh(appCtx)
             if (
               action == UsbManager.ACTION_USB_DEVICE_ATTACHED ||
-                action == Intent.ACTION_MEDIA_MOUNTED
+                action == Intent.ACTION_MEDIA_MOUNTED ||
+                action == Intent.ACTION_MEDIA_CHECKING ||
+                action == Intent.ACTION_MEDIA_SCANNER_FINISHED
             ) {
-              // Some OEMs finish mounting FAT32/exFAT partitions 1-3s after attach.
-              mainHandler.postDelayed({ refresh(appCtx) }, 1_200L)
-              mainHandler.postDelayed({ refresh(appCtx) }, 3_000L)
+              // Some OEMs finish mounting FAT32/exFAT partitions 0.6s-4s after attach.
+              mainHandler.postDelayed({ refresh(appCtx) }, 600L)
+              mainHandler.postDelayed({ refresh(appCtx) }, 1_800L)
+              mainHandler.postDelayed({ refresh(appCtx) }, 4_000L)
+            } else if (
+              action == UsbManager.ACTION_USB_DEVICE_DETACHED ||
+                action == Intent.ACTION_MEDIA_REMOVED ||
+                action == Intent.ACTION_MEDIA_UNMOUNTED ||
+                action == Intent.ACTION_MEDIA_EJECT ||
+                action == Intent.ACTION_MEDIA_BAD_REMOVAL
+            ) {
+              mainHandler.postDelayed({ refresh(appCtx) }, 600L)
             }
           }
         }
       runCatching {
         val mediaFilter = IntentFilter().apply {
           addAction(Intent.ACTION_MEDIA_MOUNTED)
+          addAction(Intent.ACTION_MEDIA_CHECKING)
+          addAction(Intent.ACTION_MEDIA_SCANNER_FINISHED)
           addAction(Intent.ACTION_MEDIA_UNMOUNTED)
           addAction(Intent.ACTION_MEDIA_EJECT)
           addAction(Intent.ACTION_MEDIA_REMOVED)
@@ -122,6 +136,17 @@ object StorageVolumeRegistry {
         Log.w(TAG, "Failed to register storage hot-plug receiver", err)
       }
     }
+  }
+
+  /**
+   * Immediately refreshes volumes and schedules short follow-up probes to catch slow OEM mounts.
+   */
+  fun reprobeDrives(context: Context, configuredInternalRoot: File? = null): List<StorageVolumeInfo> {
+    val appCtx = context.applicationContext
+    val immediate = refresh(appCtx, configuredInternalRoot)
+    mainHandler.postDelayed({ refresh(appCtx, configuredInternalRoot) }, 600L)
+    mainHandler.postDelayed({ refresh(appCtx, configuredInternalRoot) }, 1_800L)
+    return immediate
   }
 
   fun refresh(context: Context, configuredInternalRoot: File? = null): List<StorageVolumeInfo> {
@@ -309,21 +334,26 @@ object StorageVolumeRegistry {
       if (grant.treeUri in matchedGrantUris) continue
       val volType = classifyVolumeType(grant.label, grant.uuid.ifBlank { grant.driveId }, isRemovable = true)
       val id = uniqueDriveId(grant.driveId.ifBlank { buildStableDriveId(volType, grant.uuid.ifBlank { null }, grant.label) }, detected)
+      val reachable =
+        runCatching { SafDriveManager.isTreeUriReachable(appCtx, Uri.parse(grant.treeUri)) }
+          .getOrDefault(false)
       detected.add(
         StorageVolumeInfo(
           id = id,
           label = grant.label.ifBlank { if (grant.uuid.isNotBlank()) "USB Drive (${grant.uuid})" else "External Drive" },
           type = volType,
           rootDir = File("/storage", grant.uuid.ifBlank { id }),
-          mountState = Environment.MEDIA_MOUNTED,
+          mountState = if (reachable) Environment.MEDIA_MOUNTED else "detached",
           isRemovable = true,
-          writable = grant.writable,
+          writable = reachable && grant.writable,
           totalBytes = 0L,
           freeBytes = 0L,
           usedBytes = 0L,
           usedPercent = 0,
-          readable = true,
-          accessHint = "",
+          readable = reachable,
+          accessHint =
+            if (reachable) ""
+            else "Drive unplugged — reconnect USB/SD to auto-restore access",
           treeUri = grant.treeUri,
           hasSafGrant = true,
           accessSource = "saf",

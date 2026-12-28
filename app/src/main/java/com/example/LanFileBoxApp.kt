@@ -2,9 +2,15 @@ package com.example
 
 import android.app.Activity
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.os.Bundle
 import com.example.lanfilebox.StorageVolumeRegistry
+import com.example.lanfilebox.ThumbnailManager
+import com.example.lanfilebox.TrustedWifiSyncManager
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class LanFileBoxApp : Application() {
 
@@ -14,6 +20,7 @@ class LanFileBoxApp : Application() {
     ensureFirebaseAppInitialized(this)
     StorageVolumeRegistry.init(this)
     TrustedWifiMonitor.syncWithPrefs(this)
+    TrustedWifiSyncManager.init(this)
     registerActivityLifecycleCallbacks(
       object : ActivityLifecycleCallbacks {
         override fun onActivityStarted(activity: Activity) {
@@ -34,8 +41,21 @@ class LanFileBoxApp : Application() {
     )
   }
 
+  @Suppress("DEPRECATION")
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+      _trimMemoryGeneration.value = _trimMemoryGeneration.value + 1L
+      Thread {
+        runCatching { ThumbnailManager.trimForMemoryPressure(cacheDir) }
+      }.start()
+    }
+  }
+
   companion object {
     private val startedActivityCount = AtomicInteger(0)
+    private val _trimMemoryGeneration = MutableStateFlow(0L)
+    val trimMemoryGeneration: StateFlow<Long> = _trimMemoryGeneration.asStateFlow()
 
     val isInForeground: Boolean
       get() = startedActivityCount.get() > 0

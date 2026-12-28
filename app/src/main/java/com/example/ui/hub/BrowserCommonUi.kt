@@ -12,6 +12,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -40,6 +41,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
@@ -83,6 +86,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
+import com.example.lanfilebox.hub.BrowserAdBlocker
 import com.example.lanfilebox.hub.BrowserBookmark
 import com.example.lanfilebox.hub.BrowserDownloadManager
 import com.example.lanfilebox.hub.BrowserHistoryEntry
@@ -438,6 +442,79 @@ fun BrowserTabsDialog(
   )
 }
 
+/**
+ * Converts a WebView `blob:` download URL into a data URI using JS fetch/FileReader
+ * (no `addJavascriptInterface` needed) and saves it into `<SharedRoot>/Downloads`.
+ */
+fun extractAndEnqueueBlobDownload(
+  webView: WebView,
+  blobUrl: String,
+  rootDir: java.io.File,
+  mimeType: String?,
+  contentDisposition: String?,
+  onMessage: (String) -> Unit,
+) {
+  val safeJsUrl = org.json.JSONObject.quote(blobUrl)
+  val token = UUID.randomUUID().toString().replace("-", "")
+  val js =
+    """
+    (function(){
+      window.__lfbBlob = window.__lfbBlob || {};
+      window.__lfbBlob['$token'] = { state: 'pending' };
+      fetch($safeJsUrl).then(function(r){ return r.blob(); }).then(function(b){
+        var fr = new FileReader();
+        fr.onloadend = function(){
+          window.__lfbBlob['$token'] = { state: 'ready', data: fr.result || '', type: b.type || '' };
+        };
+        fr.onerror = function(){ window.__lfbBlob['$token'] = { state: 'error' }; };
+        fr.readAsDataURL(b);
+      }).catch(function(){ window.__lfbBlob['$token'] = { state: 'error' }; });
+    })();
+    """.trimIndent()
+  onMessage("Preparing blob download…")
+  webView.evaluateJavascript(js, null)
+
+  val handler = android.os.Handler(android.os.Looper.getMainLooper())
+  var attempts = 0
+  fun poll() {
+    attempts++
+    if (attempts > 40) {
+      onMessage("Blob download timed out.")
+      return
+    }
+    webView.evaluateJavascript(
+      "(function(){var o=(window.__lfbBlob||{})['$token'];if(!o)return '';if(o.state==='pending')return 'PENDING';delete window.__lfbBlob['$token'];return JSON.stringify(o);})();"
+    ) { raw ->
+      val unquoted =
+        runCatching {
+          org.json.JSONTokener(raw ?: "\"\"").nextValue()?.toString().orEmpty()
+        }.getOrDefault("")
+      when {
+        unquoted == "PENDING" -> handler.postDelayed(::poll, 250L)
+        unquoted.startsWith("{") -> {
+          val obj = runCatching { org.json.JSONObject(unquoted) }.getOrNull()
+          val data = obj?.optString("data").orEmpty()
+          val type = obj?.optString("type").orEmpty().ifBlank { mimeType.orEmpty() }
+          if (data.startsWith("data:", ignoreCase = true)) {
+            val item =
+              BrowserDownloadManager.enqueueDataUriDownload(
+                dataUri = data,
+                rootDir = rootDir,
+                mimeTypeHint = type,
+                contentDisposition = contentDisposition,
+              )
+            onMessage("Saving ${item.fileName}…")
+          } else {
+            onMessage("Could not read blob download.")
+          }
+        }
+        else -> onMessage("Could not read blob download.")
+      }
+    }
+  }
+  handler.postDelayed(::poll, 250L)
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun SplitWebPane(
@@ -445,6 +522,9 @@ fun SplitWebPane(
   url: String,
   desktopMode: Boolean,
   incognito: Boolean,
+  adBlockEnabled: Boolean = true,
+  isExpandedFullscreen: Boolean = false,
+  onToggleExpandFullscreen: (() -> Unit)? = null,
   onUrlChanged: (String) -> Unit,
   onDownloadEnqueued: (String) -> Unit,
   modifier: Modifier = Modifier,
@@ -524,6 +604,18 @@ fun SplitWebPane(
             modifier = Modifier.size(18.dp),
           )
         }
+        if (onToggleExpandFullscreen != null) {
+          IconButton(
+            onClick = onToggleExpandFullscreen,
+            modifier = Modifier.testTag("split_pane_${paneLabel}_fullscreen"),
+          ) {
+            Icon(
+              imageVector = if (isExpandedFullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+              contentDescription = if (isExpandedFullscreen) "Restore split view" else "Expand $paneLabel pane fullscreen",
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
       }
     }
 
@@ -589,30 +681,47 @@ fun SplitWebPane(
                   allowFileAccessFromFileURLs = false
                   @Suppress("DEPRECATION")
                   allowUniversalAccessFromFileURLs = false
-                  mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                  mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                  javaScriptCanOpenWindowsAutomatically = true
+                  @Suppress("DEPRECATION")
+                  setGeolocationEnabled(true)
                   useWideViewPort = true
                   loadWithOverviewMode = true
+                  setSupportZoom(true)
+                  builtInZoomControls = true
+                  displayZoomControls = false
                   offscreenPreRaster = false
                   mediaPlaybackRequiresUserGesture = false
+                  cacheMode = WebSettings.LOAD_DEFAULT
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    safeBrowsingEnabled = true
+                  }
                 }
                 setDownloadListener { dlUrl, ua, disp, mime, _ ->
                   val rootDir = ServerPreferences(ctx).getRootDirectory()
                   val scheme = runCatching { Uri.parse(dlUrl).scheme?.lowercase() }.getOrNull()
-                  if (scheme == "data") {
-                    val item = BrowserDownloadManager.enqueueDataUriDownload(dlUrl, rootDir, mime, disp)
-                    onDownloadEnqueued("Saving ${item.fileName}…")
-                  } else if (scheme == "http" || scheme == "https") {
-                    val cookie = runCatching { CookieManager.getInstance().getCookie(dlUrl) }.getOrNull()
-                    val item =
-                      BrowserDownloadManager.enqueueHttpDownload(
-                        url = dlUrl,
-                        rootDir = rootDir,
-                        userAgent = ua ?: settings.userAgentString,
-                        contentDisposition = disp,
-                        mimeType = mime,
-                        cookieHeader = cookie,
-                      )
-                    onDownloadEnqueued("Downloading ${item.fileName}…")
+                  when (scheme) {
+                    "data" -> {
+                      val item = BrowserDownloadManager.enqueueDataUriDownload(dlUrl, rootDir, mime, disp)
+                      onDownloadEnqueued("Saving ${item.fileName}…")
+                    }
+                    "blob" -> {
+                      extractAndEnqueueBlobDownload(this, dlUrl, rootDir, mime, disp, onDownloadEnqueued)
+                    }
+                    else -> {
+                      val cookie = runCatching { CookieManager.getInstance().getCookie(dlUrl) }.getOrNull()
+                      val item =
+                        BrowserDownloadManager.enqueueHttpDownload(
+                          url = dlUrl,
+                          rootDir = rootDir,
+                          userAgent = ua ?: settings.userAgentString,
+                          contentDisposition = disp,
+                          mimeType = mime,
+                          cookieHeader = cookie,
+                          referer = this.url,
+                        )
+                      onDownloadEnqueued("Downloading ${item.fileName}…")
+                    }
                   }
                 }
                 webChromeClient =
@@ -620,6 +729,16 @@ fun SplitWebPane(
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                       progress = newProgress
                       isLoading = newProgress in 1..99
+                    }
+
+                    override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
+                      if (request == null) return
+                      val grantable =
+                        request.resources.filter {
+                          it == android.webkit.PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID ||
+                            it == android.webkit.PermissionRequest.RESOURCE_MIDI_SYSEX
+                        }
+                      if (grantable.isNotEmpty()) request.grant(grantable.toTypedArray()) else request.deny()
                     }
                   }
                 webViewClient =
@@ -635,6 +754,17 @@ fun SplitWebPane(
                       }
                       if (BrowserUrlHelper.isAllowedNavigationScheme(scheme)) return false
                       return true
+                    }
+
+                    override fun shouldInterceptRequest(
+                      view: WebView?,
+                      request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                      return BrowserAdBlocker.interceptIfBlocked(
+                        enabled = adBlockEnabled,
+                        url = request?.url?.toString(),
+                        isMainFrame = request?.isForMainFrame == true,
+                      )
                     }
 
                     override fun onPageFinished(view: WebView?, loadedUrl: String?) {

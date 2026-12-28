@@ -5,17 +5,29 @@ const J = require('./jid');
 const { num, tsOf } = require('./store');
 
 const VIEW_ONCE_WRAPPERS = ['viewOnceMessage', 'viewOnceMessageV2', 'viewOnceMessageV2Extension'];
-const PLAIN_WRAPPERS = ['ephemeralMessage', 'documentWithCaptionMessage', 'editedMessage', 'botInvokeMessage', 'lottieStickerMessage'];
+const PLAIN_WRAPPERS = [
+  'ephemeralMessage',
+  'documentWithCaptionMessage',
+  'editedMessage',
+  'botInvokeMessage',
+  'lottieStickerMessage',
+  'deviceSentMessage',
+  'associatedChildMessage',
+  'groupStatusMessage',
+  'groupStatusMessageV2',
+  'questionMessage',
+];
 
 /** Peel wrapper layers. Returns the real content plus whether it was sent view-once. */
 function unwrap(message) {
   let m = message || {};
   let viewOnce = false;
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 10; i++) {
     const vo = VIEW_ONCE_WRAPPERS.find((k) => m[k]?.message);
     if (vo) { viewOnce = true; m = m[vo].message; continue; }
     const pw = PLAIN_WRAPPERS.find((k) => m[k]?.message);
     if (pw) { m = m[pw].message; continue; }
+    if (m.futureProofMessage?.message) { m = m.futureProofMessage.message; continue; }
     break;
   }
   const media = m.imageMessage || m.videoMessage || m.audioMessage;
@@ -53,7 +65,21 @@ function classify(content, viewOnce) {
   if (content.contactsArrayMessage) return { type: 'contact', contacts: (content.contactsArrayMessage.contacts || []).map((c) => ({ name: c.displayName, vcard: c.vcard })) };
   if (content.reactionMessage) return { type: 'reaction', emoji: content.reactionMessage.text || '', target: content.reactionMessage.key };
   if (content.protocolMessage) return { type: 'protocol', protocol: content.protocolMessage };
-  if (content.pollCreationMessage || content.pollCreationMessageV3) { const p = content.pollCreationMessage || content.pollCreationMessageV3; return { type: 'poll', text: p.name, options: (p.options || []).map((o) => o.optionName) }; }
+  if (content.pollCreationMessage || content.pollCreationMessageV2 || content.pollCreationMessageV3 || content.pollCreationMessageV4) {
+    const p = content.pollCreationMessage || content.pollCreationMessageV2 || content.pollCreationMessageV3 || content.pollCreationMessageV4;
+    return { type: 'poll', text: p.name || '', options: (p.options || []).map((o) => o.optionName) };
+  }
+  if (content.buttonsMessage) return { type: 'text', text: content.buttonsMessage.contentText || content.buttonsMessage.text || '' };
+  if (content.templateMessage?.hydratedTemplate) {
+    const h = content.templateMessage.hydratedTemplate;
+    return { type: 'text', text: h.hydratedContentText || h.hydratedTitleText || '' };
+  }
+  if (content.listMessage) return { type: 'text', text: content.listMessage.description || content.listMessage.title || '' };
+  if (content.interactiveMessage?.body?.text) return { type: 'text', text: content.interactiveMessage.body.text };
+  if (content.eventMessage?.name) return { type: 'text', text: content.eventMessage.name };
+  if (content.buttonsResponseMessage) return { type: 'text', text: content.buttonsResponseMessage.selectedDisplayText || content.buttonsResponseMessage.selectedButtonId || '' };
+  if (content.listResponseMessage) return { type: 'text', text: content.listResponseMessage.title || '' };
+  if (content.templateButtonReplyMessage) return { type: 'text', text: content.templateButtonReplyMessage.selectedDisplayText || '' };
   const first = Object.keys(content).find((k) => k !== 'messageContextInfo');
   return { type: 'unknown', kind: first || null };
 }

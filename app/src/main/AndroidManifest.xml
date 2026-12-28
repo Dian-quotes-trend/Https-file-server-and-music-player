@@ -23,6 +23,7 @@
     <!-- Android 14+ full-screen Server Hub alerts & exact recurring reminder alarms -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <!-- Optional overlay permission for instant cross-app shake launch of Server Hub -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -277,6 +278,18 @@
         <!-- Recurring FSI Reminder & Notification Action Receiver -->
         <receiver
             android:name=".FsiAlarmReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!-- Incoming WhatsApp notification Direct Reply / Mark Read receiver -->
+        <receiver
+            android:name=".lanfilebox.whatsapp.WhatsAppNotificationActionReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <!-- Embedded browser download notification cancel receiver -->
+        <receiver
+            android:name=".lanfilebox.hub.BrowserDownloadActionReceiver"
             android:enabled="true"
             android:exported="false" />
 

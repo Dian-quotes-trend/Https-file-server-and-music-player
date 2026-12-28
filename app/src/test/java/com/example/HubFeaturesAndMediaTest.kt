@@ -218,11 +218,11 @@ class ServerHub2mAndRoutingUiTest {
     composeTestRule.onNodeWithTag("hub_interval_chip_2m").assertIsSelected()
     composeTestRule.onNodeWithTag("hub_snooze_button").assertTextContains("(2m)", substring = true)
 
-    // Browse Files opens the embedded WebView pane inside ServerHubActivity
+    // Browse Files opens the native ServerHubFilesScreen inside ServerHubActivity
     composeTestRule.onNodeWithTag("hub_action_browse_files").performScrollTo().performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("hub_back_to_native_button").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("hub_back_to_native_button").performClick()
+    composeTestRule.onNodeWithTag("hub_files_back").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("hub_files_back").performClick()
     composeTestRule.waitForIdle()
 
     // Back to Hub preserves the activity and Hub controls remain active

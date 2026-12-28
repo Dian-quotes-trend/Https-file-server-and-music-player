@@ -10,7 +10,7 @@ const media = require('./media');
 const { Webhook } = require('./webhook');
 
 const { UserError } = J;
-const EVENTS = ['message', 'status', 'status-deleted', 'reaction', 'message-status', 'message-deleted', 'message-edited', 'open', 'close', 'logged-out', 'pairing-error', 'contacts-synced', 'history'];
+const EVENTS = ['message', 'status', 'status-deleted', 'reaction', 'message-status', 'message-deleted', 'message-edited', 'open', 'close', 'logged-out', 'pairing-error', 'contacts-synced', 'contacts-updated', 'history'];
 const digest = (s) => crypto.createHash('sha256').update(String(s)).digest();
 
 function createServer({ wa, cfg, apiKey, log = console.log }) {
@@ -125,9 +125,14 @@ function createServer({ wa, cfg, apiKey, log = console.log }) {
     return { handled: true, ext };
   });
   route('GET', '/v1/events', ({ req, res }) => {
+    try {
+      req.socket?.setNoDelay?.(true);
+      req.socket?.setKeepAlive?.(true, 15_000);
+      res.socket?.setNoDelay?.(true);
+    } catch {}
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
     if (typeof res.flushHeaders === 'function') res.flushHeaders();
-    try { res.write(`event: ready\ndata: ${JSON.stringify(wa.status())}\n\n`); } catch { return { handled: true }; }
+    try { res.write(`: connected\n\nevent: ready\ndata: ${JSON.stringify(wa.status())}\n\n`); } catch { return { handled: true }; }
     sse.add(res);
     let cleaned = false;
     const cleanup = () => {
@@ -143,7 +148,8 @@ function createServer({ wa, cfg, apiKey, log = console.log }) {
       } catch {
         cleanup();
       }
-    }, 20_000);
+    }, 15_000);
+    beat.unref?.();
     req.on('close', cleanup);
     res.on('close', cleanup);
     res.on('error', cleanup);

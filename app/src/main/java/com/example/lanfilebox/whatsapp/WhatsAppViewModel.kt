@@ -298,15 +298,22 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
   }
 
   private fun updateLiveFallbackPolling(b: WhatsAppBridgeState) {
+    val now = System.currentTimeMillis()
+    val sseStale = !b.sseConnected || (b.sseLastPingMs > 0L && now - b.sseLastPingMs > 50_000L)
+    if (b.runtimeAvailable && b.engineState == "running" && b.connectionState == "open" && sseStale && b.sseConnected) {
+      WhatsAppApiClient.reconnectSse(appContext)
+    }
     val shouldFallbackPoll =
-      b.runtimeAvailable && b.engineState == "running" && b.connectionState == "open" && !b.sseConnected
+      b.runtimeAvailable && b.engineState == "running" && b.connectionState == "open" && sseStale
     if (shouldFallbackPoll && liveFallbackPollJob == null) {
       liveFallbackPollJob =
         viewModelScope.launch {
           while (true) {
             delay(4_000L)
             val snap = WhatsAppApiClient.state.value
-            if (!snap.runtimeAvailable || snap.engineState != "running" || snap.connectionState != "open" || snap.sseConnected) {
+            val loopNow = System.currentTimeMillis()
+            val stillStale = !snap.sseConnected || (snap.sseLastPingMs > 0L && loopNow - snap.sseLastPingMs > 50_000L)
+            if (!snap.runtimeAvailable || snap.engineState != "running" || snap.connectionState != "open" || !stillStale) {
               break
             }
             withContext(Dispatchers.IO) {
@@ -663,6 +670,8 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun openChat(jid: String, title: String) {
+    WhatsAppNotificationHelper.setActiveChat(jid)
+    WhatsAppNotificationHelper.clearChat(appContext, jid)
     _uiState.update { cur ->
       cur.copy(
         activeChatJid = jid,
@@ -705,6 +714,7 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
   }
 
   fun closeChat() {
+    WhatsAppNotificationHelper.setActiveChat(null)
     _uiState.update { it.copy(activeChatJid = null, activeChatTitle = "", messages = emptyList(), replyingTo = null) }
   }
 

@@ -16,6 +16,7 @@ import com.example.lanfilebox.hub.FaviconCache
 import com.example.lanfilebox.whatsapp.WhatsAppOfflineStore
 import com.example.ui.hub.BrowserSuggestion
 import com.example.ui.hub.buildBrowserSuggestions
+import com.example.ui.hub.parseSubtitles
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.ServerSocket
@@ -714,5 +715,59 @@ class AllNewFeaturesTest {
     assertEquals("T", FaviconCache.monogramForUrl("https://tiktok.com/@user"))
     assertEquals("", FaviconCache.hostFromUrl(""))
     assertEquals("W", FaviconCache.monogramForUrl(null))
+  }
+
+  @Test
+  fun parseSubtitles_parsesSrtAndWebVttCuesCleanly() {
+    val srt =
+      """
+      1
+      00:00:01,500 --> 00:00:04,250
+      Hello <i>world</i>!
+
+      2
+      00:00:05,000 --> 00:00:08,000
+      Second line
+      continued here
+      """.trimIndent()
+    val srtCues = parseSubtitles(srt)
+    assertEquals(2, srtCues.size)
+    assertEquals(1500L, srtCues[0].startMs)
+    assertEquals(4250L, srtCues[0].endMs)
+    assertEquals("Hello world!", srtCues[0].text)
+    assertTrue(srtCues[1].text.contains("continued here"))
+
+    val vtt =
+      """
+      WEBVTT
+
+      00:10.000 --> 00:12.500
+      Short cue
+      """.trimIndent()
+    val vttCues = parseSubtitles(vtt)
+    assertEquals(1, vttCues.size)
+    assertEquals(10_000L, vttCues[0].startMs)
+    assertEquals(12_500L, vttCues[0].endMs)
+    assertEquals("Short cue", vttCues[0].text)
+  }
+
+  @Test
+  fun downloadUrlToSharedDownloads_routesDataAndPlainHttpAndBlocksInternalSchemes() {
+    val b64 = android.util.Base64.encodeToString("plain-data".toByteArray(), android.util.Base64.NO_WRAP)
+    val dataRes =
+      BrowserPreferences.downloadUrlToSharedDownloads(
+        url = "data:text/plain;base64,$b64",
+        rootDir = tempRoot,
+        contentDisposition = "attachment; filename=\"note.txt\"",
+      )
+    assertTrue(dataRes.ok)
+    assertEquals("plain-data", dataRes.file?.readText())
+
+    val blockedFile =
+      BrowserPreferences.downloadUrlToSharedDownloads(
+        url = "file:///etc/passwd",
+        rootDir = tempRoot,
+      )
+    assertFalse(blockedFile.ok)
   }
 }

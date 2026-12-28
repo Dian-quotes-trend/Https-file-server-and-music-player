@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Nightlight
 import androidx.compose.material.icons.outlined.QrCode2
@@ -276,12 +277,18 @@ fun HubQrCodeDialog(
 fun HubClientsHistoryDialog(
   activeConnections: Int,
   clients: List<ConnectedClientEntry>,
+  blockedIps: Set<String> = emptySet(),
+  onToggleBlockIp: (ip: String, shouldBlock: Boolean) -> Unit = { _, _ -> },
   onClearHistory: () -> Unit,
   onDismiss: () -> Unit,
 ) {
   val nowMs = System.currentTimeMillis()
   val lanClients = remember(clients) { clients.filter { !it.isLoopback } }
   val localClients = remember(clients) { clients.filter { it.isLoopback } }
+  val historyIpSet = remember(clients) { clients.map { it.ip.lowercase() }.toSet() }
+  val extraBlockedIps = remember(blockedIps, historyIpSet) {
+    blockedIps.filterNot { it.lowercase() in historyIpSet }.sorted()
+  }
   val activeLanCount =
     remember(lanClients, nowMs) {
       lanClients.count { it.isActiveAt(nowMs, ServerRuntimeBus.ACTIVE_CLIENT_WINDOW_MS) }
@@ -347,7 +354,7 @@ fun HubClientsHistoryDialog(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
-        if (clients.isEmpty()) {
+        if (clients.isEmpty() && extraBlockedIps.isEmpty()) {
           Column(
             modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -386,7 +393,52 @@ fun HubClientsHistoryDialog(
                 )
               }
               items(lanClients, key = { it.ip }) { entry ->
-                ClientHistoryRow(entry = entry, nowMs = nowMs)
+                val isBlocked = entry.ip.lowercase() in blockedIps
+                ClientHistoryRow(
+                  entry = entry,
+                  nowMs = nowMs,
+                  isBlocked = isBlocked,
+                  onToggleBlock = { onToggleBlockIp(entry.ip, !isBlocked) },
+                )
+              }
+            }
+            if (extraBlockedIps.isNotEmpty()) {
+              item {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                  text = "BLOCKED LAN IPS (${extraBlockedIps.size})",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.error,
+                )
+              }
+              items(extraBlockedIps, key = { "blocked_$it" }) { blockedIp ->
+                Surface(
+                  modifier = Modifier.fillMaxWidth(),
+                  shape = RoundedCornerShape(12.dp),
+                  color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                ) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    Text(
+                      text = blockedIp,
+                      style = MaterialTheme.typography.bodySmall,
+                      fontFamily = FontFamily.Monospace,
+                      fontWeight = FontWeight.SemiBold,
+                      color = MaterialTheme.colorScheme.error,
+                      modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                      onClick = { onToggleBlockIp(blockedIp, false) },
+                      modifier = Modifier.heightIn(min = 48.dp).testTag("hub_client_block_$blockedIp"),
+                    ) {
+                      Text(stringResource(R.string.action_unblock_ip))
+                    }
+                  }
+                }
               }
             }
             if (localClients.isNotEmpty()) {
@@ -399,7 +451,12 @@ fun HubClientsHistoryDialog(
                 )
               }
               items(localClients, key = { "local_${it.ip}" }) { entry ->
-                ClientHistoryRow(entry = entry, nowMs = nowMs)
+                ClientHistoryRow(
+                  entry = entry,
+                  nowMs = nowMs,
+                  isBlocked = false,
+                  onToggleBlock = null,
+                )
               }
             }
           }
@@ -437,18 +494,28 @@ fun HubClientsHistoryDialog(
 }
 
 @Composable
-private fun ClientHistoryRow(entry: ConnectedClientEntry, nowMs: Long) {
+private fun ClientHistoryRow(
+  entry: ConnectedClientEntry,
+  nowMs: Long,
+  isBlocked: Boolean = false,
+  onToggleBlock: (() -> Unit)? = null,
+) {
   val isActive = entry.isActiveAt(nowMs, ServerRuntimeBus.ACTIVE_CLIENT_WINDOW_MS)
   Surface(
     modifier = Modifier.fillMaxWidth(),
     shape = RoundedCornerShape(12.dp),
-    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    color =
+      if (isBlocked) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f)
+      else MaterialTheme.colorScheme.surfaceContainerHigh,
     border =
       BorderStroke(
         width = 1.dp,
         color =
-          if (isActive && !entry.isLoopback) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-          else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+          when {
+            isBlocked -> MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+            isActive && !entry.isLoopback -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+          },
       ),
   ) {
     Column(
@@ -471,6 +538,7 @@ private fun ClientHistoryRow(entry: ConnectedClientEntry, nowMs: Long) {
                 .clip(CircleShape)
                 .background(
                   when {
+                    isBlocked -> MaterialTheme.colorScheme.error
                     entry.isLoopback -> MaterialTheme.colorScheme.onSurfaceVariant
                     isActive -> MaterialTheme.colorScheme.tertiary
                     else -> MaterialTheme.colorScheme.outline
@@ -485,6 +553,20 @@ private fun ClientHistoryRow(entry: ConnectedClientEntry, nowMs: Long) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
+          if (isBlocked) {
+            Surface(
+              shape = RoundedCornerShape(6.dp),
+              color = MaterialTheme.colorScheme.error,
+            ) {
+              Text(
+                text = "BLOCKED",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onError,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+              )
+            }
+          }
         }
         Text(
           text = formatRelativeSeen(entry.lastSeenMs, nowMs),
@@ -495,12 +577,13 @@ private fun ClientHistoryRow(entry: ConnectedClientEntry, nowMs: Long) {
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(
           text = entry.ip,
           style = MaterialTheme.typography.bodySmall,
           fontFamily = FontFamily.Monospace,
-          color = MaterialTheme.colorScheme.primary,
+          color = if (isBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
         )
         Text(
           text = "${entry.requestCount} req • ${DeviceStats.formatBytes(entry.bytesServed)}",
@@ -508,13 +591,32 @@ private fun ClientHistoryRow(entry: ConnectedClientEntry, nowMs: Long) {
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
-      Text(
-        text = entry.lastPath,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Text(
+          text = entry.lastPath,
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        if (!entry.isLoopback && onToggleBlock != null) {
+          Spacer(modifier = Modifier.width(8.dp))
+          OutlinedButton(
+            onClick = onToggleBlock,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("hub_client_block_${entry.ip}"),
+          ) {
+            Text(
+              text = stringResource(if (isBlocked) R.string.action_unblock_ip else R.string.action_block_ip),
+              color = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+          }
+        }
+      }
     }
   }
 }
@@ -867,6 +969,8 @@ private fun TimeStepperBox(
 fun HubPinPromptDialog(
   actionLabel: String,
   errorMessage: String?,
+  canUseBiometric: Boolean = false,
+  onUseBiometric: () -> Unit = {},
   onVerify: (String) -> Unit,
   onDismiss: () -> Unit,
 ) {
@@ -976,6 +1080,22 @@ fun HubPinPromptDialog(
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.testTag("hub_pin_error_text"),
           )
+        }
+
+        if (canUseBiometric) {
+          OutlinedButton(
+            onClick = onUseBiometric,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("hub_pin_biometric_button"),
+            shape = RoundedCornerShape(12.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Fingerprint,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(stringResource(R.string.action_unlock_biometric))
+          }
         }
 
         Row(

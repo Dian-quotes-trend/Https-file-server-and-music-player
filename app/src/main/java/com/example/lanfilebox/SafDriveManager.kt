@@ -250,6 +250,27 @@ object SafDriveManager {
     }
   }
 
+  /**
+   * Verify whether a persisted SAF tree URI is currently backed by a mounted, reachable provider.
+   * Returns false when the removable USB/SD drive is physically detached without revoking the grant.
+   */
+  fun isTreeUriReachable(context: Context, treeUri: Uri): Boolean {
+    return runCatching {
+      val cr = context.applicationContext.contentResolver
+      val rootDocId = DocumentsContract.getTreeDocumentId(treeUri) ?: return@runCatching false
+      val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+      cr.query(
+        rootUri,
+        arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+        null,
+        null,
+        null,
+      )?.use { cursor ->
+        cursor.moveToFirst()
+      } ?: false
+    }.getOrDefault(false)
+  }
+
   fun revokeGrant(context: Context, driveId: String) {
     val appCtx = context.applicationContext
     val remaining = ArrayList<SafDriveGrant>()
@@ -447,6 +468,183 @@ object SafDriveManager {
       .put("accessSource", "saf")
       .put("items", arr)
       .toString()
+  }
+
+  fun toFileEntry(entry: SafDocEntry): StorageOperations.FileEntry {
+    val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+    val modLabel =
+      if (entry.lastModifiedMs > 0L) dateFormat.format(Date(entry.lastModifiedMs)) else "-"
+    val kind = if (entry.isDirectory) "folder" else classifyKind(entry.name, entry.mimeType)
+    return StorageOperations.FileEntry(
+      name = entry.name,
+      path = entry.relPath,
+      isDirectory = entry.isDirectory,
+      size = if (entry.isDirectory) 0L else entry.sizeBytes,
+      modified = modLabel,
+      kind = kind,
+      hasThumb = !entry.isDirectory && (kind == "image" || kind == "video"),
+    )
+  }
+
+  fun resolveFileEntry(
+    context: Context,
+    treeUri: Uri,
+    relPathRaw: String,
+  ): StorageOperations.FileEntry? {
+    val doc = resolveDocument(context, treeUri, relPathRaw) ?: return null
+    return toFileEntry(doc)
+  }
+
+  fun listFileEntries(
+    context: Context,
+    treeUri: Uri,
+    relPathRaw: String,
+    query: String = "",
+    dirsOnly: Boolean = false,
+    maxDepth: Int = 5,
+    maxResults: Int = 250,
+  ): List<StorageOperations.FileEntry> {
+    val cleanRel = normalizeRelPath(relPathRaw)
+    val startDir = resolveDocument(context, treeUri, cleanRel) ?: return emptyList()
+    if (!startDir.isDirectory) return emptyList()
+    val q = query.trim().lowercase(Locale.US)
+    if (q.isEmpty()) {
+      val prefix = if (startDir.relPath == "/") "" else startDir.relPath
+      return listChildren(context, treeUri, startDir.docId, prefix)
+        .filter { !dirsOnly || it.isDirectory }
+        .sortedWith(compareByDescending<SafDocEntry> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) })
+        .map { toFileEntry(it) }
+    }
+    val matches = ArrayList<SafDocEntry>()
+    fun walk(dir: SafDocEntry, depth: Int) {
+      if (depth > maxDepth || matches.size >= maxResults) return
+      val prefix = if (dir.relPath == "/") "" else dir.relPath
+      val children = listChildren(context, treeUri, dir.docId, prefix)
+      for (child in children) {
+        if (matches.size >= maxResults) return
+        if ((!dirsOnly || child.isDirectory) && child.name.lowercase(Locale.US).contains(q)) {
+          matches.add(child)
+        }
+        if (child.isDirectory && depth < maxDepth) {
+          walk(child, depth + 1)
+        }
+      }
+    }
+    walk(startDir, 0)
+    matches.sortWith(compareByDescending<SafDocEntry> { it.isDirectory }.thenBy { it.relPath.lowercase(Locale.US) })
+    return matches.map { toFileEntry(it) }
+  }
+
+  fun copySafDocToCacheFile(
+    context: Context,
+    treeUri: Uri,
+    relPath: String,
+    maxBytes: Long = 256L * 1024L * 1024L,
+  ): File? {
+    val doc = resolveDocument(context, treeUri, relPath) ?: return null
+    if (doc.isDirectory) return null
+    if (maxBytes > 0L && doc.sizeBytes > maxBytes) return null
+    val cacheRoot = File(context.cacheDir, "saf_preview_cache").apply { mkdirs() }
+    val safeName = sanitizeFileName(doc.name).ifBlank { "preview.bin" }
+    val key = "${treeUri.toString().hashCode()}_${relPath.hashCode()}_${doc.lastModifiedMs}_${doc.sizeBytes}_$safeName"
+    val target = File(cacheRoot, key.replace(Regex("[^a-zA-Z0-9._-]"), "_"))
+    if (target.exists() && target.length() == doc.sizeBytes && doc.sizeBytes > 0L) {
+      return target
+    }
+    return runCatching {
+      context.contentResolver.openInputStream(doc.docUri)?.use { input ->
+        FileOutputStream(target).use { output ->
+          val buf = ByteArray(BUFFER_SIZE)
+          var total = 0L
+          var n: Int
+          while (input.read(buf).also { n = it } > 0) {
+            total += n
+            if (maxBytes > 0L && total > maxBytes) {
+              throw IllegalStateException("File too large for cache staging")
+            }
+            output.write(buf, 0, n)
+          }
+          output.flush()
+        }
+      } ?: return null
+      target
+    }.onFailure {
+      target.delete()
+    }.getOrNull()
+  }
+
+  fun analyzeBreakdown(
+    context: Context,
+    treeUri: Uri,
+    relPathRaw: String = "/",
+    rootLabel: String = "External Drive",
+    volumeFreeBytes: Long = 0L,
+    volumeTotalBytes: Long = 0L,
+    maxDepth: Int = 8,
+    maxFiles: Int = 10_000,
+  ): StorageBreakdownSnapshot {
+    val bytesByCategory = LongArray(StorageFileCategory.entries.size)
+    val countByCategory = IntArray(StorageFileCategory.entries.size)
+    var totalFiles = 0
+    var truncated = false
+
+    val cleanRel = normalizeRelPath(relPathRaw)
+    val startDir = resolveDocument(context, treeUri, cleanRel)
+    if (startDir != null && startDir.isDirectory) {
+      val queue = java.util.ArrayDeque<Pair<SafDocEntry, Int>>()
+      queue.add(startDir to 0)
+      while (queue.isNotEmpty() && !truncated) {
+        val (dir, depth) = queue.removeFirst()
+        val prefix = if (dir.relPath == "/") "" else dir.relPath
+        val children = listChildren(context, treeUri, dir.docId, prefix)
+        for (child in children) {
+          if (child.isDirectory) {
+            if (depth < maxDepth) {
+              queue.add(child to (depth + 1))
+            } else {
+              truncated = true
+            }
+          } else {
+            if (totalFiles >= maxFiles) {
+              truncated = true
+              break
+            }
+            val cat = StorageBreakdownAnalyzer.classifyFileName(child.name)
+            bytesByCategory[cat.ordinal] += child.sizeBytes.coerceAtLeast(0L)
+            countByCategory[cat.ordinal] += 1
+            totalFiles++
+          }
+        }
+      }
+    }
+
+    val totalScanned = bytesByCategory.sum()
+    val categories =
+      StorageFileCategory.entries.map { cat ->
+        val bytes = bytesByCategory[cat.ordinal]
+        val count = countByCategory[cat.ordinal]
+        val pct =
+          if (totalScanned > 0L) ((bytes.toDouble() / totalScanned.toDouble()) * 100.0).toFloat()
+          else 0f
+        StorageCategoryUsage(
+          category = cat,
+          bytes = bytes,
+          fileCount = count,
+          percentOfScanned = pct,
+        )
+      }
+
+    return StorageBreakdownSnapshot(
+      rootPath = cleanRel,
+      rootLabel = rootLabel,
+      categories = categories,
+      totalScannedBytes = totalScanned,
+      totalFileCount = totalFiles,
+      volumeFreeBytes = volumeFreeBytes,
+      volumeTotalBytes = volumeTotalBytes,
+      truncated = truncated,
+      scannedAtMs = System.currentTimeMillis(),
+    )
   }
 
   fun galleryEntriesPayloadJson(
@@ -1339,7 +1537,7 @@ object SafDriveManager {
     }
   }
 
-  private fun listChildren(
+  internal fun listChildren(
     context: Context,
     treeUri: Uri,
     parentDocId: String,

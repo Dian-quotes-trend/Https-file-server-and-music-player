@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets
 import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -87,7 +88,11 @@ object WhatsAppApiClient {
   private val _state = MutableStateFlow(WhatsAppBridgeState())
   val state: StateFlow<WhatsAppBridgeState> = _state.asStateFlow()
 
-  private val _liveEvents = MutableSharedFlow<WhatsAppEventItem>(extraBufferCapacity = 64)
+  private val _liveEvents =
+    MutableSharedFlow<WhatsAppEventItem>(
+      extraBufferCapacity = 256,
+      onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
   val liveEvents: SharedFlow<WhatsAppEventItem> = _liveEvents.asSharedFlow()
 
   private val eventLock = Any()
@@ -621,7 +626,7 @@ object WhatsAppApiClient {
                 conn = (URL(url).openConnection() as HttpURLConnection).apply {
                   requestMethod = "GET"
                   connectTimeout = CONNECT_TIMEOUT_MS
-                  readTimeout = 45_000 // Server pings every 20s; 45s silence catches half-open loopback sockets
+                  readTimeout = 38_000 // Server pings every 15s; 38s silence catches half-open loopback sockets
                   useCaches = false
                   setRequestProperty("Accept", "text/event-stream")
                   setRequestProperty("Cache-Control", "no-cache")
@@ -687,7 +692,7 @@ object WhatsAppApiClient {
                 } catch (_: InterruptedException) {
                   break
                 }
-                backoffMs = (backoffMs * 2L).coerceAtMost(10_000L)
+                backoffMs = (backoffMs * 2L).coerceAtMost(5_000L)
               }
             }
           } finally {
@@ -729,6 +734,20 @@ object WhatsAppApiClient {
     }
     _liveEvents.tryEmit(item)
     when (eventName) {
+      "message", "message-edited", "message-deleted", "reaction", "message-status", "status" -> {
+        updateEngineState { cur ->
+          val promotedConn =
+            if (cur.connectionState == "idle" || cur.connectionState == "closed" || cur.connectionState == "connecting") {
+              "open"
+            } else {
+              cur.connectionState
+            }
+          cur.copy(
+            engineState = if (cur.engineState == "stopped") cur.engineState else "running",
+            connectionState = promotedConn,
+          )
+        }
+      }
       "ready", "open" -> {
         runCatching {
           val obj = JSONObject(dataJson)

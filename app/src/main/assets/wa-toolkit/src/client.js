@@ -25,7 +25,12 @@ const withTimeout = (p, ms, label) => {
 };
 const RECEIPT = { 0: 'error', 1: 'pending', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'played', ERROR: 'error', PENDING: 'pending', SERVER_ACK: 'sent', DELIVERY_ACK: 'delivered', READ: 'read', PLAYED: 'played' };
 const FRESH_APPEND_S = 1800;  // allow live messages arriving as 'append' after sleep/reconnect (30 min)
+const LIVE_APPEND_EMIT_S = 24 * 3600; // still push incoming 'append' messages within 24h so UI never misses them
 const CONTACT_RESYNC_MS = 24 * 3600 * 1000;
+const WATCHDOG_INTERVAL_MS = 25_000;
+const WATCHDOG_IDLE_PING_MS = 35_000;
+const CONNECT_STUCK_MS = 55_000;
+const CLOSED_STUCK_MS = 45_000;
 
 async function loadBaileys() {
   let mod;
@@ -68,6 +73,11 @@ class WhatsApp extends EventEmitter {
     this.chain = Promise.resolve();
     this.timers = new Set();
     this._reconnectTimer = null;
+    this._watchdogTimer = null;
+    this._lastEventAt = 0;
+    this._connectingSince = 0;
+    this._closedSince = 0;
+    this._watchdogFailCount = 0;
     this._authDirGen = 0;
     this._lastError = null;
     this._lastPhase = 'idle';
@@ -197,6 +207,10 @@ class WhatsApp extends EventEmitter {
     this._retried405 = false;
     this._retried405Count = 0;
     this._skipVersionSource = null;
+    this._closedSince = 0;
+    this._connectingSince = 0;
+    this._watchdogFailCount = 0;
+    this._lastEventAt = Date.now();
     this._startWatchdog();
     await this._connect();
   }
@@ -205,6 +219,7 @@ class WhatsApp extends EventEmitter {
     this.stopped = true;
     this.connecting = false;
     this._clearReconnectTimer();
+    this._watchdogTimer = null;
     for (const t of this.timers) { clearTimeout(t); clearInterval(t); }
     this.timers.clear();
     if (this.sock) { this.intentional.add(this.sock); try { this.sock.end(undefined); } catch {} }
@@ -212,6 +227,9 @@ class WhatsApp extends EventEmitter {
     this.qr = null;
     this.pairing = null;
     this._pairedFor = null;
+    this._connectingSince = 0;
+    this._closedSince = 0;
+    this._watchdogFailCount = 0;
     this.state = 'idle';
     this.store?.flush();
   }
@@ -300,6 +318,8 @@ class WhatsApp extends EventEmitter {
   async _connect() {
     if (this.connecting || this.stopped) return;
     this.connecting = true;
+    this._connectingSince = Date.now();
+    this._closedSince = 0;
     let phase = 'auth_state_load';
     try {
       this._clearReconnectTimer();
@@ -332,7 +352,7 @@ class WhatsApp extends EventEmitter {
         markOnlineOnConnect: false,            // keeps push notifications flowing to your phone
         syncFullHistory: desktop,
         generateHighQualityLinkPreview: false,
-        keepAliveIntervalMs: 25_000,
+        keepAliveIntervalMs: 15_000,
         connectTimeoutMs: 60_000,
         defaultQueryTimeoutMs: 60_000,
         retryRequestDelayMs: 500,
@@ -342,6 +362,7 @@ class WhatsApp extends EventEmitter {
       phase = 'event_bind';
       this._lastPhase = phase;
       this.sock = sock;
+      this._lastEventAt = Date.now();
       this._bind(sock, state, saveCreds, authGen);
       this._lastPhase = 'awaiting_socket_events';
       const browserLabel = Array.isArray(browser) ? browser.join('/') : 'default';
@@ -365,8 +386,30 @@ class WhatsApp extends EventEmitter {
   }
 
   _bind(sock, state, saveCreds, authGen) {
-    const live = (fn) => (...a) => { if (sock === this.sock && !this.stopped) return fn(...a); };
+    const touch = () => { this._lastEventAt = Date.now(); this._watchdogFailCount = 0; };
+    const live = (fn) => (...a) => {
+      if (sock === this.sock && !this.stopped) {
+        touch();
+        return fn(...a);
+      }
+    };
     const guard = (fn) => live((...a) => { try { const r = fn(...a); if (r && r.catch) r.catch((e) => this.log('!', `handler error: ${e.message}`)); } catch (e) { this.log('!', `handler error: ${e.message}`); } });
+    // Track low-level WebSocket frames so we know immediately when traffic stops or the socket closes.
+    try {
+      const ws = sock.ws;
+      if (ws && typeof ws.on === 'function') {
+        ws.on('message', () => { if (sock === this.sock && !this.stopped) touch(); });
+        ws.on('pong', () => { if (sock === this.sock && !this.stopped) touch(); });
+        ws.on('close', () => {
+          if (sock !== this.sock || this.stopped || this.intentional.has(sock)) return;
+          if (this.state === 'open') {
+            this._closedSince = Date.now();
+            this._setState('closed');
+            this._scheduleReconnect(false);
+          }
+        });
+      }
+    } catch {}
     sock.ev.on('creds.update', live(async () => {
       if (this.intentional.has(sock) || authGen !== this._authDirGen) return;
       try { await saveCreds(); } catch (e) { this.log('!', `could not save credentials: ${e.message}`); }
@@ -377,7 +420,10 @@ class WhatsApp extends EventEmitter {
     sock.ev.on('lid-mapping.update', guard((m) => this._lidMap(m)));
     sock.ev.on('messaging-history.set', guard((h) => this._history(h)));
     sock.ev.on('chats.upsert', guard((cs) => { for (const c of cs || []) this.store.noteChat(c.id, { lastMessageAt: Number(c.conversationTimestamp) || 0 }); }));
-    sock.ev.on('messages.upsert', live((u) => { this.chain = this.chain.then(() => this._upsert(u)).catch((e) => this.log('!', `message handler: ${e.message}`)); }));
+    sock.ev.on('messages.upsert', live((u) => {
+      if (!u || !Array.isArray(u.messages)) return;
+      this.chain = this.chain.then(() => this._upsert(u)).catch((e) => this.log('!', `message handler: ${e.message}`));
+    }));
     sock.ev.on('messages.update', guard((u) => this._receipts(u)));
     sock.ev.on('messages.reaction', guard((r) => this._reactionEvents(r)));
   }
@@ -385,6 +431,8 @@ class WhatsApp extends EventEmitter {
   async _onConnection(sock, state, u) {
     if (u.qr) {
       this._autoRecover401Count = 0;
+      this._connectingSince = 0;
+      this._closedSince = 0;
       this.qr = u.qr; this._setState('qr');
       this._lastPhase = 'qr_ready';
       this._recordDiag('qr_ready', 'QR available (payload omitted)');
@@ -397,6 +445,7 @@ class WhatsApp extends EventEmitter {
     if (u.connection === 'open') {
       this._clearReconnectTimer();
       this.attempt = 0; this.qr = null; this.pairing = null; this._pairedFor = null; this.openedAt = Date.now();
+      this._connectingSince = 0; this._closedSince = 0; this._watchdogFailCount = 0; this._lastEventAt = Date.now();
       this._retried405 = false; this._retried405Count = 0; this._skipVersionSource = null; this._autoRecover401Count = 0;
       this._lastError = null; this._initError = null; this._lastDisconnect = null;
       this._lastPhase = 'open';
@@ -431,6 +480,8 @@ class WhatsApp extends EventEmitter {
       this.qr = null;
       this.pairing = null;
       this._pairedFor = null;
+      this._connectingSince = 0;
+      this._closedSince = Date.now();
       this._lastPhase = 'closed';
       const reasonName = this._disconnectReasonName(code);
       if (code === R.loggedOut) {
@@ -618,23 +669,100 @@ class WhatsApp extends EventEmitter {
     this._setState('logged_out');
   }
 
+  _forceReconnect(reason, err = null) {
+    const sock = this.sock;
+    this._lastError = reason;
+    this._lastDisconnect = {
+      code: null,
+      reason: 'WATCHDOG_TIMEOUT',
+      errName: err?.name || null,
+      errCode: err?.code || null,
+      message: reason,
+      data: null,
+      fatal: false,
+      retryingFallback: true,
+      at: Date.now(),
+    };
+    this._recordDiag('close', reason);
+    this.log('!', reason);
+    if (sock) {
+      this.intentional.add(sock);
+      try { sock.end(undefined); } catch {}
+    }
+    this.sock = null;
+    this.qr = null;
+    this.pairing = null;
+    this._pairedFor = null;
+    this.connecting = false;
+    this._connectingSince = 0;
+    this._closedSince = Date.now();
+    this._watchdogFailCount = 0;
+    this._setState('closed');
+    this._scheduleReconnect(true);
+  }
+
   _startWatchdog() {
-    // Catches a connection that looks open but is dead: ping every 3 minutes, reconnect if it can't answer.
+    if (this._watchdogTimer) {
+      clearInterval(this._watchdogTimer);
+      this.timers.delete(this._watchdogTimer);
+      this._watchdogTimer = null;
+    }
+    // Keeps the socket live: checks every 25s, catches idle/stuck/closed states and dead open sockets.
     const t = setInterval(async () => {
-      if (this.state !== 'open' || !this.sock) return;
-      const sock = this.sock;
-      try { await withTimeout(sock.sendPresenceUpdate('unavailable'), 12_000, 'health check'); }
-      catch (e) {
-        this.log('!', `connection looks dead (${e.message}) — reconnecting`);
-        this._lastError = `Watchdog closed dead connection: ${e.message}`;
-        this._lastDisconnect = { code: null, reason: 'WATCHDOG_TIMEOUT', errName: e?.name || null, errCode: e?.code || null, message: this._lastError, data: null, fatal: false, retryingFallback: false, at: Date.now() };
-        this._recordDiag('close', this._lastError);
-        this.intentional.add(sock); try { sock.end(undefined); } catch {}
-        this.sock = null; this.qr = null; this.pairing = null; this._pairedFor = null;
-        this._setState('closed'); this._scheduleReconnect(true);
+      if (this.stopped) return;
+      const now = Date.now();
+      if (this.state === 'qr' || this.state === 'logged_out') return;
+      if (this.state === 'idle') {
+        if (!this.connecting) this._connect().catch(() => {});
+        return;
       }
-    }, 3 * 60 * 1000);
-    t.unref?.(); this.timers.add(t);
+      if (this.state === 'closed') {
+        if (!this._reconnectTimer && !this.connecting) {
+          const isFatal405 = this._lastDisconnect?.code === 405 && this._lastDisconnect?.fatal;
+          if (!isFatal405 || (this._closedSince && now - this._closedSince >= CLOSED_STUCK_MS)) {
+            this._scheduleReconnect(false);
+          }
+        }
+        return;
+      }
+      if (this.state === 'connecting') {
+        if (this._connectingSince && now - this._connectingSince >= CONNECT_STUCK_MS) {
+          this._forceReconnect(`Connection stuck in connecting for ${Math.round((now - this._connectingSince) / 1000)}s — reconnecting`);
+        }
+        return;
+      }
+      if (this.state !== 'open') return;
+      if (!this.sock) {
+        this._forceReconnect('Socket missing while state was open — reconnecting');
+        return;
+      }
+      const sock = this.sock;
+      const wsReady = sock.ws?.readyState;
+      if (typeof wsReady === 'number' && wsReady > 1) {
+        this._forceReconnect(`WebSocket closed (readyState=${wsReady}) — reconnecting`);
+        return;
+      }
+      if (this._lastEventAt && now - this._lastEventAt < WATCHDOG_IDLE_PING_MS) {
+        this._watchdogFailCount = 0;
+        return;
+      }
+      try {
+        if (sock.ws && typeof sock.ws.ping === 'function' && wsReady === 1) {
+          sock.ws.ping();
+        }
+        await withTimeout(sock.sendPresenceUpdate('unavailable'), 12_000, 'health check');
+        this._watchdogFailCount = 0;
+      } catch (e) {
+        this._watchdogFailCount += 1;
+        this.log('!', `watchdog ping failed (${this._watchdogFailCount}/2): ${e.message}`);
+        if (this._watchdogFailCount >= 2 || (typeof wsReady === 'number' && wsReady > 1)) {
+          this._forceReconnect(`Watchdog closed dead connection: ${e.message}`, e);
+        }
+      }
+    }, WATCHDOG_INTERVAL_MS);
+    t.unref?.();
+    this._watchdogTimer = t;
+    this.timers.add(t);
   }
 
   _need() {
@@ -667,6 +795,8 @@ class WhatsApp extends EventEmitter {
       moduleInfo: this._moduleInfo || null,
       recentDiag: this._diagLog.slice(-15),
       syncDiag: { ...this._syncDiag },
+      lastEventAt: this._lastEventAt || null,
+      wsReadyState: typeof this.sock?.ws?.readyState === 'number' ? this.sock.ws.readyState : null,
     };
   }
 
@@ -770,25 +900,35 @@ class WhatsApp extends EventEmitter {
     const { content } = M.unwrap(raw.message);
     if (content.protocolMessage) return this._protocol(raw, content.protocolMessage);
     if (content.reactionMessage) return this._reaction(raw, content.reactionMessage);
-    if (Object.keys(content).every((k) => ['senderKeyDistributionMessage', 'messageContextInfo'].includes(k))) {
+    const contentKeys = Object.keys(content);
+    if (contentKeys.length === 0) {
+      this._syncDiag.messagesSkipped += 1;
+      this._syncDiag.lastMessageSkipReason = 'empty_after_unwrap';
+      return;
+    }
+    if (contentKeys.every((k) => ['senderKeyDistributionMessage', 'messageContextInfo'].includes(k))) {
       this._syncDiag.messagesSkipped += 1;
       this._syncDiag.lastMessageSkipReason = 'meta_only';
       return;
     }
 
-    const msgAgeS = Date.now() / 1000 - tsOf(raw);
-    const fresh = type === 'notify' || (type === 'append' && msgAgeS <= FRESH_APPEND_S);
-    if (!this.store.addMessage(raw, { incrementUnread: fresh && !raw.key.fromMe })) {
+    const rawTs = tsOf(raw);
+    const missingTs = !rawTs;
+    const msgAgeS = missingTs ? 0 : Math.max(0, Date.now() / 1000 - rawTs);
+    const fresh = type === 'notify' || missingTs || (type === 'append' && msgAgeS <= FRESH_APPEND_S);
+    const shouldEmitLive = fresh || (type === 'append' && msgAgeS <= LIVE_APPEND_EMIT_S);
+    if (!this.store.addMessage(raw, { incrementUnread: shouldEmitLive && !raw.key.fromMe })) {
       this._syncDiag.messagesSkipped += 1;
       this._syncDiag.lastMessageSkipReason = 'duplicate_or_rejected';
       return;                   // duplicate delivery
     }
     this._syncDiag.messagesStored += 1;
     this._syncDiag.lastMessageStoredAt = Date.now();
-    if (!fresh) {
+    if (!shouldEmitLive) {
       this._syncDiag.appendWindowDropped += 1;
       this._syncDiag.lastMessageSkipReason = `stored_silent_append_age_${Math.round(msgAgeS)}s`;
-      return;                                        // history / offline backlog: stored, not announced
+      this.emit('history', { progress: 100, isLatest: true, contacts: 0 });
+      return;                                        // older history backlog: stored & chat list refreshed
     }
     const n0 = M.normalize(raw, this.store, this.own);
     this.emit('message', n0);
@@ -907,11 +1047,18 @@ class WhatsApp extends EventEmitter {
     }
     this._syncDiag.statusesStored += 1;
     this._syncDiag.lastStatusStoredAt = Date.now();
-    if (!opts.fromHistory) {
-      if (M.hasMedia(content) && this.cfg.autoDownloadStatus) { try { await this._download(raw, { status: true, poster: added.poster }); } catch (e) { this.log('!', `status download failed: ${e.message}`); } }
-      if (this.cfg.autoViewStatus && !raw.key.fromMe) await this.viewStatus(raw.key.id, added.poster).catch((e) => this.log('!', `auto-view failed: ${e.message}`));
-    }
     this.emit('status', this.statusView(added));
+    if (!opts.fromHistory) {
+      // Never block this.chain (or incoming personal live messages) on status downloads or read receipts.
+      if (M.hasMedia(content) && this.cfg.autoDownloadStatus) {
+        this._download(raw, { status: true, poster: added.poster })
+          .then(() => this.emit('status', this.statusView(added)))
+          .catch((e) => this.log('!', `status download failed: ${e.message}`));
+      }
+      if (this.cfg.autoViewStatus && !raw.key.fromMe) {
+        this.viewStatus(raw.key.id, added.poster).catch((e) => this.log('!', `auto-view failed: ${e.message}`));
+      }
+    }
   }
 
   statusView(s) {

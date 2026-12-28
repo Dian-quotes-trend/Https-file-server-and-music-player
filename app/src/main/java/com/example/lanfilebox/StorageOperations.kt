@@ -38,6 +38,17 @@ object StorageOperations {
     return if (rel.startsWith("/")) rel else "/$rel"
   }
 
+  fun toFileEntry(rootDir: File, file: File): FileEntry {
+    val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+    return FileEntry(
+      name = file.name,
+      path = toRelativeWebPath(rootDir, file),
+      isDirectory = file.isDirectory,
+      size = if (file.isDirectory) 0L else file.length(),
+      modified = dateFormat.format(Date(file.lastModified())),
+    )
+  }
+
   fun listItemsJson(
     rootDir: File,
     targetDir: File,
