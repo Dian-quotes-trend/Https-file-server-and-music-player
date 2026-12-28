@@ -1,7 +1,10 @@
 package com.example.lanfilebox.hub
 
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Bundle
 import java.net.URLEncoder
 import java.util.Locale
 
@@ -62,12 +65,18 @@ object BrowserUrlHelper {
   private val DANGEROUS_INTENT_DATA_SCHEMES =
     setOf("javascript", "file", "content", "data", "blob", "vbscript")
 
-  private const val DESKTOP_CHROME_UA =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+  private const val FALLBACK_CHROME_VERSION = "131.0.0.0"
 
   private const val FALLBACK_MOBILE_CHROME_UA =
-    "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$FALLBACK_CHROME_VERSION Mobile Safari/537.36"
 
+  private const val CUSTOM_TABS_ACTION = "android.support.customtabs.action.CustomTabsService"
+  private const val EXTRA_CUSTOM_TABS_SESSION = "android.support.customtabs.extra.SESSION"
+  private const val EXTRA_CUSTOM_TABS_TOOLBAR_COLOR = "android.support.customtabs.extra.TOOLBAR_COLOR"
+  private const val EXTRA_CUSTOM_TABS_TITLE_VISIBILITY = "android.support.customtabs.extra.TITLE_VISIBILITY"
+  private const val EXTRA_CUSTOM_TABS_SHARE_STATE = "androidx.browser.customtabs.extra.SHARE_STATE"
+
+  private val CHROME_VERSION_REGEX = Regex("""Chrome/(\d+(?:\.\d+)*)""", RegexOption.IGNORE_CASE)
   private val IPV4_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}(:\d+)?(/.*)?$""")
   private val SCHEME_REGEX = Regex("""^([a-zA-Z][a-zA-Z0-9+.\-]*):""")
   private val DOMAIN_LIKE_REGEX = Regex("""^[a-zA-Z0-9\-]+(\.[a-zA-Z0-9\-]+)+(:\d+)?(/.*)?$""")
@@ -142,8 +151,12 @@ object BrowserUrlHelper {
   }
 
   fun buildModernUserAgent(defaultUa: String?, desktopMode: Boolean): String {
-    if (desktopMode) return DESKTOP_CHROME_UA
     val raw = defaultUa?.trim().orEmpty()
+    if (desktopMode) {
+      val detectedVersion = CHROME_VERSION_REGEX.find(raw)?.groupValues?.getOrNull(1)
+      val version = detectedVersion?.takeIf { it.isNotBlank() } ?: FALLBACK_CHROME_VERSION
+      return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$version Safari/537.36"
+    }
     if (raw.isEmpty()) return FALLBACK_MOBILE_CHROME_UA
     val stripped =
       raw
@@ -157,6 +170,100 @@ object BrowserUrlHelper {
       stripped
     } else {
       FALLBACK_MOBILE_CHROME_UA
+    }
+  }
+
+  fun isTikTokHost(url: String?): Boolean {
+    val host = normalizeSiteHost(url) ?: return false
+    return host == "tiktok.com" || host.endsWith(".tiktok.com")
+  }
+
+  fun isSameSiteHost(urlA: String?, urlB: String?): Boolean {
+    val hostA = normalizeSiteHost(urlA) ?: return false
+    val hostB = normalizeSiteHost(urlB) ?: return false
+    return hostA == hostB
+  }
+
+  fun isSameSiteHostAndPath(urlA: String?, urlB: String?): Boolean {
+    if (!isSameSiteHost(urlA, urlB)) return false
+    val pathA = normalizeSitePath(urlA)
+    val pathB = normalizeSitePath(urlB)
+    return pathA == pathB
+  }
+
+  private fun normalizeSitePath(url: String?): String {
+    val raw = url?.trim().orEmpty()
+    if (raw.isEmpty()) return "/"
+    val path = runCatching { Uri.parse(raw).encodedPath.orEmpty() }.getOrDefault("")
+    val trimmed = path.trimEnd('/')
+    return if (trimmed.isEmpty()) "/" else trimmed.lowercase(Locale.US)
+  }
+
+  private fun normalizeSiteHost(url: String?): String? {
+    val raw = url?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    val host = runCatching { Uri.parse(raw).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+    if (host.isEmpty()) return null
+    return host
+      .removePrefix("www.")
+      .removePrefix("m.")
+      .removePrefix("mobile.")
+      .trimEnd('.')
+      .ifEmpty { null }
+  }
+
+  /**
+   * Builds a zero-dependency Chrome Custom Tab intent using standard Android extras.
+   * Returns null if [url] is not http/https or cannot be parsed.
+   */
+  fun buildCustomTabIntent(
+    context: Context,
+    url: String,
+    toolbarColorArgb: Int,
+  ): Intent? {
+    val trimmed = url.trim()
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
+    if (!isAllowedNavigationScheme(uri.scheme)) return null
+
+    val intent =
+      Intent(Intent.ACTION_VIEW, uri).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        putExtras(
+          Bundle().apply {
+            putBinder(EXTRA_CUSTOM_TABS_SESSION, null)
+          }
+        )
+        putExtra(EXTRA_CUSTOM_TABS_TOOLBAR_COLOR, toolbarColorArgb)
+        putExtra(EXTRA_CUSTOM_TABS_TITLE_VISIBILITY, 1) // SHOW_PAGE_TITLE
+        putExtra(EXTRA_CUSTOM_TABS_SHARE_STATE, 1) // SHARE_STATE_ON
+      }
+
+    val pm = context.packageManager
+    val customTabProvider = resolvePreferredCustomTabPackage(pm, uri)
+    if (customTabProvider != null) {
+      intent.`package` = customTabProvider
+    }
+    return intent
+  }
+
+  private fun resolvePreferredCustomTabPackage(pm: PackageManager, uri: Uri): String? {
+    val viewIntent = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+    val resolvedBrowsers =
+      runCatching { pm.queryIntentActivities(viewIntent, 0) }
+        .getOrDefault(emptyList())
+        .mapNotNull { it.activityInfo?.packageName }
+        .distinct()
+    if (resolvedBrowsers.isEmpty()) return null
+
+    val supported =
+      resolvedBrowsers.filter { pkg ->
+        val serviceIntent = Intent(CUSTOM_TABS_ACTION).setPackage(pkg)
+        runCatching { pm.resolveService(serviceIntent, 0) != null }.getOrDefault(false)
+      }
+    return when {
+      "com.android.chrome" in supported -> "com.android.chrome"
+      supported.isNotEmpty() -> supported.first()
+      else -> null
     }
   }
 
@@ -186,7 +293,8 @@ object BrowserUrlHelper {
           fallbackRaw?.takeIf { fb ->
             val fbScheme = runCatching { Uri.parse(fb).scheme }.getOrNull()
             isAllowedNavigationScheme(fbScheme) &&
-              !fb.equals(currentPageUrl.orEmpty().trim(), ignoreCase = true)
+              !fb.equals(currentPageUrl.orEmpty().trim(), ignoreCase = true) &&
+              !isSameSiteHostAndPath(fb, currentPageUrl)
           }
         if (safeFallback != null) {
           return WebIntentResolution.LoadFallback(safeFallback)

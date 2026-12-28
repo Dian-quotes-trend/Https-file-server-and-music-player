@@ -79,6 +79,7 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.BrightnessHigh
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -156,6 +157,8 @@ import com.example.ui.hub.HubPinPromptDialog
 import com.example.ui.hub.HubQrCodeDialog
 import com.example.ui.hub.ServerHubBrowserScreen
 import com.example.ui.hub.ServerHubChessScreen
+import com.example.ui.hub.ServerHubFilesScreen
+import com.example.ui.hub.ServerHubPhoneScreen
 import com.example.ui.theme.ServerHubTheme
 import java.net.NetworkInterface
 import java.util.Locale
@@ -298,6 +301,9 @@ private fun ServerHubScreen(
   var lastRequestedWebRoute by remember { mutableStateOf<String?>(null) }
   var showChess by remember { mutableStateOf(false) }
   var showWebBrowser by remember { mutableStateOf(false) }
+  var showFilesBrowser by remember { mutableStateOf(false) }
+  var filesInitialPath by remember { mutableStateOf("/") }
+  var showPhoneDialer by remember { mutableStateOf(false) }
   var pinSessionAuthorized by remember { mutableStateOf(false) }
   var showQrDialog by remember { mutableStateOf(false) }
   var showClientsDialog by remember { mutableStateOf(false) }
@@ -434,10 +440,32 @@ private fun ServerHubScreen(
     return
   }
 
+  if (showFilesBrowser) {
+    ServerHubFilesScreen(
+      activeLanBaseUrl = activeLanUrl,
+      initialRelativePath = filesInitialPath,
+      onBackToHub = {
+        showFilesBrowser = false
+        filesInitialPath = "/"
+      },
+    )
+    return
+  }
+
+  if (showPhoneDialer) {
+    ServerHubPhoneScreen(onBackToHub = { showPhoneDialer = false })
+    return
+  }
+
   if (showWebBrowser) {
     ServerHubBrowserScreen(
       localServerUrl = loopbackWebUrl,
       isServerRunning = isRunning,
+      onOpenDownloadsFolder = {
+        showWebBrowser = false
+        filesInitialPath = "/Downloads"
+        showFilesBrowser = true
+      },
       onBackToHub = { showWebBrowser = false },
     )
     return
@@ -703,11 +731,12 @@ private fun ServerHubScreen(
               icon = Icons.Outlined.FolderOpen,
               accentColor = MaterialTheme.colorScheme.primary,
               title = stringResource(R.string.fsi_hub_browse_files),
-              subtitle = "Browse media in Hub",
+              subtitle = "Native mobile file manager",
               contentDescription = stringResource(R.string.cd_hub_browse_files),
               onClick = {
                 runSensitiveAction("Browse Files") {
-                  openAuthorizedWebRoute("${loopbackWebUrl}?tab=browse")
+                  filesInitialPath = "/"
+                  showFilesBrowser = true
                 }
               },
             )
@@ -764,6 +793,16 @@ private fun ServerHubScreen(
               },
             )
           }
+
+          HubActionTile(
+            modifier = Modifier.fillMaxWidth().testTag("hub_action_phone"),
+            icon = Icons.Outlined.Call,
+            accentColor = Color(0xFF16A34A),
+            title = stringResource(R.string.fsi_hub_phone),
+            subtitle = stringResource(R.string.fsi_hub_phone_subtitle),
+            contentDescription = stringResource(R.string.cd_hub_phone),
+            onClick = { runSensitiveAction("Phone & SMS") { showPhoneDialer = true } },
+          )
 
           HubActionTile(
             modifier = Modifier.fillMaxWidth().testTag("hub_action_open_web_ui"),
@@ -1714,6 +1753,7 @@ private fun LazyEmbeddedWebUiPane(
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var lastAppliedNonce by remember { mutableIntStateOf(0) }
   var lastVisibility by remember { mutableStateOf(visible) }
+  var alreadyDestroyed by remember { mutableStateOf(false) }
   var pendingFileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
   var customFullscreenView by remember { mutableStateOf<View?>(null) }
   var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
@@ -1759,11 +1799,7 @@ private fun LazyEmbeddedWebUiPane(
       closeCustomFullscreenView()
       pendingFileChooserCallback?.onReceiveValue(null)
       pendingFileChooserCallback = null
-      webViewRef?.apply {
-        stopLoading()
-        destroy()
-      }
-      webViewRef = null
+      // WebView destruction is owned exclusively by AndroidView.onRelease to avoid double-destroy.
     }
   }
 
@@ -1828,7 +1864,7 @@ private fun LazyEmbeddedWebUiPane(
                   ViewGroup.LayoutParams.MATCH_PARENT,
                   ViewGroup.LayoutParams.MATCH_PARENT,
                 )
-              setLayerType(View.LAYER_TYPE_HARDWARE, null)
+              // Let Chromium manage its own compositor layer to avoid renderer GPU OOM crashes.
               CookieManager.getInstance().setAcceptCookie(true)
               CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
               settings.javaScriptEnabled = true
@@ -1847,7 +1883,7 @@ private fun LazyEmbeddedWebUiPane(
               settings.displayZoomControls = false
               settings.textZoom = 100
               settings.layoutAlgorithm = WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
-              settings.offscreenPreRaster = true
+              settings.offscreenPreRaster = false
               settings.cacheMode = WebSettings.LOAD_DEFAULT
               settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
               webChromeClient =
@@ -1994,7 +2030,17 @@ private fun LazyEmbeddedWebUiPane(
                     if (view === webViewRef) {
                       webViewRef = null
                     }
-                    runCatching { view?.destroy() }
+                    if (!alreadyDestroyed) {
+                      alreadyDestroyed = true
+                      view?.let { wv ->
+                        runCatching { wv.stopLoading() }
+                        runCatching { wv.webChromeClient = null }
+                        runCatching { wv.webViewClient = WebViewClient() }
+                        runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+                        runCatching { wv.removeAllViews() }
+                        runCatching { wv.destroy() }
+                      }
+                    }
                     onBackToHub()
                     return true
                   }
@@ -2011,8 +2057,18 @@ private fun LazyEmbeddedWebUiPane(
               if (visible) {
                 wv.onResume()
                 wv.resumeTimers()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                  runCatching {
+                    wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                  }
+                }
               } else {
                 wv.onPause()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                  runCatching {
+                    wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
+                  }
+                }
               }
             }
             if (wv.url.isNullOrBlank() || lastAppliedNonce != routeNonce) {
@@ -2021,10 +2077,17 @@ private fun LazyEmbeddedWebUiPane(
             }
           },
           onRelease = { wv ->
-            wv.stopLoading()
-            wv.destroy()
             if (webViewRef === wv) {
               webViewRef = null
+            }
+            if (!alreadyDestroyed) {
+              alreadyDestroyed = true
+              runCatching { wv.stopLoading() }
+              runCatching { wv.webChromeClient = null }
+              runCatching { wv.webViewClient = WebViewClient() }
+              runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+              runCatching { wv.removeAllViews() }
+              runCatching { wv.destroy() }
             }
           },
         )

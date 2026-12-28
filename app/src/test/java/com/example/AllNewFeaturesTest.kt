@@ -12,7 +12,10 @@ import com.example.lanfilebox.WebUiTemplate
 import com.example.lanfilebox.hub.BrowserPreferences
 import com.example.lanfilebox.hub.BrowserUrlHelper
 import com.example.lanfilebox.hub.BrowserUrlHelper.WebIntentResolution
+import com.example.lanfilebox.hub.FaviconCache
 import com.example.lanfilebox.whatsapp.WhatsAppOfflineStore
+import com.example.ui.hub.BrowserSuggestion
+import com.example.ui.hub.buildBrowserSuggestions
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.ServerSocket
@@ -521,5 +524,195 @@ class AllNewFeaturesTest {
     assertFalse(Regex("\\bconst\\s+").containsMatchIn(scripts))
     assertFalse(scripts.contains("=>"))
     assertFalse(Regex("\\bfetch\\s*\\(").containsMatchIn(scripts))
+  }
+
+  @Test
+  fun browserUrlHelper_matchesDeviceChromeVersionInDesktopAndMobileUa() {
+    val webViewUa =
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/138.0.7204.63 Mobile Safari/537.36"
+
+    val desktopUa = BrowserUrlHelper.buildModernUserAgent(webViewUa, desktopMode = true)
+    assertTrue(desktopUa.contains("Chrome/138.0.7204.63"))
+    assertTrue(desktopUa.contains("X11; Linux x86_64"))
+    assertFalse(desktopUa.contains("; wv"))
+
+    val mobileUa = BrowserUrlHelper.buildModernUserAgent(webViewUa, desktopMode = false)
+    assertTrue(mobileUa.contains("Chrome/138.0.7204.63"))
+    assertFalse(mobileUa.contains("; wv"))
+    assertFalse(mobileUa.contains("Version/4.0"))
+
+    val fallbackDesktop = BrowserUrlHelper.buildModernUserAgent(null, desktopMode = true)
+    assertTrue(fallbackDesktop.contains("Chrome/131.0.0.0"))
+  }
+
+  @Test
+  fun browserUrlHelper_detectsTikTokAndSameSiteHosts() {
+    assertTrue(BrowserUrlHelper.isTikTokHost("https://www.tiktok.com/foryou"))
+    assertTrue(BrowserUrlHelper.isTikTokHost("https://m.tiktok.com/v/12345.html"))
+    assertTrue(BrowserUrlHelper.isTikTokHost("https://vm.tiktok.com/ZMabcdef/"))
+    assertFalse(BrowserUrlHelper.isTikTokHost("https://not-tiktok.com/"))
+    assertFalse(BrowserUrlHelper.isTikTokHost("https://example.com/?next=tiktok.com"))
+
+    assertTrue(
+      BrowserUrlHelper.isSameSiteHost(
+        "https://www.tiktok.com/foryou?lang=en",
+        "https://m.tiktok.com/?is_from_webapp=1",
+      )
+    )
+    assertFalse(
+      BrowserUrlHelper.isSameSiteHost(
+        "https://www.tiktok.com/foryou",
+        "https://accounts.google.com/o/oauth2/auth",
+      )
+    )
+  }
+
+  @Test
+  fun decideIntentNavigation_suppressesSameHostNonGestureFallbackLoop() {
+    val sameHostIntent =
+      "intent://feed#Intent;scheme=snssdk1233;package=com.zhiliaoapp.musically;" +
+        "S.browser_fallback_url=https%3A%2F%2Fm.tiktok.com%2Fforyou%3Flang%3Den;end"
+    val sameHostDecision =
+      BrowserUrlHelper.decideIntentNavigation(
+        rawUrl = sameHostIntent,
+        currentPageUrl = "https://www.tiktok.com/foryou",
+        hostPackageName = context.packageName,
+        hasUserGesture = false,
+        isForMainFrame = true,
+        isActivityResolvable = { true },
+      )
+    assertEquals(WebIntentResolution.SuppressSilently, sameHostDecision)
+
+    val diffHostIntent =
+      "intent://login#Intent;scheme=snssdk1233;package=com.zhiliaoapp.musically;" +
+        "S.browser_fallback_url=https%3A%2F%2Fexample.com%2Ffallback;end"
+    val diffHostDecision =
+      BrowserUrlHelper.decideIntentNavigation(
+        rawUrl = diffHostIntent,
+        currentPageUrl = "https://www.tiktok.com/foryou",
+        hostPackageName = context.packageName,
+        hasUserGesture = false,
+        isForMainFrame = true,
+        isActivityResolvable = { true },
+      )
+    assertTrue(diffHostDecision is WebIntentResolution.LoadFallback)
+    assertEquals(
+      "https://example.com/fallback",
+      (diffHostDecision as WebIntentResolution.LoadFallback).url,
+    )
+  }
+
+  @Test
+  fun buildCustomTabIntent_validatesSchemeAndSetsExtras() {
+    assertNull(BrowserUrlHelper.buildCustomTabIntent(context, "javascript:alert(1)", 0xFF112233.toInt()))
+    assertNull(BrowserUrlHelper.buildCustomTabIntent(context, "file:///sdcard/secret.txt", 0xFF112233.toInt()))
+
+    val intent =
+      BrowserUrlHelper.buildCustomTabIntent(
+        context = context,
+        url = "https://www.tiktok.com/foryou",
+        toolbarColorArgb = 0xFF112233.toInt(),
+      )
+    assertNotNull(intent)
+    assertEquals(Intent.ACTION_VIEW, intent!!.action)
+    assertEquals("https://www.tiktok.com/foryou", intent.dataString)
+    assertTrue(intent.hasCategory(Intent.CATEGORY_BROWSABLE))
+    assertTrue(intent.extras!!.containsKey("android.support.customtabs.extra.SESSION"))
+    assertEquals(0xFF112233.toInt(), intent.getIntExtra("android.support.customtabs.extra.TOOLBAR_COLOR", 0))
+  }
+
+  @Test
+  fun browserDownloads_unlimitedLimitFormatBytesCancelationAndListSaved() {
+    assertEquals(Long.MAX_VALUE, BrowserPreferences.MAX_DOWNLOAD_BYTES)
+    assertEquals("0 B", BrowserPreferences.formatBytes(0L))
+    assertEquals("512 B", BrowserPreferences.formatBytes(512L))
+    assertEquals("2.0 KB", BrowserPreferences.formatBytes(2048L))
+    assertEquals("1.0 MB", BrowserPreferences.formatBytes(1024L * 1024L))
+    assertEquals("1.5 GB", BrowserPreferences.formatBytes((1.5 * 1024 * 1024 * 1024).toLong()))
+
+    // listSavedDownloads filters out .part_ temp files and returns newest first
+    val downloadsDir = BrowserPreferences.resolveSafeDownloadsDir(tempRoot)!!
+    val older = File(downloadsDir, "older.bin").apply {
+      writeText("a")
+      setLastModified(1_000_000L)
+    }
+    val newer = File(downloadsDir, "newer.zip").apply {
+      writeText("b")
+      setLastModified(2_000_000L)
+    }
+    File(downloadsDir, ".part_temp.bin").writeText("partial")
+    val listed = BrowserPreferences.listSavedDownloads(tempRoot)
+    assertEquals(listOf(newer.name, older.name), listed.map { it.name })
+
+    // Verify cooperative cancelation aborts download cleanly
+    val server = ServerSocket(0)
+    val port = server.localPort
+    val serverThread = Thread {
+      runCatching {
+        server.accept().use { sock ->
+          val out = sock.getOutputStream()
+          out.write(
+            ("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" +
+              "Content-Length: 1000000\r\n\r\n").toByteArray()
+          )
+          val chunk = ByteArray(8192) { 0x41 }
+          repeat(120) {
+            out.write(chunk)
+            out.flush()
+          }
+        }
+      }
+    }
+    serverThread.start()
+    try {
+      val result =
+        BrowserPreferences.downloadUrlToSharedDownloads(
+          url = "http://127.0.0.1:$port/bigfile.bin",
+          rootDir = tempRoot,
+          isCanceled = { true },
+        )
+      assertFalse(result.ok)
+      assertTrue(result.message.contains("cancel", ignoreCase = true))
+    } finally {
+      runCatching { server.close() }
+      serverThread.join(1500)
+    }
+  }
+
+  @Test
+  fun buildBrowserSuggestions_includesSearchDirectUrlBookmarksAndHistoryDeduped() {
+    val bookmarks =
+      BrowserPreferences.addOrUpdateBookmark(context, "GitHub", "https://github.com")
+    BrowserPreferences.recordHistoryVisit(context, "GitHub", "https://github.com")
+    BrowserPreferences.recordHistoryVisit(context, "Kotlin Docs", "https://kotlinlang.org/docs")
+    val history = BrowserPreferences.getHistory(context)
+
+    // Empty query shows bookmarks + recent history deduped by URL
+    val emptyQuery = buildBrowserSuggestions("", bookmarks, history)
+    assertEquals(2, emptyQuery.size)
+    assertEquals(BrowserSuggestion.Kind.BOOKMARK, emptyQuery[0].kind)
+    assertEquals("https://github.com", emptyQuery[0].url)
+    assertEquals(BrowserSuggestion.Kind.HISTORY, emptyQuery[1].kind)
+    assertEquals("https://kotlinlang.org/docs", emptyQuery[1].url)
+
+    // Search phrase adds SEARCH entry + matching bookmark/history
+    val searchQuery = buildBrowserSuggestions("kotlin", bookmarks, history)
+    assertEquals(BrowserSuggestion.Kind.SEARCH, searchQuery[0].kind)
+    assertTrue(searchQuery.any { it.url == "https://kotlinlang.org/docs" && it.kind == BrowserSuggestion.Kind.HISTORY })
+
+    // Direct URL adds DIRECT_URL entry and deduplicates matching bookmark/history
+    val directQuery = buildBrowserSuggestions("https://github.com", bookmarks, history)
+    assertEquals(BrowserSuggestion.Kind.DIRECT_URL, directQuery[0].kind)
+    assertEquals(1, directQuery.count { it.url.equals("https://github.com", ignoreCase = true) })
+  }
+
+  @Test
+  fun faviconCache_parsesHostAndMonogramCleanly() {
+    assertEquals("github.com", FaviconCache.hostFromUrl("https://www.github.com/android"))
+    assertEquals("G", FaviconCache.monogramForUrl("https://www.github.com/android"))
+    assertEquals("tiktok.com", FaviconCache.hostFromUrl("https://tiktok.com/@user"))
+    assertEquals("T", FaviconCache.monogramForUrl("https://tiktok.com/@user"))
+    assertEquals("", FaviconCache.hostFromUrl(""))
+    assertEquals("W", FaviconCache.monogramForUrl(null))
   }
 }

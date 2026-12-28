@@ -43,7 +43,7 @@ object BrowserPreferences {
   private const val KEY_INCOGNITO = "incognito_enabled"
   private const val MAX_BOOKMARKS = 60
   private const val MAX_HISTORY = 50
-  const val MAX_DOWNLOAD_BYTES: Long = 512L * 1024L * 1024L
+  const val MAX_DOWNLOAD_BYTES: Long = Long.MAX_VALUE
 
   fun isIncognitoEnabled(context: Context): Boolean {
     return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -314,6 +314,7 @@ object BrowserPreferences {
     mimeType: String? = null,
     cookieHeader: String? = null,
     maxBytes: Long = MAX_DOWNLOAD_BYTES,
+    isCanceled: (() -> Boolean)? = null,
     onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
   ): BrowserDownloadResult {
     val parsed = runCatching { Uri.parse(url.trim()) }.getOrNull()
@@ -366,9 +367,9 @@ object BrowserPreferences {
         break
       }
 
-      val activeConn = conn ?: return BrowserDownloadResult(ok = false, message = "Connection failed.")
+      val activeConn = conn
       val respContentLen = activeConn.contentLengthLong
-      if (respContentLen > maxBytes) {
+      if (maxBytes != Long.MAX_VALUE && respContentLen > maxBytes) {
         activeConn.disconnect()
         return BrowserDownloadResult(
           ok = false,
@@ -388,23 +389,32 @@ object BrowserPreferences {
       val tempFile = File(downloadsDir, ".part_${System.nanoTime()}_$safeName")
 
       var totalRead = 0L
+      var lastReportedMs = 0L
       try {
         activeConn.inputStream.use { input ->
           FileOutputStream(tempFile).use { output ->
-            val buf = ByteArray(16 * 1024)
+            val buf = ByteArray(64 * 1024)
             while (true) {
+              if (isCanceled?.invoke() == true) {
+                throw InterruptedException("Download canceled.")
+              }
               val read = input.read(buf)
               if (read == -1) break
               totalRead += read.toLong()
-              if (totalRead > maxBytes) {
+              if (maxBytes != Long.MAX_VALUE && totalRead > maxBytes) {
                 throw IllegalStateException("File exceeds ${maxBytes / (1024L * 1024L)} MB limit.")
               }
               output.write(buf, 0, read)
-              onProgress?.invoke(totalRead, respContentLen)
+              val now = System.currentTimeMillis()
+              if (now - lastReportedMs >= 120L || (respContentLen > 0L && totalRead >= respContentLen)) {
+                lastReportedMs = now
+                onProgress?.invoke(totalRead, respContentLen)
+              }
             }
             output.flush()
           }
         }
+        onProgress?.invoke(totalRead, respContentLen)
         if (!tempFile.renameTo(targetFile)) {
           tempFile.copyTo(targetFile, overwrite = true)
           tempFile.delete()
@@ -442,7 +452,7 @@ object BrowserPreferences {
     rootDir: File,
     mimeTypeHint: String? = null,
     contentDisposition: String? = null,
-    maxBytes: Long = 16L * 1024L * 1024L,
+    maxBytes: Long = Long.MAX_VALUE,
   ): BrowserDownloadResult {
     val trimmed = dataUri.trim()
     if (!trimmed.startsWith("data:", ignoreCase = true)) {
@@ -467,7 +477,7 @@ object BrowserPreferences {
       } catch (_: Throwable) {
         return BrowserDownloadResult(ok = false, message = "Could not decode exported file data.")
       }
-    if (bytes.size.toLong() > maxBytes) {
+    if (maxBytes != Long.MAX_VALUE && bytes.size.toLong() > maxBytes) {
       return BrowserDownloadResult(
         ok = false,
         message = "Export exceeds ${maxBytes / (1024L * 1024L)} MB limit.",
@@ -518,6 +528,26 @@ object BrowserPreferences {
     } else {
       ""
     }
+  }
+
+  fun listSavedDownloads(rootDir: File): List<File> {
+    val dir = resolveSafeDownloadsDir(rootDir) ?: return emptyList()
+    return dir.listFiles()
+      ?.filter { it.isFile && !it.name.startsWith(".part_") }
+      ?.sortedByDescending { it.lastModified() }
+      .orEmpty()
+  }
+
+  fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val units = arrayOf("B", "KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var unitIdx = 0
+    while (value >= 1024.0 && unitIdx < units.lastIndex) {
+      value /= 1024.0
+      unitIdx++
+    }
+    return if (unitIdx == 0) "$bytes B" else String.format(Locale.US, "%.1f %s", value, units[unitIdx])
   }
 
   private fun deriveTitleFromUrl(url: String): String {

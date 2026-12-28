@@ -34,9 +34,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -71,8 +73,10 @@ import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.FindInPage
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
@@ -82,22 +86,33 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.outlined.Tab
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -107,6 +122,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -119,10 +135,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -132,12 +154,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import com.example.R
 import com.example.ServerPreferences
 import com.example.lanfilebox.hub.BrowserBookmark
+import com.example.lanfilebox.hub.BrowserDownloadManager
+import com.example.lanfilebox.hub.BrowserDownloadStatus
 import com.example.lanfilebox.hub.BrowserHistoryEntry
 import com.example.lanfilebox.hub.BrowserPreferences
 import com.example.lanfilebox.hub.BrowserUrlHelper
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -170,6 +198,16 @@ private sealed interface PendingJsDialog {
   ) : PendingJsDialog
 }
 
+private fun destroyWebViewSafely(webView: WebView?) {
+  val wv = webView ?: return
+  runCatching { wv.stopLoading() }
+  runCatching { wv.webChromeClient = null }
+  runCatching { wv.webViewClient = WebViewClient() }
+  runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
+  runCatching { wv.removeAllViews() }
+  runCatching { wv.destroy() }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 private fun configureModernWebView(
   webView: WebView,
@@ -182,7 +220,8 @@ private fun configureModernWebView(
       ViewGroup.LayoutParams.MATCH_PARENT,
       ViewGroup.LayoutParams.MATCH_PARENT,
     )
-  webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+  // Let Chromium manage its own compositor layer; forcing LAYER_TYPE_HARDWARE + offscreenPreRaster
+  // spikes GPU/renderer memory and triggers renderer process crashes on heavy video sites.
   webView.isFocusable = true
   webView.isFocusableInTouchMode = true
   webView.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
@@ -216,7 +255,7 @@ private fun configureModernWebView(
     displayZoomControls = false
     textZoom = 100
     layoutAlgorithm = WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
-    offscreenPreRaster = true
+    offscreenPreRaster = false
     mediaPlaybackRequiresUserGesture = false
     cacheMode = WebSettings.LOAD_DEFAULT
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -241,11 +280,16 @@ private fun configureModernWebView(
 fun ServerHubBrowserScreen(
   localServerUrl: String,
   isServerRunning: Boolean,
+  onOpenDownloadsFolder: (() -> Unit)? = null,
   onBackToHub: () -> Unit,
 ) {
   val context = LocalContext.current
   val focusManager = LocalFocusManager.current
-  val scope = rememberCoroutineScope()
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val toolbarColorArgb = MaterialTheme.colorScheme.surfaceContainerLow.toArgb()
+  val downloadsList by BrowserDownloadManager.downloads.collectAsStateWithLifecycle()
+  val activeDownloadCount = downloadsList.count { it.status == BrowserDownloadStatus.DOWNLOADING }
+  val sharedRootDir = remember(context) { ServerPreferences(context).getRootDirectory() }
 
   var urlInput by remember { mutableStateOf("") }
   var isUrlFieldFocused by remember { mutableStateOf(false) }
@@ -258,6 +302,7 @@ fun ServerHubBrowserScreen(
   var errorMessage by remember { mutableStateOf<String?>(null) }
   var infoBanner by remember { mutableStateOf<String?>(null) }
   var lastFailedUrl by remember { mutableStateOf<String?>(null) }
+  var rendererCrashedUrl by remember { mutableStateOf<String?>(null) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var webViewGeneration by remember { mutableIntStateOf(0) }
   var pendingUrlToLoad by remember { mutableStateOf<String?>(null) }
@@ -277,11 +322,37 @@ fun ServerHubBrowserScreen(
   var desktopMode by remember { mutableStateOf(false) }
   var appFocusMode by remember { mutableStateOf(false) }
   var showBookmarksSheet by remember { mutableStateOf(false) }
+  var showDownloadsSheet by remember { mutableStateOf(false) }
+  var showTabsDialog by remember { mutableStateOf(false) }
+  var showOverflowMenu by remember { mutableStateOf(false) }
   var showFindBar by remember { mutableStateOf(false) }
   var findQuery by remember { mutableStateOf("") }
   var findMatchIndex by remember { mutableIntStateOf(0) }
   var findMatchTotal by remember { mutableIntStateOf(0) }
-  var isDownloadingFile by remember { mutableStateOf(false) }
+  val isDownloadingFile = activeDownloadCount > 0
+
+  // Chrome/Brave-style multi-tab state
+  var tabs by remember { mutableStateOf(listOf(BrowserTabState(isIncognito = incognitoEnabled))) }
+  var activeTabId by remember { mutableStateOf(tabs.first().id) }
+
+  // Resizable 2×1 split view (1 column, 2 rows)
+  var splitViewEnabled by remember { mutableStateOf(false) }
+  var splitRatio by remember { mutableFloatStateOf(0.5f) }
+  var splitTopUrl by remember { mutableStateOf("https://www.google.com/") }
+  var splitBottomUrl by remember { mutableStateOf("https://www.youtube.com/") }
+
+  LaunchedEffect(activeUrl, pageTitle, incognitoEnabled, desktopMode, activeTabId) {
+    tabs =
+      tabs.map { tab ->
+        if (tab.id != activeTabId) tab
+        else tab.copy(
+          url = activeUrl,
+          title = pageTitle.ifBlank { activeUrl?.let { Uri.parse(it).host ?: it } ?: "New Tab" },
+          isIncognito = incognitoEnabled,
+          isDesktopMode = desktopMode,
+        )
+      }
+  }
 
   val currentIncognito by rememberUpdatedState(incognitoEnabled)
   val currentDesktopMode by rememberUpdatedState(desktopMode)
@@ -314,13 +385,11 @@ fun ServerHubBrowserScreen(
   }
 
   fun closePopupWebView() {
-    popupWebView?.apply {
-      stopLoading()
-      destroy()
-    }
+    val pv = popupWebView
     popupWebView = null
     popupTitle = ""
     popupUrl = ""
+    destroyWebViewSafely(pv)
   }
 
   fun cancelPendingJsDialog() {
@@ -358,12 +427,17 @@ fun ServerHubBrowserScreen(
     canGoForward = false
     errorMessage = null
     lastFailedUrl = null
+    rendererCrashedUrl = null
   }
 
   fun navigateToResolved(url: String) {
     focusManager.clearFocus()
     errorMessage = null
     lastFailedUrl = null
+    if (rendererCrashedUrl != null) {
+      rendererCrashedUrl = null
+      webViewGeneration += 1
+    }
     urlInput = url
     activeUrl = url
     pendingUrlToLoad = url
@@ -468,6 +542,36 @@ fun ServerHubBrowserScreen(
     infoBanner = if (next) "Desktop site mode ON" else "Mobile site mode ON"
   }
 
+  fun allowCookiesAndReload() {
+    if (!incognitoEnabled) return
+    incognitoEnabled = false
+    BrowserPreferences.setIncognitoEnabled(context, false)
+    val cm = CookieManager.getInstance()
+    webViewRef?.let { wv ->
+      cm.setAcceptThirdPartyCookies(wv, true)
+      cm.flush()
+      if (activeUrl != null) {
+        wv.reload()
+      }
+    }
+    infoBanner = "Third-party cookies enabled for feed & login."
+  }
+
+  fun openInCustomTab(targetUrl: String? = activeUrl) {
+    val target = targetUrl ?: return
+    val customTabIntent =
+      BrowserUrlHelper.buildCustomTabIntent(
+        context = context,
+        url = target,
+        toolbarColorArgb = toolbarColorArgb,
+      ) ?: return
+    runCatching {
+      context.startActivity(customTabIntent)
+    }.onFailure {
+      errorMessage = "No browser app found to open this link."
+    }
+  }
+
   fun openInExternalBrowser() {
     val target = activeUrl ?: return
     val uri = runCatching { Uri.parse(target) }.getOrNull() ?: return
@@ -519,6 +623,28 @@ fun ServerHubBrowserScreen(
     }
   }
 
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      when (event) {
+        Lifecycle.Event.ON_RESUME -> {
+          webViewRef?.onResume()
+          webViewRef?.resumeTimers()
+        }
+        Lifecycle.Event.ON_PAUSE -> {
+          webViewRef?.onPause()
+          if (!currentIncognito) {
+            runCatching { CookieManager.getInstance().flush() }
+          }
+        }
+        else -> Unit
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose {
+      lifecycleOwner.lifecycle.removeObserver(observer)
+    }
+  }
+
   DisposableEffect(Unit) {
     onDispose {
       val activity = context as? Activity
@@ -534,17 +660,7 @@ fun ServerHubBrowserScreen(
       cancelPendingJsDialog()
       pendingFileChooserCallback?.onReceiveValue(null)
       pendingFileChooserCallback = null
-      webViewRef?.apply {
-        stopLoading()
-        if (currentIncognito) {
-          clearCache(true)
-          clearFormData()
-          clearHistory()
-          CookieManager.getInstance().removeSessionCookies(null)
-        }
-        destroy()
-      }
-      webViewRef = null
+      // Main WebView destruction is owned exclusively by AndroidView.onRelease to avoid double-destroy.
     }
   }
 
@@ -584,7 +700,7 @@ fun ServerHubBrowserScreen(
             id = "tiktok",
             title = "TikTok",
             domainLabel = "tiktok.com",
-            url = "https://www.tiktok.com/",
+            url = "https://www.tiktok.com/foryou",
             icon = Icons.Outlined.VideoLibrary,
           )
         )
@@ -700,9 +816,13 @@ fun ServerHubBrowserScreen(
                     ),
                 ) {
                   Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                   ) {
+                    if (!isUrlFieldFocused && activeUrl != null) {
+                      SiteFaviconAvatar(url = activeUrl, size = 20.dp)
+                      Spacer(modifier = Modifier.width(6.dp))
+                    }
                     val leadingIcon =
                       when {
                         incognitoEnabled && (isUrlFieldFocused || activeUrl == null) -> Icons.Outlined.VisibilityOff
@@ -730,9 +850,9 @@ fun ServerHubBrowserScreen(
                       imageVector = leadingIcon,
                       contentDescription = leadingDesc,
                       tint = leadingTint,
-                      modifier = Modifier.size(18.dp),
+                      modifier = Modifier.size(16.dp),
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Box(
                       modifier = Modifier.weight(1f).padding(vertical = 10.dp),
                       contentAlignment = Alignment.CenterStart,
@@ -769,7 +889,7 @@ fun ServerHubBrowserScreen(
                             .testTag("hub_browser_url_input"),
                       )
                     }
-                    if (urlInput.isNotEmpty()) {
+                    if (urlInput.isNotEmpty() && isUrlFieldFocused) {
                       IconButton(
                         onClick = { urlInput = "" },
                         modifier = Modifier.testTag("hub_browser_clear_url"),
@@ -785,50 +905,204 @@ fun ServerHubBrowserScreen(
                   }
                 }
 
-                if (activeUrl != null) {
-                  IconButton(
-                    onClick = { toggleCurrentBookmark() },
-                    modifier = Modifier.testTag("hub_browser_bookmark_button"),
+                // Side Downloads button with active badge
+                IconButton(
+                  onClick = { showDownloadsSheet = true },
+                  modifier = Modifier.testTag("hub_browser_downloads_button"),
+                ) {
+                  BadgedBox(
+                    badge = {
+                      if (activeDownloadCount > 0) {
+                        Badge { Text("$activeDownloadCount") }
+                      }
+                    },
                   ) {
                     Icon(
-                      imageVector =
-                        if (isCurrentBookmarked) Icons.Filled.Bookmark
-                        else Icons.Outlined.BookmarkBorder,
-                      contentDescription = stringResource(R.string.cd_browser_bookmark),
+                      imageVector = Icons.Outlined.Download,
+                      contentDescription = stringResource(R.string.cd_browser_downloads),
                       tint =
-                        if (isCurrentBookmarked) MaterialTheme.colorScheme.primary
+                        if (activeDownloadCount > 0) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                   }
                 }
 
+                // Tab switcher button showing open tab count
                 IconButton(
-                  onClick = {
-                    if (isUrlFieldFocused || activeUrl == null) {
-                      submitInput(urlInput)
-                    } else {
-                      val typed = urlInput.trim()
-                      if (typed.isNotEmpty() && typed != activeUrl) {
-                        submitInput(typed)
-                      } else {
-                        errorMessage = null
-                        webViewRef?.reload()
-                      }
-                    }
-                  },
-                  modifier = Modifier.testTag("hub_browser_go_button"),
+                  onClick = { showTabsDialog = true },
+                  modifier = Modifier.testTag("hub_browser_tabs_button"),
                 ) {
-                  Icon(
-                    imageVector =
-                      if (isUrlFieldFocused || activeUrl == null)
-                        Icons.AutoMirrored.Outlined.ArrowForward
-                      else Icons.Outlined.Refresh,
-                    contentDescription =
-                      if (isUrlFieldFocused || activeUrl == null)
-                        stringResource(R.string.cd_browser_go)
-                      else stringResource(R.string.cd_browser_reload),
-                    tint = MaterialTheme.colorScheme.primary,
-                  )
+                  Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant),
+                    color = Color.Transparent,
+                    modifier = Modifier.size(22.dp),
+                  ) {
+                    Box(contentAlignment = Alignment.Center) {
+                      Text(
+                        text = if (tabs.size > 99) "99" else "${tabs.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                      )
+                    }
+                  }
+                }
+
+                // Chrome/Brave-style overflow menu
+                Box {
+                  IconButton(
+                    onClick = { showOverflowMenu = true },
+                    modifier = Modifier.testTag("hub_browser_menu_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.MoreVert,
+                      contentDescription = stringResource(R.string.cd_browser_menu),
+                    )
+                  }
+                  DropdownMenu(
+                    expanded = showOverflowMenu,
+                    onDismissRequest = { showOverflowMenu = false },
+                  ) {
+                    if (activeUrl != null) {
+                      DropdownMenuItem(
+                        text = { Text(if (isCurrentBookmarked) "Remove Bookmark" else "Add Bookmark") },
+                        leadingIcon = {
+                          Icon(
+                            if (isCurrentBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                            contentDescription = null,
+                          )
+                        },
+                        onClick = {
+                          showOverflowMenu = false
+                          toggleCurrentBookmark()
+                        },
+                      )
+                    }
+                    DropdownMenuItem(
+                      text = {
+                        Text(if (desktopMode) "Switch to Mobile Site" else "Desktop Site")
+                      },
+                      leadingIcon = { Icon(Icons.Outlined.Computer, contentDescription = null) },
+                      onClick = {
+                        showOverflowMenu = false
+                        toggleDesktopMode()
+                      },
+                    )
+                    DropdownMenuItem(
+                      text = {
+                        Text(
+                          if (splitViewEnabled) stringResource(R.string.browser_exit_split_view)
+                          else stringResource(R.string.browser_split_view),
+                        )
+                      },
+                      leadingIcon = { Icon(Icons.Outlined.ViewAgenda, contentDescription = null) },
+                      onClick = {
+                        showOverflowMenu = false
+                        if (!splitViewEnabled) {
+                          splitTopUrl = activeUrl ?: "https://www.google.com/"
+                          splitBottomUrl =
+                            history.firstOrNull { !it.url.equals(splitTopUrl, ignoreCase = true) }?.url
+                              ?: "https://www.youtube.com/"
+                        }
+                        splitViewEnabled = !splitViewEnabled
+                      },
+                    )
+                    DropdownMenuItem(
+                      text = { Text(stringResource(R.string.browser_downloads)) },
+                      leadingIcon = { Icon(Icons.Outlined.Download, contentDescription = null) },
+                      onClick = {
+                        showOverflowMenu = false
+                        showDownloadsSheet = true
+                      },
+                    )
+                    DropdownMenuItem(
+                      text = { Text("Bookmarks & History") },
+                      leadingIcon = { Icon(Icons.Outlined.Bookmarks, contentDescription = null) },
+                      onClick = {
+                        showOverflowMenu = false
+                        bookmarks = BrowserPreferences.getBookmarks(context)
+                        history = BrowserPreferences.getHistory(context)
+                        showBookmarksSheet = true
+                      },
+                    )
+                    DropdownMenuItem(
+                      text = { Text(if (incognitoEnabled) "Exit Private Mode" else "Private Mode") },
+                      leadingIcon = { Icon(Icons.Outlined.VisibilityOff, contentDescription = null) },
+                      onClick = {
+                        showOverflowMenu = false
+                        toggleIncognito()
+                      },
+                    )
+                    if (activeUrl != null) {
+                      DropdownMenuItem(
+                        text = { Text("Find in Page") },
+                        leadingIcon = { Icon(Icons.Outlined.FindInPage, contentDescription = null) },
+                        onClick = {
+                          showOverflowMenu = false
+                          showFindBar = !showFindBar
+                        },
+                      )
+                      DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_focus_mode_label)) },
+                        leadingIcon = { Icon(Icons.Outlined.Fullscreen, contentDescription = null) },
+                        onClick = {
+                          showOverflowMenu = false
+                          appFocusMode = !appFocusMode
+                        },
+                      )
+                      DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_copy_url)) },
+                        leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                        onClick = {
+                          showOverflowMenu = false
+                          val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                          cm.setPrimaryClip(ClipData.newPlainText("URL", activeUrl))
+                          infoBanner = "Link copied."
+                        },
+                      )
+                      DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_share_url)) },
+                        leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                        onClick = {
+                          showOverflowMenu = false
+                          runCatching {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                              type = "text/plain"
+                              putExtra(Intent.EXTRA_TEXT, activeUrl)
+                            }
+                            context.startActivity(Intent.createChooser(send, "Share link"))
+                          }
+                        },
+                      )
+                      DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_open_chrome)) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null) },
+                        onClick = {
+                          showOverflowMenu = false
+                          openInCustomTab(activeUrl)
+                        },
+                      )
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                      text = { Text(stringResource(R.string.browser_clear_data)) },
+                      leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
+                      onClick = {
+                        showOverflowMenu = false
+                        BrowserPreferences.clearHistory(context)
+                        history = emptyList()
+                        runCatching {
+                          CookieManager.getInstance().removeAllCookies(null)
+                          CookieManager.getInstance().flush()
+                          webViewRef?.clearCache(true)
+                          webViewRef?.clearFormData()
+                          webViewRef?.clearHistory()
+                        }
+                        infoBanner = "Cleared history, cache & cookies."
+                      },
+                    )
+                  }
                 }
               }
 
@@ -898,6 +1172,27 @@ fun ServerHubBrowserScreen(
                   )
                 }
                 FilterChip(
+                  selected = splitViewEnabled,
+                  onClick = {
+                    if (!splitViewEnabled) {
+                      splitTopUrl = activeUrl ?: "https://www.google.com/"
+                      splitBottomUrl =
+                        history.firstOrNull { !it.url.equals(splitTopUrl, ignoreCase = true) }?.url
+                          ?: "https://www.youtube.com/"
+                    }
+                    splitViewEnabled = !splitViewEnabled
+                  },
+                  label = { Text("2×1 Split") },
+                  leadingIcon = {
+                    Icon(
+                      Icons.Outlined.ViewAgenda,
+                      contentDescription = stringResource(R.string.browser_split_view),
+                      modifier = Modifier.size(16.dp),
+                    )
+                  },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("hub_browser_split_chip"),
+                )
+                FilterChip(
                   selected = showBookmarksSheet,
                   onClick = {
                     bookmarks = BrowserPreferences.getBookmarks(context)
@@ -953,6 +1248,25 @@ fun ServerHubBrowserScreen(
               )
             }
           }
+        }
+
+        // Search bar live suggestions (bookmarks, recent history, direct URL, search)
+        val suggestions =
+          remember(isUrlFieldFocused, urlInput, bookmarks, history) {
+            if (isUrlFieldFocused) {
+              buildBrowserSuggestions(urlInput, bookmarks, history, maxItems = 8)
+            } else {
+              emptyList()
+            }
+          }
+        AnimatedVisibility(visible = isUrlFieldFocused && suggestions.isNotEmpty() && !appFocusMode) {
+          BrowserSuggestionsPanel(
+            suggestions = suggestions,
+            onSelect = { s ->
+              focusManager.clearFocus()
+              navigateToResolved(s.url)
+            },
+          )
         }
 
         // Find in Page bar
@@ -1108,14 +1422,152 @@ fun ServerHubBrowserScreen(
         // Content area: Start Page or Embedded WebView
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
           val urlToRender = activeUrl
-          if (urlToRender == null) {
+          val crashedUrl = rendererCrashedUrl
+          if (splitViewEnabled) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize().testTag("hub_browser_split_view")) {
+              val dividerHeight = 32.dp
+              val usableHeight = (maxHeight - dividerHeight).coerceAtLeast(160.dp)
+              val topHeight = usableHeight * splitRatio
+              val bottomHeight = usableHeight - topHeight
+              Column(modifier = Modifier.fillMaxSize()) {
+                SplitWebPane(
+                  paneLabel = "top",
+                  url = splitTopUrl,
+                  desktopMode = desktopMode,
+                  incognito = incognitoEnabled,
+                  onUrlChanged = { splitTopUrl = it },
+                  onDownloadEnqueued = { msg -> infoBanner = msg },
+                  modifier = Modifier.height(topHeight),
+                )
+                // Draggable resize bar (1 column × 2 rows)
+                Surface(
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .height(dividerHeight)
+                      .pointerInput(usableHeight) {
+                        val totalPx = usableHeight.toPx().coerceAtLeast(1f)
+                        detectVerticalDragGestures { change, dragAmount ->
+                          change.consume()
+                          splitRatio = (splitRatio + dragAmount / totalPx).coerceIn(0.22f, 0.78f)
+                        }
+                      }
+                      .testTag("hub_browser_split_handle"),
+                  color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                ) {
+                  Row(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    Text(
+                      text = "Drag to resize",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Icon(
+                      imageVector = Icons.Outlined.DragHandle,
+                      contentDescription = "Resize split panes",
+                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                      IconButton(
+                        onClick = {
+                          val prevTop = splitTopUrl
+                          splitTopUrl = splitBottomUrl
+                          splitBottomUrl = prevTop
+                        },
+                        modifier = Modifier.testTag("hub_browser_split_swap"),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Outlined.SwapVert,
+                          contentDescription = stringResource(R.string.browser_swap_panes),
+                          modifier = Modifier.size(18.dp),
+                        )
+                      }
+                      IconButton(
+                        onClick = { splitViewEnabled = false },
+                        modifier = Modifier.testTag("hub_browser_split_close"),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Outlined.Close,
+                          contentDescription = stringResource(R.string.browser_exit_split_view),
+                          modifier = Modifier.size(18.dp),
+                        )
+                      }
+                    }
+                  }
+                }
+                SplitWebPane(
+                  paneLabel = "bottom",
+                  url = splitBottomUrl,
+                  desktopMode = desktopMode,
+                  incognito = incognitoEnabled,
+                  onUrlChanged = { splitBottomUrl = it },
+                  onDownloadEnqueued = { msg -> infoBanner = msg },
+                  modifier = Modifier.height(bottomHeight),
+                )
+              }
+            }
+          } else if (urlToRender == null) {
             BrowserStartPage(
               shortcuts = shortcuts,
               onSelectShortcut = { navigateToResolved(it.url) },
             )
+          } else if (crashedUrl != null) {
+            Column(
+              modifier =
+                Modifier.align(Alignment.Center)
+                  .padding(24.dp)
+                  .widthIn(max = 420.dp)
+                  .testTag("hub_browser_renderer_crashed_card"),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.WarningAmber,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(40.dp),
+              )
+              Text(
+                text = "This page ran out of memory or closed unexpectedly.",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+              )
+              Text(
+                text = "Heavy video pages can overload the embedded WebView renderer. Retry here or open it in Full Chrome.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Button(
+                  onClick = { navigateToResolved(crashedUrl) },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("hub_browser_crash_retry"),
+                ) {
+                  Text(stringResource(R.string.browser_action_retry))
+                }
+                OutlinedButton(
+                  onClick = { openInCustomTab(crashedUrl) },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("hub_browser_crash_open_chrome"),
+                ) {
+                  Text(stringResource(R.string.browser_open_chrome))
+                }
+              }
+              TextButton(
+                onClick = { goHome() },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("hub_browser_crash_home"),
+              ) {
+                Text(stringResource(R.string.cd_browser_home))
+              }
+            }
           } else {
             key(webViewGeneration) {
               var lastAppliedNonce by remember { mutableIntStateOf(0) }
+              var lastAppliedIncognito by remember { mutableStateOf(currentIncognito) }
+              var alreadyDestroyed by remember { mutableStateOf(false) }
               AndroidView(
                 modifier = Modifier.fillMaxSize().testTag("hub_browser_webview"),
                 factory = { ctx ->
@@ -1136,21 +1588,14 @@ fun ServerHubBrowserScreen(
                       val scheme = runCatching { Uri.parse(dlUrl).scheme?.lowercase() }.getOrNull()
                       val rootDir = ServerPreferences(ctx).getRootDirectory()
                       if (scheme == "data") {
-                        isDownloadingFile = true
-                        infoBanner = "Saving exported file to ${rootDir.name}/Downloads…"
-                        scope.launch {
-                          val res =
-                            withContext(Dispatchers.IO) {
-                              BrowserPreferences.saveDataUriDownloadToSharedDownloads(
-                                dataUri = dlUrl,
-                                rootDir = rootDir,
-                                mimeTypeHint = mimetype,
-                                contentDisposition = contentDisposition,
-                              )
-                            }
-                          isDownloadingFile = false
-                          infoBanner = res.message
-                        }
+                        val item =
+                          BrowserDownloadManager.enqueueDataUriDownload(
+                            dataUri = dlUrl,
+                            rootDir = rootDir,
+                            mimeTypeHint = mimetype,
+                            contentDisposition = contentDisposition,
+                          )
+                        infoBanner = "Saving ${item.fileName} to ${rootDir.name}/Downloads…"
                         return@setDownloadListener
                       }
                       if (scheme != "http" && scheme != "https") {
@@ -1158,23 +1603,16 @@ fun ServerHubBrowserScreen(
                         return@setDownloadListener
                       }
                       val cookieHdr = runCatching { CookieManager.getInstance().getCookie(dlUrl) }.getOrNull()
-                      isDownloadingFile = true
-                      infoBanner = "Downloading to ${rootDir.name}/Downloads…"
-                      scope.launch {
-                        val res =
-                          withContext(Dispatchers.IO) {
-                            BrowserPreferences.downloadUrlToSharedDownloads(
-                              url = dlUrl,
-                              rootDir = rootDir,
-                              userAgent = userAgent ?: settings.userAgentString,
-                              contentDisposition = contentDisposition,
-                              mimeType = mimetype,
-                              cookieHeader = cookieHdr,
-                            )
-                          }
-                        isDownloadingFile = false
-                        infoBanner = res.message
-                      }
+                      val item =
+                        BrowserDownloadManager.enqueueHttpDownload(
+                          url = dlUrl,
+                          rootDir = rootDir,
+                          userAgent = userAgent ?: settings.userAgentString,
+                          contentDisposition = contentDisposition,
+                          mimeType = mimetype,
+                          cookieHeader = cookieHdr,
+                        )
+                      infoBanner = "Downloading ${item.fileName} (no size limit)…"
                     }
 
                     webChromeClient =
@@ -1310,6 +1748,15 @@ fun ServerHubBrowserScreen(
                                     closePopupWebView()
                                     errorMessage = "Popup blocked: security certificate is not trusted."
                                   }
+
+                                  override fun onRenderProcessGone(
+                                    pv: WebView?,
+                                    detail: RenderProcessGoneDetail?,
+                                  ): Boolean {
+                                    closePopupWebView()
+                                    errorMessage = "App popup window closed unexpectedly. Tap the link again to retry."
+                                    return true
+                                  }
                                 }
                             }
                           closePopupWebView()
@@ -1426,6 +1873,7 @@ fun ServerHubBrowserScreen(
                           canGoBack = view?.canGoBack() == true
                           canGoForward = view?.canGoForward() == true
                           if (!currentIncognito && !url.isNullOrBlank() && BrowserUrlHelper.isAllowedNavigationScheme(Uri.parse(url).scheme)) {
+                            runCatching { CookieManager.getInstance().flush() }
                             history = BrowserPreferences.recordHistoryVisit(ctx, resolvedTitle, url)
                           }
                         }
@@ -1469,15 +1917,19 @@ fun ServerHubBrowserScreen(
                         ): Boolean {
                           isLoading = false
                           val crashed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail?.didCrash() == true
+                          val failedUrl = currentActiveUrl ?: pendingUrlToLoad
+                          lastFailedUrl = failedUrl
                           errorMessage =
-                            if (crashed) "Web page ran out of memory or crashed. Tap Retry to reload."
-                            else "Web page renderer restarted. Tap Retry to reload."
-                          lastFailedUrl = currentActiveUrl
+                            if (crashed) "Web page ran out of memory or crashed. Retry or open in Full Chrome."
+                            else "Web page renderer closed to free memory. Retry or open in Full Chrome."
                           if (view === webViewRef) {
                             webViewRef = null
                           }
-                          runCatching { view?.destroy() }
-                          webViewGeneration += 1
+                          if (!alreadyDestroyed) {
+                            alreadyDestroyed = true
+                            destroyWebViewSafely(view)
+                          }
+                          rendererCrashedUrl = failedUrl
                           return true
                         }
                       }
@@ -1488,7 +1940,10 @@ fun ServerHubBrowserScreen(
                   }
                 },
                 update = { wv ->
-                  CookieManager.getInstance().setAcceptThirdPartyCookies(wv, !currentIncognito)
+                  if (lastAppliedIncognito != currentIncognito) {
+                    lastAppliedIncognito = currentIncognito
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(wv, !currentIncognito)
+                  }
                   val target = pendingUrlToLoad
                   if (target != null && lastAppliedNonce != pendingLoadNonce) {
                     lastAppliedNonce = pendingLoadNonce
@@ -1496,10 +1951,20 @@ fun ServerHubBrowserScreen(
                   }
                 },
                 onRelease = { wv ->
-                  wv.stopLoading()
-                  wv.destroy()
+                  if (currentIncognito && !alreadyDestroyed) {
+                    runCatching {
+                      wv.clearCache(true)
+                      wv.clearFormData()
+                      wv.clearHistory()
+                      CookieManager.getInstance().removeSessionCookies(null)
+                    }
+                  }
                   if (webViewRef === wv) {
                     webViewRef = null
+                  }
+                  if (!alreadyDestroyed) {
+                    alreadyDestroyed = true
+                    destroyWebViewSafely(wv)
                   }
                 },
               )
@@ -1677,10 +2142,12 @@ fun ServerHubBrowserScreen(
               }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            AndroidView(
-              modifier = Modifier.weight(1f).fillMaxWidth(),
-              factory = { activePopup },
-            )
+            key(activePopup) {
+              AndroidView(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                factory = { activePopup },
+              )
+            }
           }
         }
       }
@@ -1870,6 +2337,77 @@ fun ServerHubBrowserScreen(
       onDismiss = { showBookmarksSheet = false },
     )
   }
+
+  if (showDownloadsSheet) {
+    BrowserDownloadsDialog(
+      downloads = downloadsList,
+      rootDir = sharedRootDir,
+      onCancelDownload = { BrowserDownloadManager.cancelDownload(it) },
+      onRetryDownload = { BrowserDownloadManager.retryDownload(it, sharedRootDir) },
+      onRemoveDownload = { BrowserDownloadManager.removeDownload(it) },
+      onClearFinished = { BrowserDownloadManager.clearFinished() },
+      onOpenFile = { file ->
+        infoBanner = "Saved at ${file.name} in /Downloads"
+        onOpenDownloadsFolder?.invoke()
+      },
+      onDeleteSavedFile = { file ->
+        runCatching { file.delete() }
+      },
+      onOpenDownloadsFolder = onOpenDownloadsFolder,
+      onDismiss = { showDownloadsSheet = false },
+    )
+  }
+
+  if (showTabsDialog) {
+    BrowserTabsDialog(
+      tabs = tabs,
+      activeTabId = activeTabId,
+      onSelectTab = { id ->
+        val selected = tabs.firstOrNull { it.id == id }
+        if (selected != null) {
+          activeTabId = selected.id
+          incognitoEnabled = selected.isIncognito
+          desktopMode = selected.isDesktopMode
+          showTabsDialog = false
+          splitViewEnabled = false
+          if (selected.url != null) {
+            navigateToResolved(selected.url)
+          } else {
+            goHome()
+          }
+        }
+      },
+      onCloseTab = { id ->
+        val remaining = tabs.filterNot { it.id == id }
+        if (remaining.isEmpty()) {
+          val fresh = BrowserTabState(isIncognito = false)
+          tabs = listOf(fresh)
+          activeTabId = fresh.id
+          incognitoEnabled = false
+          goHome()
+        } else {
+          tabs = remaining
+          if (activeTabId == id) {
+            val next = remaining.first()
+            activeTabId = next.id
+            incognitoEnabled = next.isIncognito
+            desktopMode = next.isDesktopMode
+            if (next.url != null) navigateToResolved(next.url) else goHome()
+          }
+        }
+      },
+      onNewTab = { isPriv ->
+        val fresh = BrowserTabState(isIncognito = isPriv, isDesktopMode = desktopMode)
+        tabs = tabs + fresh
+        activeTabId = fresh.id
+        incognitoEnabled = isPriv
+        showTabsDialog = false
+        splitViewEnabled = false
+        goHome()
+      },
+      onDismiss = { showTabsDialog = false },
+    )
+  }
 }
 
 @Composable
@@ -1931,7 +2469,9 @@ private fun BrowserLibraryDialog(
                   Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                   ) {
+                    SiteFaviconAvatar(url = item.url, size = 24.dp)
                     Column(modifier = Modifier.weight(1f)) {
                       Text(
                         text = item.title,
@@ -1993,7 +2533,9 @@ private fun BrowserLibraryDialog(
                   Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                   ) {
+                    SiteFaviconAvatar(url = h.url, size = 24.dp)
                     Column(modifier = Modifier.weight(1f)) {
                       Text(
                         text = h.title,
@@ -2124,19 +2666,23 @@ private fun BrowserStartPage(
                   verticalAlignment = Alignment.CenterVertically,
                   horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                  Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    modifier = Modifier.size(36.dp),
-                  ) {
-                    Box(contentAlignment = Alignment.Center) {
-                      Icon(
-                        imageVector = shortcut.icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                      )
+                  if (shortcut.id == "local_server") {
+                    Surface(
+                      shape = RoundedCornerShape(10.dp),
+                      color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                      modifier = Modifier.size(36.dp),
+                    ) {
+                      Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                          imageVector = shortcut.icon,
+                          contentDescription = null,
+                          tint = MaterialTheme.colorScheme.primary,
+                          modifier = Modifier.size(20.dp),
+                        )
+                      }
                     }
+                  } else {
+                    SiteFaviconAvatar(url = shortcut.url, size = 34.dp)
                   }
                   Column(modifier = Modifier.weight(1f)) {
                     Text(
