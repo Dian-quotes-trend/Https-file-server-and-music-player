@@ -547,6 +547,26 @@ class AllNewFeaturesTest {
   }
 
   @Test
+  fun browserUrlHelper_supportsMetaAppDeepLinksSafely() {
+    listOf("instagram://user?username=test", "fb://profile/123", "fb-messenger://user/123", "threads://user/test")
+      .forEach { url ->
+        val result = BrowserUrlHelper.parseWebIntentUrl(
+          rawUrl = url,
+          hostPackageName = context.packageName,
+          isActivityResolvable = { true },
+        )
+        assertTrue("$url should be offered to its installed app", result is WebIntentResolution.LaunchExternal)
+      }
+
+    val unavailable = BrowserUrlHelper.parseWebIntentUrl(
+      rawUrl = "instagram://user?username=test",
+      hostPackageName = context.packageName,
+      isActivityResolvable = { false },
+    )
+    assertTrue(unavailable is WebIntentResolution.Blocked)
+  }
+
+  @Test
   fun browserUrlHelper_detectsTikTokAndSameSiteHosts() {
     assertTrue(BrowserUrlHelper.isTikTokHost("https://www.tiktok.com/foryou"))
     assertTrue(BrowserUrlHelper.isTikTokHost("https://m.tiktok.com/v/12345.html"))
