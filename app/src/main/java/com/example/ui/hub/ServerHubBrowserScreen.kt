@@ -322,6 +322,7 @@ fun ServerHubBrowserScreen(
   var customFullscreenView by remember { mutableStateOf<View?>(null) }
   var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
   var pendingFileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+  var pendingWebPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
   var popupWebView by remember { mutableStateOf<WebView?>(null) }
   var popupTitle by remember { mutableStateOf("") }
   var popupUrl by remember { mutableStateOf("") }
@@ -394,6 +395,32 @@ fun ServerHubBrowserScreen(
           null
         }
       callback.onReceiveValue(uris)
+    }
+
+  val webPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+      val request = pendingWebPermissionRequest
+      pendingWebPermissionRequest = null
+      if (request != null) {
+        val secureOrigin = request.origin?.scheme.equals("https", ignoreCase = true)
+        val granted = ArrayList<String>()
+        if (secureOrigin) {
+          for (resource in request.resources) {
+            when (resource) {
+              PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID,
+              PermissionRequest.RESOURCE_MIDI_SYSEX -> granted.add(resource)
+              PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                if (results[android.Manifest.permission.CAMERA] == true ||
+                  ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) granted.add(resource)
+              PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                if (results[android.Manifest.permission.RECORD_AUDIO] == true ||
+                  ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) granted.add(resource)
+            }
+          }
+        }
+        if (granted.isNotEmpty()) runCatching { request.grant(granted.toTypedArray()) }
+        else runCatching { request.deny() }
+      }
     }
 
   fun closeCustomFullscreenView() {
@@ -1998,21 +2025,39 @@ fun ServerHubBrowserScreen(
 
                         override fun onPermissionRequest(request: PermissionRequest?) {
                           if (request == null) return
-                          val granted = ArrayList<String>()
-                          val hasCam = ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                          val hasMic = ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                          for (res in request.resources) {
-                            when (res) {
+                          // Only grant web permissions to secure HTTPS origins.
+                          val secureOrigin = request.origin?.scheme.equals("https", ignoreCase = true)
+                          if (!secureOrigin) {
+                            runCatching { request.deny() }
+                            return
+                          }
+                          val runtimePermissions = ArrayList<String>()
+                          if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources &&
+                            ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                            runtimePermissions.add(android.Manifest.permission.CAMERA)
+                          }
+                          if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources &&
+                            ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                            runtimePermissions.add(android.Manifest.permission.RECORD_AUDIO)
+                          }
+                          val alreadyGranted = request.resources.filter { resource ->
+                            when (resource) {
                               PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID,
-                              PermissionRequest.RESOURCE_MIDI_SYSEX -> granted.add(res)
-                              PermissionRequest.RESOURCE_VIDEO_CAPTURE -> if (hasCam) granted.add(res)
-                              PermissionRequest.RESOURCE_AUDIO_CAPTURE -> if (hasMic) granted.add(res)
+                              PermissionRequest.RESOURCE_MIDI_SYSEX -> true
+                              PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                                ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                              PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                                ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                              else -> false
                             }
                           }
-                          if (granted.isNotEmpty()) {
-                            request.grant(granted.toTypedArray())
+                          if (runtimePermissions.isEmpty()) {
+                            if (alreadyGranted.isNotEmpty()) runCatching { request.grant(alreadyGranted.toTypedArray()) }
+                            else runCatching { request.deny() }
                           } else {
-                            request.deny()
+                            pendingWebPermissionRequest?.let { runCatching { it.deny() } }
+                            pendingWebPermissionRequest = request
+                            webPermissionLauncher.launch(runtimePermissions.toTypedArray())
                           }
                         }
 
