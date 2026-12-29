@@ -446,3 +446,130 @@ The task is complete only when:
 - Chess, WhatsApp, LAN file serving, backup and unrelated features remain unchanged.
 
 **Do not mark the work complete based only on compiling or showing a browser screenshot. Report the functional test evidence.**
+
+
+---
+
+# 17. Prior FSI browser changes — read before implementation
+
+**This section supersedes any earlier assumption that these items have not yet been implemented.** The repository history contains targeted browser changes from the preceding work session. AI Studio must inspect and preserve them, not duplicate them or overwrite them with an older version.
+
+The following commits were found on `main` before this specification update:
+
+| Commit | File(s) | Change already made |
+|---|---|---|
+| `930c69acf922b4bf270647940aa93960ffaea026` | `app/src/main/java/com/example/ui/hub/ServerHubBrowserScreen.kt` | Added Android runtime camera/microphone permission requests for WebView pages, HTTPS-origin check and pending permission request state. |
+| `b1caaa4c94aec9d59c2e285a3277d1e40e154596` | `app/src/main/java/com/example/lanfilebox/hub/BrowserUrlHelper.kt` | Added `instagram`, `fb`, `fb-messenger` and `threads` to the safe app deep-link scheme list. |
+| `9b3d4723d742be8998fa20e9cf2593b85bc45620` | `app/src/main/AndroidManifest.xml` | Added browsable intent/package-visibility declarations for the Instagram, Facebook, Messenger and Threads schemes. |
+| `b14e3f6d19d06ad515d24e3117dc365140d7d504` | `app/src/test/java/com/example/AllNewFeaturesTest.kt` | Added a unit test for Meta app deep-link resolution, including the unavailable-app case. |
+
+These are existing repository changes, not proposed changes. Keep them unless a demonstrated defect requires a narrowly scoped correction. Do not remove or revert them as part of this task.
+
+## 17.1 Existing Meta app deep-link implementation
+
+The current `BrowserUrlHelper.SAFE_APP_DEEP_LINK_SCHEMES` includes:
+
+- `instagram:`
+- `fb:`
+- `fb-messenger:`
+- `threads:`
+
+The current manifest declares browsable intent visibility for those schemes. The existing test checks that installed handlers can be offered a launch and that an unavailable Instagram handler returns `WebIntentResolution.Blocked`.
+
+**Important limitation:** these changes only add native app-scheme routing and package visibility. They do not prove that `https://www.instagram.com/` renders correctly inside WebView. They do not fix Instagram HTML/JavaScript bootstrap, page redirects, cookies, blocked resources or main-frame rendering. Do not report the “meta” page issue as fixed because these deep-link changes exist.
+
+## 17.2 Existing camera/microphone permission implementation
+
+The current main browser has:
+
+- A `pendingWebPermissionRequest` state slot.
+- An Activity Result launcher for Android camera and microphone runtime permissions.
+- An HTTPS-origin check before granting web resources.
+- A callback that grants requested camera/microphone resources when the corresponding Android runtime permission is granted.
+
+AI Studio must audit this implementation rather than adding a second independent permission launcher or another competing permission state.
+
+Specific issues to verify and fix only if confirmed:
+
+1. The implementation uses one mutable pending request slot. Confirm that simultaneous or successive WebView requests cannot overwrite or incorrectly complete one another.
+2. Bind the pending request to its originating WebView/tab generation and origin. Deny and clear it when the tab closes, the WebView is replaced/destroyed, the origin changes or the host is disposed.
+3. Ensure the Activity Result callback cannot grant a stale request after navigation or WebView teardown.
+4. The current callback includes protected-media and MIDI resources in its grant list without a separate user-consent/resource policy. Review each resource independently; never grant unsupported or unrequested resources as a side effect of camera/microphone permission.
+5. Ensure every request is completed exactly once and exceptions from stale WebView permission objects are handled safely.
+6. Test denial, partial grant, “don’t ask again”, repeated prompts, tab switching and activity recreation.
+
+Do not remove the existing HTTPS-origin requirement.
+
+## 17.3 Existing user-agent implementation that still needs correction
+
+The current `BrowserUrlHelper.kt` still contains:
+
+- `FALLBACK_CHROME_VERSION = "131.0.0.0"`.
+- A hard-coded fallback mobile Chrome user-agent.
+- A desktop UA fallback that also uses the hard-coded Chrome 131 version.
+- A unit test that explicitly expects the Chrome 131 fallback.
+
+This conflicts with the requirement to report the actual WebView provider identity and not fabricate a Chrome version. AI Studio must update the implementation and its tests together:
+
+- Prefer the current WebView provider's actual default UA.
+- Do not invent a Chrome version if the provider UA cannot be read.
+- Keep desktop layout mode separate from claims about the actual browser engine.
+- Preserve a safe platform UA fallback rather than fabricating a Chrome build.
+- Update the existing test assertions so they test the new correct behaviour and no longer require Chrome 131.
+
+Do not blindly delete UA compatibility logic. Verify mobile/desktop behaviour on TikTok and Instagram after the change.
+
+## 17.4 Existing deep-link fallback gap to assess
+
+For a direct safe app scheme such as `instagram://...`, current `parseWebIntentUrl()` returns `Blocked` when no installed app resolves the intent. Unlike the `intent://` path, it does not itself have a browser fallback URL.
+
+AI Studio should assess whether a safe, deterministic HTTPS fallback can be derived for supported schemes (for example Instagram web URL) without guessing arbitrary URL transformations or creating redirect loops. If no trustworthy mapping exists, show a useful user-facing message and preserve the original page. Do not silently swallow user-initiated navigation.
+
+Do not conflate this app-scheme fallback issue with the reported Instagram web-page “meta” rendering symptom.
+
+## 17.5 What is not yet proven by the prior changes
+
+The preceding commits do not provide evidence that any of the following has been completed:
+
+- Instagram HTTPS page rendering fixed.
+- Instagram feed, login, Reels or upload verified.
+- TikTok authenticated downloads verified.
+- Large blob downloads converted to bounded/chunked transfer.
+- Full Chrome handoff verified.
+- All app intent categories covered.
+- Per-site ad-block exceptions implemented and tested.
+- All WebView construction sites aligned.
+- Permission lifecycle race tests added.
+- Physical-device browser compatibility tests passed.
+
+Treat these as open work until AI Studio supplies test evidence.
+
+# 18. AI Studio execution ownership — do not manually patch source
+
+**The user explicitly requires AI Studio to implement the browser repair. This document is the instruction artifact; ChatGPT must not make direct/manual application-source changes for this task.**
+
+AI Studio must:
+
+1. Read this entire file and inspect the latest repository source and commit history.
+2. Treat the prior commits in Section 17 as existing implementation.
+3. Produce a short audit report identifying what is already present, what is defective, and the exact source/test files it intends to modify.
+4. Implement the remaining fixes directly in the repository using the AI Studio workflow.
+5. Preserve existing working code and make small, targeted changes. No sweeping WebView rewrite and no duplicate permission, deep-link or manifest declarations.
+6. Update tests alongside every behaviour change.
+7. Run the relevant tests and build checks, and report actual results.
+8. Do not claim Instagram, TikTok, Chrome handoff or device compatibility is fixed without the corresponding test evidence.
+
+### Explicit no-duplicate instructions
+
+- Do not re-add the Meta app schemes to `BrowserUrlHelper.kt`.
+- Do not duplicate the Meta scheme declarations in `AndroidManifest.xml`.
+- Do not add a second camera/microphone permission launcher or another unrelated pending permission state.
+- Do not re-add the Meta deep-link unit test under a different name.
+- Do not retain or reintroduce the hard-coded Chrome 131 fallback merely to satisfy an old test.
+- Do not change unrelated app modules or remove previous browser fixes.
+
+### First task for AI Studio
+
+Before implementation, compare the current `main` branch with the four prior commits listed above. Then inspect the live source for the actual Instagram “meta” symptom. Confirm whether the word appears as the page title, visible page content, an error message or an intent/redirect result. Only after that diagnosis should AI Studio change the relevant code.
+
+**The user wants the Markdown specification updated for AI Studio, not a manual code patch from ChatGPT.**
