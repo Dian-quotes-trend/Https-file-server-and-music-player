@@ -336,7 +336,7 @@ private fun DownloadRowCard(
             )
           }
         } else {
-          if (isFailedOrCanceled) {
+          if (isFailedOrCanceled && item.canRetry) {
             IconButton(onClick = onRetry) {
               Icon(
                 imageVector = Icons.Outlined.Refresh,

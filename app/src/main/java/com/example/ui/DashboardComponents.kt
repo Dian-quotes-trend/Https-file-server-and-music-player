@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FastForward
@@ -577,6 +578,7 @@ fun ServerConfigCard(
   onApplyPort: () -> Unit,
   onSelectBindIp: (String) -> Unit,
   onSelectRoot: (RootPreset) -> Unit,
+  onToggleWildcardFallback: ((Boolean) -> Unit)? = null,
 ) {
   ElevatedCard(
     modifier = Modifier.fillMaxWidth(),
@@ -633,22 +635,68 @@ fun ServerConfigCard(
           text = "Bind Interface / IP",
           style = MaterialTheme.typography.titleMedium,
         )
+        val isWildcardSelected = uiState.settings.bindIp == com.example.ServerPreferences.BIND_ALL_INTERFACES
+        val runtime = uiState.runtime
+        val reachabilityLabel =
+          if (runtime.status == com.example.ServerStatus.RUNNING) {
+            if (runtime.isLanReachable) "LAN reachable at ${runtime.primaryUrl}" else "Localhost only (${runtime.primaryUrl})"
+          } else {
+            "Server stopped"
+          }
         Text(
           text =
-            if (uiState.settings.bindIp == com.example.ServerPreferences.BIND_ALL_INTERFACES) {
-              "0.0.0.0 (All network interfaces — recommended)"
+            if (isWildcardSelected) {
+              "0.0.0.0 (All network interfaces)"
             } else {
               "Bound strictly to ${uiState.settings.bindIp}"
             },
           style = MaterialTheme.typography.labelMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Text(
+          text = reachabilityLabel,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.testTag("bind_reachability_status"),
+        )
+        if (isWildcardSelected || runtime.isWildcardBind && runtime.status == com.example.ServerStatus.RUNNING) {
+          Row(
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .background(
+                  color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                  shape = RoundedCornerShape(10.dp),
+                )
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .testTag("wildcard_bind_warning"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.WarningAmber,
+              contentDescription = "Wildcard network binding warning",
+              tint = MaterialTheme.colorScheme.onErrorContainer,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text =
+                if (runtime.wildcardFallbackActive) {
+                  "Fallback active: listening on 0.0.0.0 because ${runtime.configuredBindIp} was unavailable."
+                } else {
+                  "Wildcard bind (0.0.0.0): reachable on all active interfaces. WhatsApp stays loopback-only."
+                },
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+          }
+        }
         FlowRow(
           horizontalArrangement = Arrangement.spacedBy(8.dp),
           verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
           FilterChip(
-            selected = uiState.settings.bindIp == com.example.ServerPreferences.BIND_ALL_INTERFACES,
+            selected = isWildcardSelected,
             onClick = { onSelectBindIp(com.example.ServerPreferences.BIND_ALL_INTERFACES) },
             label = { Text("All (0.0.0.0)") },
             modifier = Modifier.testTag("bind_ip_all"),
@@ -659,6 +707,30 @@ fun ServerConfigCard(
               onClick = { onSelectBindIp(ip) },
               label = { Text(ip) },
               modifier = Modifier.testTag("bind_ip_$ip"),
+            )
+          }
+        }
+        if (!isWildcardSelected && onToggleWildcardFallback != null) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+              Text(
+                text = "Allow 0.0.0.0 fallback on boot",
+                style = MaterialTheme.typography.bodySmall,
+              )
+              Text(
+                text = "Off by default so a missing interface never silently widens exposure.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = uiState.settings.allowWildcardBindFallback,
+              onCheckedChange = onToggleWildcardFallback,
+              modifier = Modifier.testTag("toggle_wildcard_bind_fallback"),
             )
           }
         }
@@ -1731,6 +1803,8 @@ fun LanSecurityAndBatteryCard(
   onBlockIp: (String) -> Pair<Boolean, String> = { false to "" },
   onUnblockIp: (String) -> Pair<Boolean, String> = { false to "" },
   onToast: (String) -> Unit = {},
+  rememberedDeviceCount: Int = 0,
+  onManageTrustedDevices: (() -> Unit)? = null,
 ) {
   var pinInput by rememberSaveable { mutableStateOf("") }
   var ipBlockInput by rememberSaveable { mutableStateOf("") }
@@ -1878,6 +1952,34 @@ fun LanSecurityAndBatteryCard(
                 modifier = Modifier.heightIn(min = 48.dp).testTag("blocked_ip_chip_$blockedIp"),
               )
             }
+          }
+        }
+      }
+
+      if (onManageTrustedDevices != null) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "Trusted LAN Devices ($rememberedDeviceCount)",
+            style = MaterialTheme.typography.titleMedium,
+          )
+          Text(
+            text = "Label devices across DHCP IP changes, set Admin or Read-only access, inspect recent transfers, or revoke/forget single sessions.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          OutlinedButton(
+            onClick = onManageTrustedDevices,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("manage_trusted_devices_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Devices,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Manage Remembered Devices")
           }
         }
       }

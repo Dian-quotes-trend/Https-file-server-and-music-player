@@ -1,5 +1,6 @@
 package com.example.ui.hub
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
@@ -10,11 +11,14 @@ import android.net.http.SslError
 import android.os.Build
 import android.print.PrintAttributes
 import android.print.PrintManager
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
@@ -75,6 +79,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Bookmarks
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Computer
@@ -168,11 +173,19 @@ import com.example.R
 import com.example.ServerPreferences
 import com.example.lanfilebox.hub.BrowserAdBlocker
 import com.example.lanfilebox.hub.BrowserBookmark
+import com.example.lanfilebox.hub.BrowserDiagnostics
+import com.example.lanfilebox.hub.BrowserDiagnosticsSnapshot
 import com.example.lanfilebox.hub.BrowserDownloadManager
 import com.example.lanfilebox.hub.BrowserDownloadStatus
 import com.example.lanfilebox.hub.BrowserHistoryEntry
+import com.example.lanfilebox.hub.BrowserIntentOutcome
+import com.example.lanfilebox.hub.BrowserPermissionCoordinator
 import com.example.lanfilebox.hub.BrowserPreferences
+import com.example.lanfilebox.hub.BrowserSiteCompatibilityPolicy
 import com.example.lanfilebox.hub.BrowserUrlHelper
+import com.example.lanfilebox.hub.BrowserWebViewBoundary
+import com.example.lanfilebox.hub.BrowserWebViewConfig
+import com.example.lanfilebox.hub.WebPermissionOutcome
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -214,62 +227,6 @@ private fun destroyWebViewSafely(webView: WebView?) {
   runCatching { (wv.parent as? ViewGroup)?.removeView(wv) }
   runCatching { wv.removeAllViews() }
   runCatching { wv.destroy() }
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-private fun configureModernWebView(
-  webView: WebView,
-  context: android.content.Context,
-  desktopMode: Boolean,
-  incognito: Boolean,
-) {
-  webView.layoutParams =
-    ViewGroup.LayoutParams(
-      ViewGroup.LayoutParams.MATCH_PARENT,
-      ViewGroup.LayoutParams.MATCH_PARENT,
-    )
-  // Let Chromium manage its own compositor layer; forcing LAYER_TYPE_HARDWARE + offscreenPreRaster
-  // spikes GPU/renderer memory and triggers renderer process crashes on heavy video sites.
-  webView.isFocusable = true
-  webView.isFocusableInTouchMode = true
-  webView.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-
-  val cm = CookieManager.getInstance()
-  cm.setAcceptCookie(true)
-  cm.setAcceptThirdPartyCookies(webView, !incognito)
-
-  val defaultUa = WebSettings.getDefaultUserAgent(context)
-  webView.settings.apply {
-    userAgentString = BrowserUrlHelper.buildModernUserAgent(defaultUa, desktopMode)
-    javaScriptEnabled = true
-    domStorageEnabled = true
-    @Suppress("DEPRECATION")
-    databaseEnabled = true
-    allowFileAccess = false
-    allowContentAccess = false
-    @Suppress("DEPRECATION")
-    allowFileAccessFromFileURLs = false
-    @Suppress("DEPRECATION")
-    allowUniversalAccessFromFileURLs = false
-    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-    javaScriptCanOpenWindowsAutomatically = true
-    setSupportMultipleWindows(true)
-    @Suppress("DEPRECATION")
-    setGeolocationEnabled(true)
-    useWideViewPort = true
-    loadWithOverviewMode = true
-    setSupportZoom(true)
-    builtInZoomControls = true
-    displayZoomControls = false
-    textZoom = 100
-    layoutAlgorithm = WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
-    offscreenPreRaster = false
-    mediaPlaybackRequiresUserGesture = false
-    cacheMode = WebSettings.LOAD_DEFAULT
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      safeBrowsingEnabled = true
-    }
-  }
 }
 
 /**
@@ -321,7 +278,7 @@ fun ServerHubBrowserScreen(
   var pendingLoadNonce by remember { mutableIntStateOf(0) }
   var customFullscreenView by remember { mutableStateOf<View?>(null) }
   var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
-  var pendingFileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+  val permissionCoordinator = remember { BrowserPermissionCoordinator() }
   var pendingWebPermissionRequest by remember { mutableStateOf<PermissionRequest?>(null) }
   var popupWebView by remember { mutableStateOf<WebView?>(null) }
   var popupTitle by remember { mutableStateOf("") }
@@ -333,10 +290,13 @@ fun ServerHubBrowserScreen(
   var history by remember { mutableStateOf(BrowserPreferences.getHistory(context)) }
   var incognitoEnabled by remember { mutableStateOf(BrowserPreferences.isIncognitoEnabled(context)) }
   var desktopMode by remember { mutableStateOf(false) }
+  var userExplicitDesktopMode by remember { mutableStateOf(false) }
   var appFocusMode by remember { mutableStateOf(false) }
   var showBookmarksSheet by remember { mutableStateOf(false) }
   var showDownloadsSheet by remember { mutableStateOf(false) }
   var showTabsDialog by remember { mutableStateOf(false) }
+  var showSiteInfoDialog by remember { mutableStateOf(false) }
+  var showDiagnosticsDialog by remember { mutableStateOf(false) }
   var showOverflowMenu by remember { mutableStateOf(false) }
   var showFindBar by remember { mutableStateOf(false) }
   var findQuery by remember { mutableStateOf("") }
@@ -347,6 +307,15 @@ fun ServerHubBrowserScreen(
   var showZoomDialog by remember { mutableStateOf(false) }
   var pageSourceText by remember { mutableStateOf<String?>(null) }
   var pendingGeoPrompt by remember { mutableStateOf<Pair<String, android.webkit.GeolocationPermissions.Callback>?>(null) }
+  val providerInfo = remember(context) { BrowserWebViewConfig.getWebViewProviderInfo(context) }
+  var diagnostics by remember {
+    mutableStateOf(
+      BrowserDiagnosticsSnapshot(
+        webViewPackage = providerInfo.packageName,
+        webViewVersion = providerInfo.versionName,
+      ),
+    )
+  }
   val isDownloadingFile = activeDownloadCount > 0
 
   // Chrome/Brave-style multi-tab state
@@ -376,12 +345,11 @@ fun ServerHubBrowserScreen(
   val currentIncognito by rememberUpdatedState(incognitoEnabled)
   val currentDesktopMode by rememberUpdatedState(desktopMode)
   val currentActiveUrl by rememberUpdatedState(activeUrl)
+  val currentTabIdState by rememberUpdatedState(activeTabId)
+  val currentWebViewGenState by rememberUpdatedState(webViewGeneration)
 
   val fileChooserLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-      val callback = pendingFileChooserCallback
-      pendingFileChooserCallback = null
-      if (callback == null) return@rememberLauncherForActivityResult
       val data = result.data
       val uris =
         if (result.resultCode == Activity.RESULT_OK && data != null) {
@@ -394,32 +362,33 @@ fun ServerHubBrowserScreen(
         } else {
           null
         }
-      callback.onReceiveValue(uris)
+      permissionCoordinator.completeFileChooser(uris)
     }
 
   val webPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
-      val request = pendingWebPermissionRequest
-      pendingWebPermissionRequest = null
-      if (request != null) {
-        val secureOrigin = request.origin?.scheme.equals("https", ignoreCase = true)
-        val granted = ArrayList<String>()
-        if (secureOrigin) {
-          for (resource in request.resources) {
-            when (resource) {
-              PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID,
-              PermissionRequest.RESOURCE_MIDI_SYSEX -> granted.add(resource)
-              PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
-                if (results[android.Manifest.permission.CAMERA] == true ||
-                  ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) granted.add(resource)
-              PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
-                if (results[android.Manifest.permission.RECORD_AUDIO] == true ||
-                  ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) granted.add(resource)
+      val granted =
+        permissionCoordinator.completePendingPermission(
+          context = context,
+          grantResults = results,
+          currentTabId = currentTabIdState,
+          currentWebViewGeneration = currentWebViewGenState,
+          currentPageUrl = currentActiveUrl,
+        )
+      pendingWebPermissionRequest = permissionCoordinator.pendingPermission?.request
+      if (!granted && results.isNotEmpty() && results.values.any { !it }) {
+        val act = context as? Activity
+        val permanentlyDenied =
+          act != null &&
+            results.keys.any { perm ->
+              results[perm] == false && !ActivityCompat.shouldShowRequestPermissionRationale(act, perm)
             }
+        infoBanner =
+          if (permanentlyDenied) {
+            "Camera or microphone access was denied. Enable it in Android App Settings to allow this site."
+          } else {
+            "Camera or microphone permission was denied for this request."
           }
-        }
-        if (granted.isNotEmpty()) runCatching { request.grant(granted.toTypedArray()) }
-        else runCatching { request.deny() }
       }
     }
 
@@ -455,10 +424,17 @@ fun ServerHubBrowserScreen(
     webViewRef?.clearMatches()
   }
 
+  fun cancelPendingPermissionsAndPrompts() {
+    permissionCoordinator.cancelAll()
+    pendingWebPermissionRequest = null
+    pendingGeoPrompt = null
+  }
+
   fun goHome() {
     closeCustomFullscreenView()
     closePopupWebView()
     cancelPendingJsDialog()
+    cancelPendingPermissionsAndPrompts()
     closeFindBar()
     appFocusMode = false
     webViewRef?.stopLoading()
@@ -479,10 +455,33 @@ fun ServerHubBrowserScreen(
     focusManager.clearFocus()
     errorMessage = null
     lastFailedUrl = null
+    // TikTok must use its true mobile website profile by default unless explicitly overridden.
+    if (BrowserUrlHelper.isTikTokHost(url) && !userExplicitDesktopMode && desktopMode) {
+      desktopMode = false
+      webViewRef?.let { wv ->
+        val baseUa = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull()
+        wv.settings.userAgentString = BrowserUrlHelper.buildModernUserAgent(baseUa, false)
+      }
+    }
+    permissionCoordinator.onOriginNavigated(url)
+    pendingWebPermissionRequest = permissionCoordinator.pendingPermission?.request
+    if (permissionCoordinator.pendingGeolocation == null) pendingGeoPrompt = null
     if (rendererCrashedUrl != null) {
       rendererCrashedUrl = null
       webViewGeneration += 1
     }
+    val initialRedacted = BrowserDiagnostics.sanitizeUrlOriginAndPath(url)
+    diagnostics =
+      diagnostics.copy(
+        currentOrigin = BrowserDiagnostics.extractOrigin(url),
+        initialHostPath = initialRedacted,
+        finalHostPath = initialRedacted,
+        navigationSequence = listOfNotNull(initialRedacted.takeIf { it.isNotBlank() }),
+        lastMainFrameHttpStatus = null,
+        lastMainFrameErrorCode = null,
+        lastMainFrameErrorDesc = "",
+        lastSslErrorCategory = "",
+      )
     urlInput = url
     activeUrl = url
     pendingUrlToLoad = url
@@ -508,13 +507,21 @@ fun ServerHubBrowserScreen(
         context.packageManager.resolveActivity(intent, 0) != null
       }
     when (result) {
-      BrowserUrlHelper.WebIntentResolution.SuppressSilently -> Unit
+      BrowserUrlHelper.WebIntentResolution.SuppressSilently -> {
+        diagnostics = diagnostics.copy(lastIntentOutcome = BrowserIntentOutcome.SUPPRESSED_AUTO_PROBE)
+      }
       is BrowserUrlHelper.WebIntentResolution.LaunchExternal -> {
-        runCatching { context.startActivity(result.intent) }.onFailure {
-          errorMessage = "Could not open the external app for this link."
-        }
+        runCatching { context.startActivity(result.intent) }
+          .onSuccess {
+            diagnostics = diagnostics.copy(lastIntentOutcome = BrowserIntentOutcome.EXTERNAL_LAUNCHED)
+          }
+          .onFailure {
+            diagnostics = diagnostics.copy(lastIntentOutcome = BrowserIntentOutcome.BLOCKED)
+            errorMessage = "Could not open the external app for this link."
+          }
       }
       is BrowserUrlHelper.WebIntentResolution.LoadFallback -> {
+        diagnostics = diagnostics.copy(lastIntentOutcome = BrowserIntentOutcome.FALLBACK_LOADED)
         if (targetView != null) {
           targetView.loadUrl(result.url)
         } else {
@@ -522,6 +529,7 @@ fun ServerHubBrowserScreen(
         }
       }
       is BrowserUrlHelper.WebIntentResolution.Blocked -> {
+        diagnostics = diagnostics.copy(lastIntentOutcome = BrowserIntentOutcome.BLOCKED)
         errorMessage = result.reason
         lastFailedUrl = null
       }
@@ -566,6 +574,9 @@ fun ServerHubBrowserScreen(
       }
       cm.flush()
     }
+    if (!next) {
+      BrowserSiteCompatibilityPolicy.clearPrivateSessionAllowlist()
+    }
     infoBanner =
       if (next) "Private Mode ON: third-party cookies & visit history paused."
       else "Private Mode OFF."
@@ -573,9 +584,10 @@ fun ServerHubBrowserScreen(
 
   fun toggleDesktopMode() {
     val next = !desktopMode
+    userExplicitDesktopMode = next
     desktopMode = next
     webViewRef?.let { wv ->
-      val baseUa = WebSettings.getDefaultUserAgent(context)
+      val baseUa = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull()
       wv.settings.userAgentString = BrowserUrlHelper.buildModernUserAgent(baseUa, next)
       wv.settings.useWideViewPort = true
       wv.settings.loadWithOverviewMode = true
@@ -584,7 +596,7 @@ fun ServerHubBrowserScreen(
         wv.reload()
       }
     }
-    infoBanner = if (next) "Desktop site mode ON" else "Mobile site mode ON"
+    infoBanner = if (next) "Desktop layout mode ON" else "Mobile site mode ON"
   }
 
   fun allowCookiesAndReload() {
@@ -602,6 +614,36 @@ fun ServerHubBrowserScreen(
     infoBanner = "Third-party cookies enabled for feed & login."
   }
 
+  fun openInChromeBrowser(targetUrl: String? = activeUrl) {
+    val target = targetUrl ?: return
+    when (val handoff = BrowserUrlHelper.buildOpenInChromeIntent(context, target)) {
+      is BrowserUrlHelper.BrowserHandoffTarget.Chrome -> {
+        runCatching { context.startActivity(handoff.intent) }
+          .onSuccess {
+            diagnostics = diagnostics.copy(lastIntentOutcome = BrowserIntentOutcome.CHROME_HANDOFF)
+            infoBanner = "Opened in Chrome (cookies & login state are not shared with WebView)."
+          }
+          .onFailure {
+            errorMessage = "Could not launch Chrome."
+          }
+      }
+      is BrowserUrlHelper.BrowserHandoffTarget.DefaultBrowser -> {
+        runCatching { context.startActivity(handoff.intent) }
+          .onSuccess {
+            diagnostics = diagnostics.copy(lastIntentOutcome = BrowserIntentOutcome.DEFAULT_BROWSER_HANDOFF)
+            infoBanner = "${handoff.fallbackReason} Login sessions are not shared."
+          }
+          .onFailure {
+            errorMessage = "No browser app found to open this link."
+          }
+      }
+      is BrowserUrlHelper.BrowserHandoffTarget.Unavailable -> {
+        diagnostics = diagnostics.copy(lastIntentOutcome = BrowserIntentOutcome.BLOCKED)
+        errorMessage = handoff.reason
+      }
+    }
+  }
+
   fun openInCustomTab(targetUrl: String? = activeUrl) {
     val target = targetUrl ?: return
     val customTabIntent =
@@ -612,24 +654,16 @@ fun ServerHubBrowserScreen(
       ) ?: return
     runCatching {
       context.startActivity(customTabIntent)
+    }.onSuccess {
+      diagnostics = diagnostics.copy(lastIntentOutcome = BrowserIntentOutcome.CHROME_HANDOFF)
     }.onFailure {
-      errorMessage = "No browser app found to open this link."
+      errorMessage = "No Custom Tab provider found; opening default browser."
+      openInChromeBrowser(target)
     }
   }
 
   fun openInExternalBrowser() {
-    val target = activeUrl ?: return
-    val uri = runCatching { Uri.parse(target) }.getOrNull() ?: return
-    if (!BrowserUrlHelper.isAllowedNavigationScheme(uri.scheme)) return
-    runCatching {
-      val viewIntent =
-        Intent(Intent.ACTION_VIEW, uri).apply {
-          addCategory(Intent.CATEGORY_BROWSABLE)
-        }
-      context.startActivity(viewIntent)
-    }.onFailure {
-      errorMessage = "No browser app found to open this link."
-    }
+    openInChromeBrowser(activeUrl)
   }
 
   val trimMemoryGen by LanFileBoxApp.trimMemoryGeneration.collectAsStateWithLifecycle()
@@ -670,6 +704,8 @@ fun ServerHubBrowserScreen(
       }
       pendingJsDialog != null -> cancelPendingJsDialog()
       pageSourceText != null -> pageSourceText = null
+      showDiagnosticsDialog -> showDiagnosticsDialog = false
+      showSiteInfoDialog -> showSiteInfoDialog = false
       showBookmarksSheet -> showBookmarksSheet = false
       showFindBar -> closeFindBar()
       appFocusMode -> appFocusMode = false
@@ -714,8 +750,7 @@ fun ServerHubBrowserScreen(
       closeCustomFullscreenView()
       closePopupWebView()
       cancelPendingJsDialog()
-      pendingFileChooserCallback?.onReceiveValue(null)
-      pendingFileChooserCallback = null
+      cancelPendingPermissionsAndPrompts()
       // Main WebView destruction is owned exclusively by AndroidView.onRelease to avoid double-destroy.
     }
   }
@@ -877,7 +912,7 @@ fun ServerHubBrowserScreen(
                   ) {
                     if (!isUrlFieldFocused && activeUrl != null) {
                       SiteFaviconAvatar(url = activeUrl, size = 20.dp)
-                      Spacer(modifier = Modifier.width(6.dp))
+                      Spacer(modifier = Modifier.width(2.dp))
                     }
                     val leadingIcon =
                       when {
@@ -902,13 +937,27 @@ fun ServerHubBrowserScreen(
                           stringResource(R.string.cd_browser_unencrypted_http)
                         else -> null
                       }
-                    Icon(
-                      imageVector = leadingIcon,
-                      contentDescription = leadingDesc,
-                      tint = leadingTint,
-                      modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    if (!isUrlFieldFocused && activeUrl != null) {
+                      IconButton(
+                        onClick = { showSiteInfoDialog = true },
+                        modifier = Modifier.testTag("hub_browser_site_info_button"),
+                      ) {
+                        Icon(
+                          imageVector = leadingIcon,
+                          contentDescription = leadingDesc ?: stringResource(R.string.browser_site_info),
+                          tint = leadingTint,
+                          modifier = Modifier.size(16.dp),
+                        )
+                      }
+                    } else {
+                      Icon(
+                        imageVector = leadingIcon,
+                        contentDescription = leadingDesc,
+                        tint = leadingTint,
+                        modifier = Modifier.size(16.dp),
+                      )
+                      Spacer(modifier = Modifier.width(6.dp))
+                    }
                     Box(
                       modifier = Modifier.weight(1f).padding(vertical = 10.dp),
                       contentAlignment = Alignment.CenterStart,
@@ -1164,11 +1213,27 @@ fun ServerHubBrowserScreen(
                         },
                       )
                       DropdownMenuItem(
-                        text = { Text(stringResource(R.string.browser_open_chrome)) },
+                        text = { Text(stringResource(R.string.browser_open_in_chrome)) },
                         leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null) },
                         onClick = {
                           showOverflowMenu = false
+                          openInChromeBrowser(activeUrl)
+                        },
+                      )
+                      DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_open_custom_tab)) },
+                        leadingIcon = { Icon(Icons.Outlined.Public, contentDescription = null) },
+                        onClick = {
+                          showOverflowMenu = false
                           openInCustomTab(activeUrl)
+                        },
+                      )
+                      DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_site_info)) },
+                        leadingIcon = { Icon(Icons.Outlined.Shield, contentDescription = null) },
+                        onClick = {
+                          showOverflowMenu = false
+                          showSiteInfoDialog = true
                         },
                       )
                       DropdownMenuItem(
@@ -1230,6 +1295,14 @@ fun ServerHubBrowserScreen(
                         },
                       )
                     }
+                    DropdownMenuItem(
+                      text = { Text(stringResource(R.string.browser_diagnostics_title)) },
+                      leadingIcon = { Icon(Icons.Outlined.BugReport, contentDescription = null) },
+                      onClick = {
+                        showOverflowMenu = false
+                        showDiagnosticsDialog = true
+                      },
+                    )
                     HorizontalDivider()
                     DropdownMenuItem(
                       text = { Text(stringResource(R.string.browser_clear_data)) },
@@ -1758,7 +1831,7 @@ fun ServerHubBrowserScreen(
                 fontWeight = FontWeight.SemiBold,
               )
               Text(
-                text = "Heavy video pages can overload the embedded WebView renderer. Retry here or open it in Full Chrome.",
+                text = "Heavy video pages can overload the embedded WebView renderer. Retry here or open it in Chrome.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -1773,10 +1846,10 @@ fun ServerHubBrowserScreen(
                   Text(stringResource(R.string.browser_action_retry))
                 }
                 OutlinedButton(
-                  onClick = { openInCustomTab(crashedUrl) },
+                  onClick = { openInChromeBrowser(crashedUrl) },
                   modifier = Modifier.heightIn(min = 48.dp).testTag("hub_browser_crash_open_chrome"),
                 ) {
-                  Text(stringResource(R.string.browser_open_chrome))
+                  Text(stringResource(R.string.browser_open_in_chrome))
                 }
               }
               TextButton(
@@ -1795,9 +1868,10 @@ fun ServerHubBrowserScreen(
                 modifier = Modifier.fillMaxSize().testTag("hub_browser_webview"),
                 factory = { ctx ->
                   WebView(ctx).apply {
-                    configureModernWebView(
+                    BrowserWebViewConfig.configurePublicWebView(
                       webView = this,
                       context = ctx,
+                      boundary = BrowserWebViewBoundary.PUBLIC_TAB,
                       desktopMode = currentDesktopMode,
                       incognito = currentIncognito,
                     )
@@ -1925,19 +1999,104 @@ fun ServerHubBrowserScreen(
                           val hostView = view ?: return false
                           val popup =
                             WebView(hostView.context).apply {
-                              configureModernWebView(
+                              BrowserWebViewConfig.configurePublicWebView(
                                 webView = this,
                                 context = hostView.context,
+                                boundary = BrowserWebViewBoundary.PUBLIC_POPUP,
                                 desktopMode = currentDesktopMode,
                                 incognito = currentIncognito,
                               )
+                              setDownloadListener { dlUrl, ua, disp, mime, _ ->
+                                val scheme = runCatching { Uri.parse(dlUrl).scheme?.lowercase() }.getOrNull()
+                                val rootDir = ServerPreferences(hostView.context).getRootDirectory()
+                                when (scheme) {
+                                  "data" -> {
+                                    val item =
+                                      BrowserDownloadManager.enqueueDataUriDownload(
+                                        dataUri = dlUrl,
+                                        rootDir = rootDir,
+                                        mimeTypeHint = mime,
+                                        contentDisposition = disp,
+                                      )
+                                    infoBanner = "Saving ${item.fileName} to ${rootDir.name}/Downloads…"
+                                  }
+                                  "blob" -> {
+                                    extractAndEnqueueBlobDownload(
+                                      webView = this,
+                                      blobUrl = dlUrl,
+                                      rootDir = rootDir,
+                                      mimeType = mime,
+                                      contentDisposition = disp,
+                                    ) { msg -> infoBanner = msg }
+                                  }
+                                  else -> {
+                                    val cookieHdr = runCatching { CookieManager.getInstance().getCookie(dlUrl) }.getOrNull()
+                                    val item =
+                                      BrowserDownloadManager.enqueueHttpDownload(
+                                        url = dlUrl,
+                                        rootDir = rootDir,
+                                        userAgent = ua ?: settings.userAgentString,
+                                        contentDisposition = disp,
+                                        mimeType = mime,
+                                        cookieHeader = cookieHdr,
+                                        referer = this.url,
+                                      )
+                                    infoBanner = "Downloading ${item.fileName}…"
+                                  }
+                                }
+                              }
                               webChromeClient =
                                 object : WebChromeClient() {
                                   override fun onReceivedTitle(v: WebView?, title: String?) {
                                     popupTitle = title.orEmpty()
                                   }
 
+                                  override fun onShowFileChooser(
+                                    wv: WebView?,
+                                    filePathCallback: ValueCallback<Array<Uri>>?,
+                                    fileChooserParams: FileChooserParams?,
+                                  ): Boolean {
+                                    if (!permissionCoordinator.registerFileChooser(filePathCallback)) {
+                                      return false
+                                    }
+                                    val intent =
+                                      runCatching { fileChooserParams?.createIntent() }.getOrNull()
+                                        ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                                          addCategory(Intent.CATEGORY_OPENABLE)
+                                          type = "*/*"
+                                        }
+                                    return runCatching {
+                                      fileChooserLauncher.launch(intent)
+                                      true
+                                    }.getOrElse {
+                                      permissionCoordinator.completeFileChooser(null)
+                                      false
+                                    }
+                                  }
+
+                                  override fun onPermissionRequest(request: PermissionRequest?) {
+                                    if (request == null) return
+                                    val decision =
+                                      permissionCoordinator.onPermissionRequest(
+                                        context = hostView.context,
+                                        request = request,
+                                        tabId = currentTabIdState,
+                                        webViewGeneration = currentWebViewGenState,
+                                        allowProtectedMedia = false,
+                                      )
+                                    pendingWebPermissionRequest = permissionCoordinator.pendingPermission?.request
+                                    if (decision.outcome == WebPermissionOutcome.REQUEST_ANDROID_PERMISSIONS) {
+                                      webPermissionLauncher.launch(decision.androidPermissionsToRequest.toTypedArray())
+                                    }
+                                  }
+
+                                  override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                                    permissionCoordinator.cancelMatchingRequest(request)
+                                    pendingWebPermissionRequest = permissionCoordinator.pendingPermission?.request
+                                  }
+
                                   override fun onCloseWindow(window: WebView?) {
+                                    cancelPendingPermissionsAndPrompts()
                                     closePopupWebView()
                                   }
                                 }
@@ -1965,6 +2124,20 @@ fun ServerHubBrowserScreen(
                                     return true
                                   }
 
+                                  override fun shouldInterceptRequest(
+                                    pv: WebView?,
+                                    request: WebResourceRequest?,
+                                  ): WebResourceResponse? {
+                                    return BrowserAdBlocker.interceptIfBlocked(
+                                      enabled = currentAdBlockEnabled,
+                                      url = request?.url?.toString(),
+                                      isMainFrame = request?.isForMainFrame == true,
+                                      pageOriginUrl = popupUrl.ifBlank { currentActiveUrl },
+                                      context = hostView.context,
+                                      isIncognito = currentIncognito,
+                                    )
+                                  }
+
                                   override fun onPageFinished(pv: WebView?, url: String?) {
                                     if (!url.isNullOrBlank()) {
                                       popupUrl = url
@@ -1977,6 +2150,11 @@ fun ServerHubBrowserScreen(
                                     error: SslError?,
                                   ) {
                                     handler?.cancel()
+                                    diagnostics =
+                                      diagnostics.copy(
+                                        lastSslErrorCategory = BrowserDiagnostics.classifySslError(error?.primaryError),
+                                      )
+                                    cancelPendingPermissionsAndPrompts()
                                     closePopupWebView()
                                     errorMessage = "Popup blocked: security certificate is not trusted."
                                   }
@@ -1985,6 +2163,9 @@ fun ServerHubBrowserScreen(
                                     pv: WebView?,
                                     detail: RenderProcessGoneDetail?,
                                   ): Boolean {
+                                    diagnostics =
+                                      diagnostics.copy(rendererCrashCount = diagnostics.rendererCrashCount + 1)
+                                    cancelPendingPermissionsAndPrompts()
                                     closePopupWebView()
                                     errorMessage = "App popup window closed unexpectedly. Tap the link again to retry."
                                     return true
@@ -2000,13 +2181,32 @@ fun ServerHubBrowserScreen(
                           return true
                         }
 
+                        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                          if (consoleMessage != null) {
+                            val updatedEvents =
+                              BrowserDiagnostics.appendConsoleEntry(
+                                existing = diagnostics.consoleEvents,
+                                level = consoleMessage.messageLevel().name,
+                                message = consoleMessage.message(),
+                                sourceId = consoleMessage.sourceId(),
+                                lineNumber = consoleMessage.lineNumber(),
+                                verboseEnabled = diagnostics.verboseCollectionEnabled,
+                              )
+                            if (updatedEvents !== diagnostics.consoleEvents) {
+                              diagnostics = diagnostics.copy(consoleEvents = updatedEvents)
+                            }
+                          }
+                          return super.onConsoleMessage(consoleMessage)
+                        }
+
                         override fun onShowFileChooser(
                           webView: WebView?,
                           filePathCallback: ValueCallback<Array<Uri>>?,
                           fileChooserParams: FileChooserParams?,
                         ): Boolean {
-                          pendingFileChooserCallback?.onReceiveValue(null)
-                          pendingFileChooserCallback = filePathCallback
+                          if (!permissionCoordinator.registerFileChooser(filePathCallback)) {
+                            return false
+                          }
                           val intent =
                             runCatching { fileChooserParams?.createIntent() }.getOrNull()
                               ?: Intent(Intent.ACTION_GET_CONTENT).apply {
@@ -2017,63 +2217,58 @@ fun ServerHubBrowserScreen(
                             fileChooserLauncher.launch(intent)
                             true
                           }.getOrElse {
-                            pendingFileChooserCallback = null
-                            filePathCallback?.onReceiveValue(null)
+                            permissionCoordinator.completeFileChooser(null)
                             false
                           }
                         }
 
                         override fun onPermissionRequest(request: PermissionRequest?) {
                           if (request == null) return
-                          // Only grant web permissions to secure HTTPS origins.
-                          val secureOrigin = request.origin?.scheme.equals("https", ignoreCase = true)
-                          if (!secureOrigin) {
-                            runCatching { request.deny() }
-                            return
+                          val decision =
+                            permissionCoordinator.onPermissionRequest(
+                              context = ctx,
+                              request = request,
+                              tabId = currentTabIdState,
+                              webViewGeneration = currentWebViewGenState,
+                              allowProtectedMedia = false,
+                            )
+                          pendingWebPermissionRequest = permissionCoordinator.pendingPermission?.request
+                          if (decision.outcome == WebPermissionOutcome.REQUEST_ANDROID_PERMISSIONS) {
+                            webPermissionLauncher.launch(decision.androidPermissionsToRequest.toTypedArray())
+                          } else if (decision.outcome == WebPermissionOutcome.BUSY_DENIED_INCOMING) {
+                            infoBanner = "Finish the current site permission prompt first."
                           }
-                          val runtimePermissions = ArrayList<String>()
-                          if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources &&
-                            ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                            runtimePermissions.add(android.Manifest.permission.CAMERA)
-                          }
-                          if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources &&
-                            ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                            runtimePermissions.add(android.Manifest.permission.RECORD_AUDIO)
-                          }
-                          val alreadyGranted = request.resources.filter { resource ->
-                            when (resource) {
-                              PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID,
-                              PermissionRequest.RESOURCE_MIDI_SYSEX -> true
-                              PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
-                                ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                              PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
-                                ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                              else -> false
-                            }
-                          }
-                          if (runtimePermissions.isEmpty()) {
-                            if (alreadyGranted.isNotEmpty()) runCatching { request.grant(alreadyGranted.toTypedArray()) }
-                            else runCatching { request.deny() }
-                          } else {
-                            pendingWebPermissionRequest?.let { runCatching { it.deny() } }
-                            pendingWebPermissionRequest = request
-                            webPermissionLauncher.launch(runtimePermissions.toTypedArray())
-                          }
+                        }
+
+                        override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                          permissionCoordinator.cancelMatchingRequest(request)
+                          pendingWebPermissionRequest = permissionCoordinator.pendingPermission?.request
                         }
 
                         override fun onGeolocationPermissionsShowPrompt(
                           origin: String?,
-                          callback: android.webkit.GeolocationPermissions.Callback?,
+                          callback: GeolocationPermissions.Callback?,
                         ) {
-                          if (origin == null || callback == null) return
-                          val hasLoc =
-                            ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                              ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                          if (hasLoc) {
-                            pendingGeoPrompt = origin to callback
-                          } else {
-                            callback.invoke(origin, false, false)
+                          val accepted =
+                            permissionCoordinator.onGeolocationPrompt(
+                              context = ctx,
+                              origin = origin,
+                              callback = callback,
+                              tabId = currentTabIdState,
+                              webViewGeneration = currentWebViewGenState,
+                            )
+                          if (accepted) {
+                            pendingGeoPrompt = permissionCoordinator.pendingGeolocation?.let { it.origin to it.callback }
                           }
+                        }
+
+                        override fun onGeolocationPermissionsHidePrompt() {
+                          permissionCoordinator.resolvePendingGeolocation(
+                            allow = false,
+                            currentTabId = currentTabIdState,
+                            currentWebViewGeneration = currentWebViewGenState,
+                          )
+                          pendingGeoPrompt = permissionCoordinator.pendingGeolocation?.let { it.origin to it.callback }
                         }
 
                         override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -2104,6 +2299,14 @@ fun ServerHubBrowserScreen(
                             return false
                           }
                           if (BrowserUrlHelper.isAllowedNavigationScheme(scheme)) {
+                            if (request.isForMainFrame != false) {
+                              val hop = uri.toString()
+                              diagnostics =
+                                diagnostics.copy(
+                                  lastIntentOutcome = BrowserIntentOutcome.INTERNAL_WEB,
+                                  navigationSequence = BrowserDiagnostics.appendNavHop(diagnostics.navigationSequence, hop),
+                                )
+                            }
                             return false
                           }
                           handleWebIntentNavigation(
@@ -2123,6 +2326,9 @@ fun ServerHubBrowserScreen(
                             enabled = currentAdBlockEnabled,
                             url = request?.url?.toString(),
                             isMainFrame = request?.isForMainFrame == true,
+                            pageOriginUrl = currentActiveUrl ?: view?.url,
+                            context = ctx,
+                            isIncognito = currentIncognito,
                           )
                         }
 
@@ -2136,10 +2342,48 @@ fun ServerHubBrowserScreen(
                             if (!isUrlFieldFocused) {
                               urlInput = url
                             }
+                            permissionCoordinator.onOriginNavigated(url)
+                            pendingWebPermissionRequest = permissionCoordinator.pendingPermission?.request
+                            if (permissionCoordinator.pendingGeolocation == null) {
+                              pendingGeoPrompt = null
+                            }
+                            val sanitized = BrowserDiagnostics.sanitizeUrlOriginAndPath(url)
+                            diagnostics =
+                              diagnostics.copy(
+                                currentOrigin = BrowserDiagnostics.extractOrigin(url),
+                                finalHostPath = sanitized,
+                                navigationSequence = BrowserDiagnostics.appendNavHop(diagnostics.navigationSequence, url),
+                              )
                           }
                           isLoading = true
                           canGoBack = view?.canGoBack() == true
                           canGoForward = view?.canGoForward() == true
+                        }
+
+                        override fun doUpdateVisitedHistory(
+                          view: WebView?,
+                          url: String?,
+                          isReload: Boolean,
+                        ) {
+                          super.doUpdateVisitedHistory(view, url, isReload)
+                          if (!url.isNullOrBlank() && BrowserUrlHelper.isAllowedNavigationScheme(Uri.parse(url).scheme)) {
+                            activeUrl = url
+                            if (!isUrlFieldFocused) {
+                              urlInput = url
+                            }
+                            permissionCoordinator.onOriginNavigated(url)
+                            pendingWebPermissionRequest = permissionCoordinator.pendingPermission?.request
+                            if (permissionCoordinator.pendingGeolocation == null) {
+                              pendingGeoPrompt = null
+                            }
+                            val sanitized = BrowserDiagnostics.sanitizeUrlOriginAndPath(url)
+                            diagnostics =
+                              diagnostics.copy(
+                                currentOrigin = BrowserDiagnostics.extractOrigin(url),
+                                finalHostPath = sanitized,
+                                navigationSequence = BrowserDiagnostics.appendNavHop(diagnostics.navigationSequence, url),
+                              )
+                          }
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
@@ -2150,14 +2394,41 @@ fun ServerHubBrowserScreen(
                             if (!isUrlFieldFocused) {
                               urlInput = url
                             }
+                            permissionCoordinator.onOriginNavigated(url)
+                            pendingWebPermissionRequest = permissionCoordinator.pendingPermission?.request
+                            if (permissionCoordinator.pendingGeolocation == null) {
+                              pendingGeoPrompt = null
+                            }
                           }
                           val resolvedTitle = view?.title.orEmpty()
                           pageTitle = resolvedTitle
                           canGoBack = view?.canGoBack() == true
                           canGoForward = view?.canGoForward() == true
+                          val effectiveUrl = url ?: currentActiveUrl
+                          if (!effectiveUrl.isNullOrBlank()) {
+                            val sanitized = BrowserDiagnostics.sanitizeUrlOriginAndPath(effectiveUrl)
+                            diagnostics =
+                              diagnostics.copy(
+                                currentOrigin = BrowserDiagnostics.extractOrigin(effectiveUrl),
+                                finalHostPath = sanitized,
+                                pageTitle = resolvedTitle,
+                                navigationSequence = BrowserDiagnostics.appendNavHop(diagnostics.navigationSequence, effectiveUrl),
+                              )
+                          }
                           if (!currentIncognito && !url.isNullOrBlank() && BrowserUrlHelper.isAllowedNavigationScheme(Uri.parse(url).scheme)) {
                             runCatching { CookieManager.getInstance().flush() }
                             history = BrowserPreferences.recordHistoryVisit(ctx, resolvedTitle, url)
+                          }
+                        }
+
+                        override fun onReceivedHttpError(
+                          view: WebView?,
+                          request: WebResourceRequest?,
+                          errorResponse: WebResourceResponse?,
+                        ) {
+                          if (request?.isForMainFrame == true) {
+                            diagnostics =
+                              diagnostics.copy(lastMainFrameHttpStatus = errorResponse?.statusCode)
                           }
                         }
 
@@ -2176,6 +2447,11 @@ fun ServerHubBrowserScreen(
                               return
                             }
                             isLoading = false
+                            diagnostics =
+                              diagnostics.copy(
+                                lastMainFrameErrorCode = code,
+                                lastMainFrameErrorDesc = BrowserDiagnostics.redactSensitiveText(desc, 120),
+                              )
                             errorMessage =
                               if (desc.isNotBlank()) "Could not load page: $desc"
                               else "Could not load this website."
@@ -2190,6 +2466,10 @@ fun ServerHubBrowserScreen(
                         ) {
                           handler?.cancel()
                           isLoading = false
+                          diagnostics =
+                            diagnostics.copy(
+                              lastSslErrorCategory = BrowserDiagnostics.classifySslError(error?.primaryError),
+                            )
                           errorMessage = "Connection blocked: security certificate is not trusted."
                           lastFailedUrl = error?.url
                         }
@@ -2202,9 +2482,12 @@ fun ServerHubBrowserScreen(
                           val crashed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail?.didCrash() == true
                           val failedUrl = currentActiveUrl ?: pendingUrlToLoad
                           lastFailedUrl = failedUrl
+                          diagnostics =
+                            diagnostics.copy(rendererCrashCount = diagnostics.rendererCrashCount + 1)
+                          cancelPendingPermissionsAndPrompts()
                           errorMessage =
-                            if (crashed) "Web page ran out of memory or crashed. Retry or open in Full Chrome."
-                            else "Web page renderer closed to free memory. Retry or open in Full Chrome."
+                            if (crashed) "Web page ran out of memory or crashed. Retry or open in Chrome."
+                            else "Web page renderer closed to free memory. Retry or open in Chrome."
                           if (view === webViewRef) {
                             webViewRef = null
                           }
@@ -2234,6 +2517,7 @@ fun ServerHubBrowserScreen(
                   }
                 },
                 onRelease = { wv ->
+                  cancelPendingPermissionsAndPrompts()
                   if (currentIncognito && !alreadyDestroyed) {
                     runCatching {
                       wv.clearCache(true)
@@ -2428,22 +2712,40 @@ fun ServerHubBrowserScreen(
       if (geo != null) {
         AlertDialog(
           onDismissRequest = {
-            geo.second.invoke(geo.first, false, false)
+            permissionCoordinator.resolvePendingGeolocation(
+              allow = false,
+              currentTabId = currentTabIdState,
+              currentWebViewGeneration = currentWebViewGenState,
+            )
             pendingGeoPrompt = null
           },
           title = { Text("Location Request") },
           text = { Text("Allow ${geo.first} to access your device location?") },
           confirmButton = {
-            Button(onClick = {
-              geo.second.invoke(geo.first, true, false)
-              pendingGeoPrompt = null
-            }) { Text("Allow") }
+            Button(
+              onClick = {
+                permissionCoordinator.resolvePendingGeolocation(
+                  allow = true,
+                  currentTabId = currentTabIdState,
+                  currentWebViewGeneration = currentWebViewGenState,
+                )
+                pendingGeoPrompt = null
+              },
+              modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text("Allow") }
           },
           dismissButton = {
-            TextButton(onClick = {
-              geo.second.invoke(geo.first, false, false)
-              pendingGeoPrompt = null
-            }) { Text("Block") }
+            TextButton(
+              onClick = {
+                permissionCoordinator.resolvePendingGeolocation(
+                  allow = false,
+                  currentTabId = currentTabIdState,
+                  currentWebViewGeneration = currentWebViewGenState,
+                )
+                pendingGeoPrompt = null
+              },
+              modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text("Block") }
           },
         )
       }
@@ -2728,6 +3030,7 @@ fun ServerHubBrowserScreen(
       onSelectTab = { id ->
         val selected = tabs.firstOrNull { it.id == id }
         if (selected != null) {
+          cancelPendingPermissionsAndPrompts()
           activeTabId = selected.id
           incognitoEnabled = selected.isIncognito
           desktopMode = selected.isDesktopMode
@@ -2741,10 +3044,12 @@ fun ServerHubBrowserScreen(
         }
       },
       onCloseTab = { id ->
+        cancelPendingPermissionsAndPrompts()
         val closed = tabs.firstOrNull { it.id == id }
         val remaining = tabs.filterNot { it.id == id }
         val closedLastIncognito = closed?.isIncognito == true && remaining.none { it.isIncognito }
         if (closedLastIncognito) {
+          BrowserSiteCompatibilityPolicy.clearPrivateSessionAllowlist()
           runCatching {
             CookieManager.getInstance().removeSessionCookies(null)
             CookieManager.getInstance().flush()
@@ -2774,6 +3079,7 @@ fun ServerHubBrowserScreen(
         }
       },
       onNewTab = { isPriv ->
+        cancelPendingPermissionsAndPrompts()
         val fresh = BrowserTabState(isIncognito = isPriv, isDesktopMode = desktopMode)
         tabs = tabs + fresh
         activeTabId = fresh.id
@@ -2783,6 +3089,97 @@ fun ServerHubBrowserScreen(
         goHome()
       },
       onDismiss = { showTabsDialog = false },
+    )
+  }
+
+  val liveSiteBypassed =
+    BrowserSiteCompatibilityPolicy.isAdBlockBypassed(context, activeUrl, incognitoEnabled)
+  val liveDiagnosticsSnapshot =
+    diagnostics.copy(
+      currentOrigin = BrowserDiagnostics.extractOrigin(activeUrl),
+      pageTitle = pageTitle,
+      effectiveProfile = if (desktopMode) "Desktop" else "Mobile",
+      incognitoEnabled = incognitoEnabled,
+      cookiePolicySummary =
+        if (incognitoEnabled) "First-party only (Private Mode)"
+        else "First-party & third-party enabled",
+      adBlockEnabled = adBlockEnabled,
+      siteAdBlockBypassed = liveSiteBypassed,
+      blockedRequestCount = blockedTrackerCount,
+      activeDownloadCount = activeDownloadCount,
+      completedDownloadCount = downloadsList.count { it.status == BrowserDownloadStatus.COMPLETED },
+      failedDownloadCount = downloadsList.count { it.status == BrowserDownloadStatus.FAILED },
+      pendingPermissionCount = permissionCoordinator.activePermissionCount(),
+      pendingFileChooserCount = permissionCoordinator.activeFileChooserCount(),
+      pendingGeolocationCount = permissionCoordinator.activeGeolocationCount(),
+      openPopupCount = if (popupWebView != null) 1 else 0,
+      isMediaFullscreen = customFullscreenView != null,
+    )
+
+  val siteDialogUrl = activeUrl
+  if (showSiteInfoDialog && siteDialogUrl != null) {
+    val camAllowed =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    val micAllowed =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    val locAllowed =
+      ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    BrowserSiteInfoDialog(
+      origin = BrowserDiagnostics.extractOrigin(siteDialogUrl),
+      registrableHost = BrowserSiteCompatibilityPolicy.extractRegistrableHost(siteDialogUrl),
+      isSecureHttps = siteDialogUrl.startsWith("https://", ignoreCase = true),
+      desktopMode = desktopMode,
+      incognitoEnabled = incognitoEnabled,
+      adBlockEnabled = adBlockEnabled,
+      allowSiteResources = liveSiteBypassed,
+      cameraPermissionGranted = camAllowed,
+      micPermissionGranted = micAllowed,
+      locationPermissionGranted = locAllowed,
+      onToggleAllowSiteResources = { allow ->
+        BrowserSiteCompatibilityPolicy.setAdBlockBypassed(
+          context = context,
+          pageUrl = siteDialogUrl,
+          allowSiteResources = allow,
+          isIncognito = incognitoEnabled,
+        )
+        webViewRef?.reload()
+        infoBanner =
+          if (allow) "Allowing site resources for this site."
+          else "Shields active for this site."
+      },
+      onToggleDesktopMode = { toggleDesktopMode() },
+      onOpenInChrome = { openInChromeBrowser(siteDialogUrl) },
+      onOpenInCustomTab = { openInCustomTab(siteDialogUrl) },
+      onReloadSite = {
+        errorMessage = null
+        webViewRef?.reload()
+      },
+      onCopyDiagnostics = {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val report = BrowserDiagnostics.formatRedactedReport(liveDiagnosticsSnapshot)
+        cm.setPrimaryClip(ClipData.newPlainText("Browser Diagnostics", report))
+        infoBanner = "Redacted diagnostics copied."
+      },
+      onDismiss = { showSiteInfoDialog = false },
+    )
+  }
+
+  if (showDiagnosticsDialog) {
+    BrowserDiagnosticsDialog(
+      snapshot = liveDiagnosticsSnapshot,
+      onToggleVerbose = { enabled ->
+        diagnostics = diagnostics.copy(verboseCollectionEnabled = enabled)
+      },
+      onCopyReport = { report ->
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Browser Diagnostics", report))
+        infoBanner = "Redacted diagnostics copied."
+      },
+      onClearConsoleEvents = {
+        diagnostics = diagnostics.copy(consoleEvents = emptyList(), navigationSequence = emptyList())
+      },
+      onDismiss = { showDiagnosticsDialog = false },
     )
   }
 }

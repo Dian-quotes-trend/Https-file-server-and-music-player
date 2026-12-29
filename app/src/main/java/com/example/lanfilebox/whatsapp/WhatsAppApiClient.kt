@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -72,6 +73,49 @@ data class WhatsAppBridgeState(
   val syncLastStatusStoredAtMs: Long = 0L,
   val syncStubEventsSeen: Int = 0,
   val syncAppendDropped: Int = 0,
+  // Phase B: distinct receive-path observability dimensions
+  val lastWsFrameAtMs: Long = 0L,
+  val wsFramesSeen: Int = 0,
+  val lastBaileysEventAtMs: Long = 0L,
+  val baileysEventsSeen: Int = 0,
+  val upsertBatchesSeen: Int = 0,
+  val upsertBatchesProcessed: Int = 0,
+  val lastUpsertProcessedAtMs: Long = 0L,
+  val messagesEmitted: Int = 0,
+  val lastMessageEmittedAtMs: Long = 0L,
+  val pendingUpsertBatches: Int = 0,
+  val pendingUpsertMessages: Int = 0,
+  val oldestPendingUpsertAtMs: Long = 0L,
+  val lastUpsertBatchDurationMs: Long = 0L,
+  val maxUpsertBatchDurationMs: Long = 0L,
+  val lastUpsertQueueLagMs: Long = 0L,
+  val maxUpsertQueueLagMs: Long = 0L,
+  val receivedPendingNotifications: Boolean? = null,
+  val historySyncCount: Int = 0,
+  val lastHistorySyncAtMs: Long = 0L,
+  val lastHistorySyncProgress: Int? = null,
+  val historySyncIsLatest: Boolean? = null,
+  val wsReadyState: Int? = null,
+  val sseLatestSeq: Long = 0L,
+  val sseOldestSeq: Long = 0L,
+)
+
+data class ReceivePathProbeState(
+  val active: Boolean = false,
+  val startedAtMs: Long = 0L,
+  val baseUpsertsSeen: Int = 0,
+  val baseMessagesStored: Int = 0,
+  val baseMessagesEmitted: Int = 0,
+  val baseLatestSeq: Long = 0L,
+  val baseUiMessagesSeen: Long = 0L,
+  val baseConnectionState: String = "",
+  val observedUpsert: Boolean = false,
+  val observedStore: Boolean = false,
+  val observedNodeEmit: Boolean = false,
+  val observedAndroidSse: Boolean = false,
+  val observedNativeUi: Boolean = false,
+  val lastSuccessfulStage: String = "none", // none | upsert | store | node_emit | android_sse | native_ui
+  val warning: String = "",
 )
 
 /**
@@ -95,25 +139,147 @@ object WhatsAppApiClient {
     )
   val liveEvents: SharedFlow<WhatsAppEventItem> = _liveEvents.asSharedFlow()
 
+  private val _probeState = MutableStateFlow(ReceivePathProbeState())
+  val probeState: StateFlow<ReceivePathProbeState> = _probeState.asStateFlow()
+
   private val eventLock = Any()
   private val eventBuffer = ArrayDeque<WhatsAppEventItem>()
   private val seqCounter = AtomicLong(0L)
+  private val uiMessagesObservedCounter = AtomicLong(0L)
 
-  private val sseRunning = AtomicBoolean(false)
-  @Volatile private var sseThread: Thread? = null
-  @Volatile private var activeSseConn: HttpURLConnection? = null
+  private class SseWorkerSession(
+    val generation: Long,
+    val cancelled: AtomicBoolean = AtomicBoolean(false),
+    @Volatile var connection: HttpURLConnection? = null,
+    @Volatile var thread: Thread? = null,
+  )
+
+  private val sseLifecycleLock = Any()
+  private val sseReconnectLock = Any()
+  private val sseGeneration = AtomicLong(0L)
+  @Volatile private var activeSseSession: SseWorkerSession? = null
+
+  // Injectable test hooks for deterministic SSE race & lifecycle verification.
+  @Volatile internal var testSseConnectionFactory: ((String) -> HttpURLConnection)? = null
+  @Volatile internal var testBeforeSseWorkerFinally: ((generation: Long) -> Unit)? = null
+  @Volatile internal var testBeforeSseWorkerCleanup: ((generation: Long) -> Unit)? = null
+
+  internal fun currentSseGenerationForTest(): Long = sseGeneration.get()
+  internal fun hasActiveSseSessionForTest(): Boolean =
+    synchronized(sseLifecycleLock) { activeSseSession?.let { !it.cancelled.get() } == true }
+  internal fun activeSseConnectionForTest(): HttpURLConnection? =
+    synchronized(sseLifecycleLock) { activeSseSession?.connection }
+  internal fun activeSseThreadForTest(): Thread? =
+    synchronized(sseLifecycleLock) { activeSseSession?.thread }
 
   fun updateEngineState(updater: (WhatsAppBridgeState) -> WhatsAppBridgeState) {
     _state.value = updater(_state.value)
+    if (_probeState.value.active) {
+      evaluateReceivePathProbe()
+    }
   }
 
   fun resetForTest() {
-    stopSse()
+    stopSse(waitMs = 200L)
     synchronized(eventLock) {
       eventBuffer.clear()
     }
     seqCounter.set(0L)
+    uiMessagesObservedCounter.set(0L)
+    testSseConnectionFactory = null
+    testBeforeSseWorkerFinally = null
+    testBeforeSseWorkerCleanup = null
+    _probeState.value = ReceivePathProbeState()
     _state.value = WhatsAppBridgeState()
+  }
+
+  fun startReceivePathProbe(): ReceivePathProbeState {
+    val cur = _state.value
+    val latest = seqCounter.get()
+    val uiCount = uiMessagesObservedCounter.get()
+    val next =
+      ReceivePathProbeState(
+        active = true,
+        startedAtMs = System.currentTimeMillis(),
+        baseUpsertsSeen = cur.syncUpsertsSeen,
+        baseMessagesStored = cur.syncMessagesStored,
+        baseMessagesEmitted = cur.messagesEmitted,
+        baseLatestSeq = latest,
+        baseUiMessagesSeen = uiCount,
+        baseConnectionState = cur.connectionState,
+        lastSuccessfulStage = "none",
+        warning = "",
+      )
+    _probeState.value = next
+    return next
+  }
+
+  fun stopReceivePathProbe(): ReceivePathProbeState {
+    val updated = _probeState.value.copy(active = false)
+    _probeState.value = updated
+    return updated
+  }
+
+  fun recordNativeUiMessageObserved() {
+    uiMessagesObservedCounter.incrementAndGet()
+    if (_probeState.value.active) {
+      evaluateReceivePathProbe()
+    }
+  }
+
+  internal fun evaluateReceivePathProbe(): ReceivePathProbeState {
+    var result = _probeState.value
+    _probeState.update { p ->
+      if (!p.active) {
+        result = p
+        return@update p
+      }
+      val b = _state.value
+      val latestSeq = seqCounter.get()
+      val uiCount = uiMessagesObservedCounter.get()
+      val obsUpsert = p.observedUpsert || b.syncUpsertsSeen > p.baseUpsertsSeen || (b.syncLastUpsertAtMs > p.startedAtMs && p.startedAtMs > 0L)
+      val obsStore = p.observedStore || b.syncMessagesStored > p.baseMessagesStored || (b.syncLastMessageStoredAtMs > p.startedAtMs && p.startedAtMs > 0L)
+      val obsEmit = p.observedNodeEmit || b.messagesEmitted > p.baseMessagesEmitted || (b.lastMessageEmittedAtMs > p.startedAtMs && p.startedAtMs > 0L)
+      val obsSse = p.observedAndroidSse || (b.sseLastEventMs > p.startedAtMs && p.startedAtMs > 0L) || latestSeq > p.baseLatestSeq
+      val obsUi = p.observedNativeUi || uiCount > p.baseUiMessagesSeen
+
+      val lastStage =
+        when {
+          obsUi -> "native_ui"
+          obsSse -> "android_sse"
+          obsEmit -> "node_emit"
+          obsStore -> "store"
+          obsUpsert -> "upsert"
+          else -> "none"
+        }
+      val warning =
+        when {
+          b.connectionState == "open" && !obsUpsert ->
+            "Socket is open, but no messages.upsert event has been observed yet since the probe started."
+          obsUpsert && !obsStore ->
+            "Upsert observed, but message was not stored (check skip reason: ${b.syncLastMessageSkipReason.ifBlank { "unknown" }})."
+          obsStore && !obsEmit ->
+            "Message stored, but Node did not emit a live message event (check silent append or filter)."
+          obsEmit && !obsSse ->
+            "Node emitted message, but Android SSE has not received it (check SSE connection)."
+          obsSse && !obsUi ->
+            "Android SSE received event, but native UI did not observe a message event."
+          else -> ""
+        }
+      val next =
+        p.copy(
+          observedUpsert = obsUpsert,
+          observedStore = obsStore,
+          observedNodeEmit = obsEmit,
+          observedAndroidSse = obsSse,
+          observedNativeUi = obsUi,
+          lastSuccessfulStage = lastStage,
+          warning = warning,
+        )
+      result = next
+      next
+    }
+    return result
   }
 
   // ── Low-level Authenticated Loopback Requests ─────────────────────────────
@@ -351,6 +517,38 @@ object WhatsAppApiClient {
     val hasExplicitLastError = obj.has("lastError")
 
     val syncDiag = obj.optJSONObject("syncDiag")
+    val topLastWsFrameAt = obj.optLong("lastWsFrameAt", 0L)
+    val topLastBaileysEventAt = obj.optLong("lastBaileysEventAt", 0L)
+    val topPendingNotif =
+      if (obj.has("receivedPendingNotifications") && !obj.isNull("receivedPendingNotifications")) {
+        obj.optBoolean("receivedPendingNotifications")
+      } else {
+        null
+      }
+    val topWsReadyState =
+      if (obj.has("wsReadyState") && !obj.isNull("wsReadyState")) {
+        obj.optInt("wsReadyState")
+      } else {
+        null
+      }
+    val diagPendingNotif =
+      if (syncDiag != null && syncDiag.has("receivedPendingNotifications") && !syncDiag.isNull("receivedPendingNotifications")) {
+        syncDiag.optBoolean("receivedPendingNotifications")
+      } else {
+        topPendingNotif
+      }
+    val diagHistoryProgress =
+      if (syncDiag != null && syncDiag.has("lastHistorySyncProgress") && !syncDiag.isNull("lastHistorySyncProgress")) {
+        syncDiag.optInt("lastHistorySyncProgress")
+      } else {
+        null
+      }
+    val diagHistoryLatest =
+      if (syncDiag != null && syncDiag.has("historySyncIsLatest") && !syncDiag.isNull("historySyncIsLatest")) {
+        syncDiag.optBoolean("historySyncIsLatest")
+      } else {
+        null
+      }
 
     updateEngineState { cur ->
       val resolvedConn = nextConnState.ifBlank { cur.connectionState }
@@ -361,6 +559,14 @@ object WhatsAppApiClient {
           hasExplicitLastError && obj.isNull("lastError") -> if (cur.lastError.isNotBlank() && resolvedConn == "closed") cur.lastError else ""
           else -> cur.lastError
         }
+      val resolvedWsFrameAt =
+        syncDiag?.optLong("lastWsFrameAt", 0L)?.takeIf { it > 0L }
+          ?: topLastWsFrameAt.takeIf { it > 0L }
+          ?: cur.lastWsFrameAtMs
+      val resolvedBaileysEventAt =
+        syncDiag?.optLong("lastBaileysEventAt", 0L)?.takeIf { it > 0L }
+          ?: topLastBaileysEventAt.takeIf { it > 0L }
+          ?: cur.lastBaileysEventAtMs
       cur.copy(
         engineState = engineStateOverride ?: cur.engineState,
         connectionState = resolvedConn,
@@ -395,6 +601,28 @@ object WhatsAppApiClient {
         syncLastStatusStoredAtMs = syncDiag?.optLong("lastStatusStoredAt", cur.syncLastStatusStoredAtMs) ?: cur.syncLastStatusStoredAtMs,
         syncStubEventsSeen = syncDiag?.optInt("stubEventsSeen", cur.syncStubEventsSeen) ?: cur.syncStubEventsSeen,
         syncAppendDropped = syncDiag?.optInt("appendWindowDropped", cur.syncAppendDropped) ?: cur.syncAppendDropped,
+        lastWsFrameAtMs = resolvedWsFrameAt,
+        wsFramesSeen = syncDiag?.optInt("wsFramesSeen", cur.wsFramesSeen) ?: cur.wsFramesSeen,
+        lastBaileysEventAtMs = resolvedBaileysEventAt,
+        baileysEventsSeen = syncDiag?.optInt("baileysEventsSeen", cur.baileysEventsSeen) ?: cur.baileysEventsSeen,
+        upsertBatchesSeen = syncDiag?.optInt("upsertBatchesSeen", cur.upsertBatchesSeen) ?: cur.upsertBatchesSeen,
+        upsertBatchesProcessed = syncDiag?.optInt("upsertBatchesProcessed", cur.upsertBatchesProcessed) ?: cur.upsertBatchesProcessed,
+        lastUpsertProcessedAtMs = syncDiag?.optLong("lastUpsertProcessedAt", cur.lastUpsertProcessedAtMs) ?: cur.lastUpsertProcessedAtMs,
+        messagesEmitted = syncDiag?.optInt("messagesEmitted", cur.messagesEmitted) ?: cur.messagesEmitted,
+        lastMessageEmittedAtMs = syncDiag?.optLong("lastMessageEmittedAt", cur.lastMessageEmittedAtMs) ?: cur.lastMessageEmittedAtMs,
+        pendingUpsertBatches = syncDiag?.optInt("pendingUpsertBatches", cur.pendingUpsertBatches) ?: cur.pendingUpsertBatches,
+        pendingUpsertMessages = syncDiag?.optInt("pendingUpsertMessages", cur.pendingUpsertMessages) ?: cur.pendingUpsertMessages,
+        oldestPendingUpsertAtMs = syncDiag?.optLong("oldestPendingUpsertAt", cur.oldestPendingUpsertAtMs) ?: cur.oldestPendingUpsertAtMs,
+        lastUpsertBatchDurationMs = syncDiag?.optLong("lastUpsertBatchDurationMs", cur.lastUpsertBatchDurationMs) ?: cur.lastUpsertBatchDurationMs,
+        maxUpsertBatchDurationMs = syncDiag?.optLong("maxUpsertBatchDurationMs", cur.maxUpsertBatchDurationMs) ?: cur.maxUpsertBatchDurationMs,
+        lastUpsertQueueLagMs = syncDiag?.optLong("lastUpsertQueueLagMs", cur.lastUpsertQueueLagMs) ?: cur.lastUpsertQueueLagMs,
+        maxUpsertQueueLagMs = syncDiag?.optLong("maxUpsertQueueLagMs", cur.maxUpsertQueueLagMs) ?: cur.maxUpsertQueueLagMs,
+        receivedPendingNotifications = diagPendingNotif ?: cur.receivedPendingNotifications,
+        historySyncCount = syncDiag?.optInt("historySyncCount", cur.historySyncCount) ?: cur.historySyncCount,
+        lastHistorySyncAtMs = syncDiag?.optLong("lastHistorySyncAt", cur.lastHistorySyncAtMs) ?: cur.lastHistorySyncAtMs,
+        lastHistorySyncProgress = diagHistoryProgress ?: cur.lastHistorySyncProgress,
+        historySyncIsLatest = diagHistoryLatest ?: cur.historySyncIsLatest,
+        wsReadyState = topWsReadyState ?: cur.wsReadyState,
       )
     }
   }
@@ -607,129 +835,207 @@ object WhatsAppApiClient {
 
   // ── SSE Stream Client + Legacy-Safe Poll Buffer ───────────────────────────
 
+  private fun isSessionCurrent(session: SseWorkerSession): Boolean =
+    !session.cancelled.get() && sseGeneration.get() == session.generation && activeSseSession === session
+
   fun startSse(context: Context) {
-    val existing = sseThread
-    if (sseRunning.get() && existing != null && existing.isAlive) return
-    sseRunning.set(true)
     val appCtx = context.applicationContext
-    val worker =
-      Thread(
-        {
-          var backoffMs = 1_000L
-          var everConnected = false
-          try {
-            while (sseRunning.get()) {
-              var conn: HttpURLConnection? = null
-              try {
-                val url = "${WhatsAppKeystoreManager.baseUrl(appCtx)}/v1/events"
-                val apiKey = WhatsAppKeystoreManager.getOrCreateApiKey(appCtx)
-                conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                  requestMethod = "GET"
-                  connectTimeout = CONNECT_TIMEOUT_MS
-                  readTimeout = 38_000 // Server pings every 15s; 38s silence catches half-open loopback sockets
-                  useCaches = false
-                  setRequestProperty("Accept", "text/event-stream")
-                  setRequestProperty("Cache-Control", "no-cache")
-                  setRequestProperty("Authorization", "Bearer $apiKey")
-                }
-                activeSseConn = conn
-                if (conn.responseCode !in 200..299) {
-                  throw IllegalStateException("SSE HTTP ${conn.responseCode}")
-                }
-                backoffMs = 1_000L
-                val isReconnect = everConnected
-                everConnected = true
-                val nowConnected = System.currentTimeMillis()
-                updateEngineState {
-                  it.copy(
-                    sseConnected = true,
-                    sseLastPingMs = nowConnected,
-                    sseReconnectCount = if (isReconnect) it.sseReconnectCount + 1 else it.sseReconnectCount,
-                  )
-                }
-                if (isReconnect) {
-                  recordSseEvent("sse-reconnected", "{}")
-                }
-                BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
-                  var currentEvent = "message"
-                  val dataLines = StringBuilder()
-                  while (sseRunning.get()) {
-                    val line = reader.readLine() ?: break
-                    when {
-                      line.startsWith(":") -> {
-                        val pingAt = System.currentTimeMillis()
-                        updateEngineState { it.copy(sseLastPingMs = pingAt) }
-                      }
-                      line.startsWith("event:") -> currentEvent = line.substring(6).trim()
-                      line.startsWith("data:") -> {
-                        if (dataLines.isNotEmpty()) dataLines.append('\n')
-                        dataLines.append(line.substring(5).trim())
-                      }
-                      line.isEmpty() -> {
-                        if (dataLines.isNotEmpty()) {
-                          val evAt = System.currentTimeMillis()
-                          updateEngineState { it.copy(sseLastEventMs = evAt, sseLastPingMs = evAt) }
-                          recordSseEvent(currentEvent, dataLines.toString())
-                          dataLines.setLength(0)
-                          currentEvent = "message"
-                        }
-                      }
+    val session: SseWorkerSession
+    synchronized(sseLifecycleLock) {
+      val existing = activeSseSession
+      if (existing != null && !existing.cancelled.get() && existing.thread?.isAlive == true) {
+        return
+      }
+      val gen = sseGeneration.incrementAndGet()
+      session = SseWorkerSession(generation = gen)
+      activeSseSession = session
+      val worker =
+        Thread(
+          { runSseWorker(appCtx, session) },
+          "wa-sse-client-$gen",
+        )
+      worker.isDaemon = true
+      session.thread = worker
+      worker.start()
+    }
+  }
+
+  private fun runSseWorker(appCtx: Context, session: SseWorkerSession) {
+    var backoffMs = 1_000L
+    var everConnected = false
+    try {
+      while (isSessionCurrent(session)) {
+        var localConn: HttpURLConnection? = null
+        try {
+          val url = "${WhatsAppKeystoreManager.baseUrl(appCtx)}/v1/events"
+          val factory = testSseConnectionFactory
+          val conn =
+            if (factory != null) {
+              factory(url)
+            } else {
+              val apiKey = WhatsAppKeystoreManager.getOrCreateApiKey(appCtx)
+              (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = 38_000 // Server pings every 15s; 38s silence catches half-open loopback sockets
+                useCaches = false
+                setRequestProperty("Accept", "text/event-stream")
+                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("Authorization", "Bearer $apiKey")
+              }
+            }
+          localConn = conn
+          synchronized(sseLifecycleLock) {
+            if (!isSessionCurrent(session)) {
+              runCatching { conn.disconnect() }
+              return
+            }
+            session.connection = conn
+          }
+          if (conn.responseCode !in 200..299) {
+            throw IllegalStateException("SSE HTTP ${conn.responseCode}")
+          }
+          if (!isSessionCurrent(session)) break
+          backoffMs = 1_000L
+          val isReconnect = everConnected
+          everConnected = true
+          val nowConnected = System.currentTimeMillis()
+          synchronized(sseLifecycleLock) {
+            if (isSessionCurrent(session)) {
+              updateEngineState {
+                it.copy(
+                  sseConnected = true,
+                  sseLastPingMs = nowConnected,
+                  sseReconnectCount = if (isReconnect) it.sseReconnectCount + 1 else it.sseReconnectCount,
+                )
+              }
+            }
+          }
+          if (isReconnect && isSessionCurrent(session)) {
+            recordSseEvent("sse-reconnected", "{}")
+          }
+          BufferedReader(InputStreamReader(conn.inputStream, StandardCharsets.UTF_8)).use { reader ->
+            var currentEvent = "message"
+            val dataLines = StringBuilder()
+            while (isSessionCurrent(session)) {
+              val line = reader.readLine() ?: break
+              if (!isSessionCurrent(session)) break
+              when {
+                line.startsWith(":") -> {
+                  val pingAt = System.currentTimeMillis()
+                  synchronized(sseLifecycleLock) {
+                    if (isSessionCurrent(session)) {
+                      updateEngineState { it.copy(sseLastPingMs = pingAt) }
                     }
                   }
                 }
-              } catch (e: Exception) {
-                if (sseRunning.get()) {
-                  Log.d(TAG, "SSE disconnected: ${e.message}")
+                line.startsWith("event:") -> currentEvent = line.substring(6).trim()
+                line.startsWith("data:") -> {
+                  if (dataLines.isNotEmpty()) dataLines.append('\n')
+                  dataLines.append(line.substring(5).trim())
                 }
-              } finally {
-                updateEngineState { it.copy(sseConnected = false) }
-                runCatching { conn?.disconnect() }
-                activeSseConn = null
-              }
-              if (sseRunning.get()) {
-                try {
-                  Thread.sleep(backoffMs)
-                } catch (_: InterruptedException) {
-                  break
+                line.isEmpty() -> {
+                  if (dataLines.isNotEmpty()) {
+                    val evAt = System.currentTimeMillis()
+                    val payload = dataLines.toString()
+                    val evName = currentEvent
+                    dataLines.setLength(0)
+                    currentEvent = "message"
+                    if (isSessionCurrent(session)) {
+                      synchronized(sseLifecycleLock) {
+                        if (isSessionCurrent(session)) {
+                          updateEngineState { it.copy(sseLastEventMs = evAt, sseLastPingMs = evAt) }
+                        }
+                      }
+                      recordSseEvent(evName, payload)
+                    }
+                  }
                 }
-                backoffMs = (backoffMs * 2L).coerceAtMost(5_000L)
               }
-            }
-          } finally {
-            sseRunning.set(false)
-            if (sseThread === Thread.currentThread()) {
-              sseThread = null
             }
           }
-        },
-        "wa-sse-client",
-      )
-    worker.isDaemon = true
-    sseThread = worker
-    worker.start()
+        } catch (e: Exception) {
+          if (isSessionCurrent(session)) {
+            Log.d(TAG, "SSE disconnected (gen=${session.generation}): ${e.message}")
+          }
+        } finally {
+          testBeforeSseWorkerFinally?.invoke(session.generation)
+          runCatching { localConn?.disconnect() }
+          synchronized(sseLifecycleLock) {
+            // Only clear this worker's own connection reference — never another generation's.
+            if (session.connection === localConn) {
+              session.connection = null
+            }
+            if (isSessionCurrent(session)) {
+              updateEngineState { it.copy(sseConnected = false) }
+            }
+          }
+        }
+        if (isSessionCurrent(session)) {
+          try {
+            Thread.sleep(backoffMs)
+          } catch (_: InterruptedException) {
+            break
+          }
+          backoffMs = (backoffMs * 2L).coerceAtMost(5_000L)
+        }
+      }
+    } finally {
+      testBeforeSseWorkerCleanup?.invoke(session.generation)
+      synchronized(sseLifecycleLock) {
+        if (activeSseSession === session && sseGeneration.get() == session.generation) {
+          activeSseSession = null
+          updateEngineState { it.copy(sseConnected = false) }
+        }
+      }
+    }
   }
 
-  fun stopSse() {
-    sseRunning.set(false)
-    runCatching { activeSseConn?.disconnect() }
-    activeSseConn = null
-    sseThread?.interrupt()
-    sseThread = null
-    updateEngineState { it.copy(sseConnected = false) }
+  fun stopSse(waitMs: Long = 0L) {
+    val old: SseWorkerSession?
+    synchronized(sseLifecycleLock) {
+      sseGeneration.incrementAndGet()
+      old = activeSseSession
+      activeSseSession = null
+      old?.cancelled?.set(true)
+      updateEngineState { it.copy(sseConnected = false) }
+    }
+    if (old != null) {
+      val connToClose = old.connection
+      old.connection = null
+      runCatching { connToClose?.disconnect() }
+      old.thread?.interrupt()
+      if (waitMs > 0L && old.thread !== Thread.currentThread()) {
+        runCatching { old.thread?.join(waitMs) }
+      }
+    }
   }
 
   fun reconnectSse(context: Context) {
-    stopSse()
-    startSse(context)
+    synchronized(sseReconnectLock) {
+      stopSse(waitMs = 150L)
+      startSse(context)
+    }
   }
 
   internal fun recordSseEvent(eventName: String, dataJson: String) {
-    val seq = seqCounter.incrementAndGet()
-    val item = WhatsAppEventItem(seq, eventName, dataJson, System.currentTimeMillis())
+    val seq: Long
+    val item: WhatsAppEventItem
+    val oldest: Long
     synchronized(eventLock) {
+      seq = seqCounter.incrementAndGet()
+      item = WhatsAppEventItem(seq, eventName, dataJson, System.currentTimeMillis())
       eventBuffer.addLast(item)
       while (eventBuffer.size > MAX_EVENT_BUFFER) {
         eventBuffer.removeFirst()
+      }
+      oldest = eventBuffer.firstOrNull()?.seq ?: seq
+    }
+    updateEngineState { cur ->
+      if (seq >= cur.sseLatestSeq) {
+        cur.copy(sseLatestSeq = seq, sseOldestSeq = oldest)
+      } else {
+        cur
       }
     }
     _liveEvents.tryEmit(item)
@@ -841,9 +1147,20 @@ object WhatsAppApiClient {
   }
 
   fun readEventsSinceJson(sinceSeq: Long): String {
-    val latest = seqCounter.get()
+    val latest: Long
+    val oldestSeq: Long
+    val gap: Boolean
     val arr = JSONArray()
     synchronized(eventLock) {
+      latest = seqCounter.get()
+      val firstSeq = eventBuffer.firstOrNull()?.seq
+      oldestSeq = firstSeq ?: latest
+      gap =
+        when {
+          firstSeq != null -> (sinceSeq > 0L && sinceSeq < firstSeq - 1L) || (sinceSeq == 0L && firstSeq > 1L)
+          latest > 0L && sinceSeq < latest -> true
+          else -> false
+        }
       for (item in eventBuffer) {
         if (item.seq > sinceSeq) {
           arr.put(
@@ -859,6 +1176,8 @@ object WhatsAppApiClient {
     return JSONObject()
       .put("ok", true)
       .put("latestSeq", latest)
+      .put("oldestSeq", oldestSeq)
+      .put("gap", gap)
       .put("events", arr)
       .toString()
   }

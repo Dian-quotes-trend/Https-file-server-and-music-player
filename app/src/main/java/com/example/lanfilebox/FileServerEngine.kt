@@ -10,12 +10,17 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
 
@@ -29,6 +34,15 @@ interface LanPinAuthenticator {
   fun createSessionTokenForRole(role: String): String = createSessionToken()
   fun getSessionRole(cookieValue: String?): String? = if (isSessionCookieValid(cookieValue)) "admin" else null
   fun isPublicGuestReadOnlyEnabled(): Boolean = false
+  fun createSessionTokenForDevice(role: String, deviceId: String, deviceEpoch: Long): String =
+    createSessionTokenForRole(role)
+  fun getSessionRoleForDevice(
+    cookieValue: String?,
+    deviceEpochLookup: ((String) -> Long?)?,
+  ): String? = getSessionRole(cookieValue)
+  fun invalidateDeviceSession(deviceId: String) {
+    invalidateSessions()
+  }
 }
 
 class FileServerEngine(
@@ -270,14 +284,70 @@ class FileServerEngine(
     null,
   private val onTransferFinish: ((id: String) -> Unit)? = null,
   private val onCheckIpBlocked: ((String?) -> Boolean)? = null,
+  private val maxConcurrentConnections: Int = DEFAULT_MAX_CONCURRENT_CONNECTIONS,
+  private val socketReadTimeoutMs: Int = DEFAULT_SOCKET_READ_TIMEOUT_MS,
+  private val onConnectionEvent: ((rejectedOverload: Long, timedOut: Long) -> Unit)? = null,
+  private val onInternalBatchDeletePost: ((paths: List<String>) -> Pair<Int, String>)? = null,
+  private val onTrashApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      bodyParams: Map<String, String>,
+    ) -> Pair<Int, String>)? =
+    null,
+  private val onTransfersApi:
+    ((
+      method: String,
+      path: String,
+      queryParams: Map<String, String>,
+      bodyParams: Map<String, String>,
+      bodyStream: BufferedInputStream?,
+      contentLength: Long,
+      clientIp: String?,
+    ) -> Pair<Int, String>)? =
+    null,
+  private val onResolveClientDevice:
+    ((cookieDeviceId: String?, clientIp: String?, userAgent: String?) -> Pair<String, Boolean>?)? =
+    null,
+  private val onIsDeviceBlocked: ((deviceId: String?, clientIp: String?) -> Boolean)? = null,
+  private val onDeviceSessionEpochLookup: ((deviceId: String) -> Long?)? = null,
+  private val onDeviceRoleOverrideLookup: ((deviceId: String?) -> String?)? = null,
+  private val onDeviceRequestCompleted:
+    ((
+      deviceId: String?,
+      clientIp: String?,
+      userAgent: String?,
+      method: String,
+      path: String,
+      statusCode: Int,
+      bytesSent: Long,
+    ) -> Unit)? =
+    null,
+  private val onDeviceTransferCompleted:
+    ((deviceId: String?, clientIp: String?, direction: String, fileName: String, bytesTransferred: Long) -> Unit)? =
+    null,
 ) {
+  private val pendingDeviceSetCookie = ThreadLocal<String?>()
+  private val currentRequestDeviceId = ThreadLocal<String?>()
+  private val effectiveMaxConnections = maxConcurrentConnections.coerceIn(1, 256)
+  private val effectiveReadTimeoutMs = socketReadTimeoutMs.coerceIn(200, 300_000)
   private val isRunning = AtomicBoolean(false)
   private val activeConnectionCount = AtomicInteger(0)
+  private val rejectedConnectionsCount = AtomicLong(0L)
+  private val timedOutConnectionsCount = AtomicLong(0L)
+  private val workerThreadSeq = AtomicInteger(0)
   private var serverSocket: ServerSocket? = null
+  private var acceptThread: Thread? = null
   private var pool: ExecutorService? = null
   private val authLock = Any()
   private var failedPinAttempts = 0
   private var pinLockoutUntilMs = 0L
+
+  fun getActiveConnectionCount(): Int = activeConnectionCount.get().coerceAtLeast(0)
+  fun getRejectedConnectionsCount(): Long = rejectedConnectionsCount.get()
+  fun getTimedOutConnectionsCount(): Long = timedOutConnectionsCount.get()
+  fun getMaxConcurrentConnections(): Int = effectiveMaxConnections
 
   @Volatile private var cachedTouchIconBytes: ByteArray? = null
 
@@ -325,21 +395,84 @@ class FileServerEngine(
       throw e
     }
     serverSocket = socket
-    val executor = Executors.newCachedThreadPool()
+    val coreWorkers = minOf(4, effectiveMaxConnections)
+    val workerFactory = ThreadFactory { r ->
+      Thread(r, "lan-filebox-worker-${workerThreadSeq.incrementAndGet()}").apply { isDaemon = true }
+    }
+    val executor =
+      ThreadPoolExecutor(
+        coreWorkers,
+        effectiveMaxConnections,
+        WORKER_KEEP_ALIVE_SEC,
+        TimeUnit.SECONDS,
+        SynchronousQueue(),
+        workerFactory,
+        ThreadPoolExecutor.AbortPolicy(),
+      )
     pool = executor
-    executor.execute {
-      while (isRunning.get()) {
-        try {
-          val client = socket.accept()
-          try {
-            executor.execute { handleClient(client) }
-          } catch (_: RejectedExecutionException) {
-            runCatching { client.close() }
+    val acceptor =
+      Thread({
+        while (isRunning.get()) {
+          val client =
+            try {
+              socket.accept()
+            } catch (e: IOException) {
+              if (isRunning.get()) {
+                // Transient accept failure while active; keep serving other requests.
+              }
+              continue
+            }
+          val slot = tryReserveConnectionSlot()
+          if (!slot) {
+            rejectOverloadedClient(client)
+            continue
           }
-        } catch (e: IOException) {
-          if (isRunning.get()) e.printStackTrace()
+          try {
+            executor.execute { handleClient(client, slotReserved = true) }
+          } catch (_: RejectedExecutionException) {
+            releaseConnectionSlot()
+            rejectOverloadedClient(client)
+          }
         }
+      }, "lan-filebox-accept").apply { isDaemon = true }
+    acceptThread = acceptor
+    acceptor.start()
+  }
+
+  private fun tryReserveConnectionSlot(): Boolean {
+    while (true) {
+      val current = activeConnectionCount.get()
+      if (current >= effectiveMaxConnections) return false
+      if (activeConnectionCount.compareAndSet(current, current + 1)) {
+        onActiveConnectionsChanged?.invoke(current + 1)
+        return true
       }
+    }
+  }
+
+  private fun releaseConnectionSlot() {
+    val remaining = activeConnectionCount.decrementAndGet().coerceAtLeast(0)
+    onActiveConnectionsChanged?.invoke(remaining)
+  }
+
+  private fun rejectOverloadedClient(client: Socket) {
+    val rejected = rejectedConnectionsCount.incrementAndGet()
+    onConnectionEvent?.invoke(rejected, timedOutConnectionsCount.get())
+    try {
+      client.use { sock ->
+        sock.soTimeout = OVERLOAD_RESPONSE_TIMEOUT_MS
+        val out = BufferedOutputStream(sock.getOutputStream(), 1024)
+        sendUtf8Response(
+          out,
+          503,
+          "Service Unavailable",
+          "application/json; charset=utf-8",
+          """{"ok":false,"error":"Server busy. Too many active connections; retry shortly."}""",
+          extraHeaders = listOf("Retry-After: 2"),
+        )
+      }
+    } catch (_: IOException) {
+      // Client closed before overload response completed.
     }
   }
 
@@ -349,7 +482,11 @@ class FileServerEngine(
       serverSocket?.close()
     } catch (_: IOException) {}
     serverSocket = null
+    acceptThread?.interrupt()
+    acceptThread?.let { runCatching { it.join(1_000L) } }
+    acceptThread = null
     pool?.shutdownNow()
+    pool?.let { runCatching { it.awaitTermination(1_500L, TimeUnit.MILLISECONDS) } }
     pool = null
     activeConnectionCount.set(0)
     onActiveConnectionsChanged?.invoke(0)
@@ -357,13 +494,15 @@ class FileServerEngine(
 
   fun isActive(): Boolean = isRunning.get()
 
-  private fun handleClient(client: Socket) {
-    val activeNow = activeConnectionCount.incrementAndGet()
-    onActiveConnectionsChanged?.invoke(activeNow)
+  private fun handleClient(client: Socket, slotReserved: Boolean = false) {
+    if (!slotReserved) {
+      val activeNow = activeConnectionCount.incrementAndGet()
+      onActiveConnectionsChanged?.invoke(activeNow)
+    }
     try {
       client.use { sock ->
         val remoteIp = runCatching { sock.inetAddress?.hostAddress }.getOrNull()
-        sock.soTimeout = 30_000
+        sock.soTimeout = effectiveReadTimeoutMs
         val input = BufferedInputStream(sock.getInputStream(), 64 * 1024)
         val out = BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
         val requestLine = readLineAscii(input) ?: return
@@ -393,19 +532,38 @@ class FileServerEngine(
         val queryParams = parseQuery(rawQuery)
         onRequestHandled?.invoke("$method $path")
 
+        val cookieDeviceId = extractCookieValue(headers["cookie"], TrustedDeviceManager.DEVICE_COOKIE_NAME)
+        val resolvedDevicePair = onResolveClientDevice?.invoke(cookieDeviceId, remoteIp, headers["user-agent"])
+        val resolvedDeviceId = resolvedDevicePair?.first ?: cookieDeviceId
+        currentRequestDeviceId.set(resolvedDeviceId)
+        if (resolvedDevicePair?.second == true && resolvedDevicePair.first.isNotBlank()) {
+          val secureAttr = if (sslContext != null) "; Secure" else ""
+          pendingDeviceSetCookie.set(
+            "Set-Cookie: ${TrustedDeviceManager.DEVICE_COOKIE_NAME}=${resolvedDevicePair.first}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000$secureAttr",
+          )
+        } else {
+          pendingDeviceSetCookie.remove()
+        }
+
         fun finishMetric(code: Int, bytes: Long) {
           onRequestCompleted?.invoke(method, path, code, bytes)
           onClientRequestCompleted?.invoke(remoteIp, headers["user-agent"], method, path, code, bytes)
+          onDeviceRequestCompleted?.invoke(resolvedDeviceId, remoteIp, headers["user-agent"], method, path, code, bytes)
         }
 
-        if (onCheckIpBlocked?.invoke(remoteIp) == true) {
+        val ipBlocked = onCheckIpBlocked?.invoke(remoteIp) == true
+        val devBlocked = onIsDeviceBlocked?.invoke(resolvedDeviceId, remoteIp) == true
+        if (ipBlocked || devBlocked) {
+          val blockMsg =
+            if (ipBlocked) """{"ok":false,"error":"This client IP is blocked by host."}"""
+            else """{"ok":false,"error":"This device is blocked by host."}"""
           val sent =
             sendUtf8Response(
               out,
               403,
               "Forbidden",
               "application/json; charset=utf-8",
-              """{"ok":false,"error":"This client IP is blocked by host."}""",
+              blockMsg,
             )
           finishMetric(403, sent)
           return
@@ -468,7 +626,17 @@ class FileServerEngine(
               failedPinAttempts = 0
               pinLockoutUntilMs = 0L
             }
-            val token = auth.createSessionTokenForRole(verifyRole)
+            val token =
+              if (!resolvedDeviceId.isNullOrBlank()) {
+                val devEpoch = onDeviceSessionEpochLookup?.invoke(resolvedDeviceId) ?: 1L
+                auth.createSessionTokenForDevice(verifyRole, resolvedDeviceId, devEpoch)
+              } else {
+                auth.createSessionTokenForRole(verifyRole)
+              }
+            val roleOverride = onDeviceRoleOverrideLookup?.invoke(resolvedDeviceId)
+            val uiRole =
+              if (roleOverride == TrustedDeviceManager.ROLE_READONLY) "guest"
+              else verifyRole
             val secureAttr = if (sslContext != null) "; Secure" else ""
             val sent =
               sendUtf8Response(
@@ -476,7 +644,7 @@ class FileServerEngine(
                 200,
                 "OK",
                 "application/json; charset=utf-8",
-                """{"ok":true,"pinLockEnabled":true,"role":"$verifyRole"}""",
+                """{"ok":true,"pinLockEnabled":true,"role":"$uiRole"}""",
                 listOf("Set-Cookie: $AUTH_COOKIE_NAME=$token; Path=/; HttpOnly; SameSite=Lax$secureAttr"),
               )
             finishMetric(200, sent)
@@ -507,7 +675,12 @@ class FileServerEngine(
         }
 
         if (method == "POST" && path == "/api/auth/logout") {
-          pinAuthenticator?.invalidateSessions()
+          val devId = resolvedDeviceId
+          if (!devId.isNullOrBlank()) {
+            pinAuthenticator?.invalidateDeviceSession(devId)
+          } else {
+            pinAuthenticator?.invalidateSessions()
+          }
           val secureAttr = if (sslContext != null) "; Secure" else ""
           val sent =
             sendUtf8Response(
@@ -537,10 +710,10 @@ class FileServerEngine(
         }
 
         val authGuard = pinAuthenticator
-        val effectiveRole: String =
+        val baseRole: String =
           if (authGuard != null && authGuard.isPinLockEnabled()) {
             val sessionCookie = extractCookieValue(headers["cookie"], AUTH_COOKIE_NAME)
-            val tokenRole = authGuard.getSessionRole(sessionCookie)
+            val tokenRole = authGuard.getSessionRoleForDevice(sessionCookie, onDeviceSessionEpochLookup)
             if (tokenRole != null) {
               tokenRole
             } else if (authGuard.isPublicGuestReadOnlyEnabled()) {
@@ -574,6 +747,14 @@ class FileServerEngine(
             "admin"
           }
 
+        val deviceRoleOverride = onDeviceRoleOverrideLookup?.invoke(resolvedDeviceId)
+        val effectiveRole =
+          when (deviceRoleOverride) {
+            TrustedDeviceManager.ROLE_READONLY -> "guest"
+            TrustedDeviceManager.ROLE_ADMIN -> if (baseRole == "admin" || baseRole == "guest") "admin" else baseRole
+            else -> baseRole
+          }
+
         if (effectiveRole == "guest") {
           val guestAllowed =
             when (method) {
@@ -597,13 +778,19 @@ class FileServerEngine(
               else -> false
             }
           if (!guestAllowed) {
+            val errJson =
+              if (deviceRoleOverride == TrustedDeviceManager.ROLE_READONLY) {
+                """{"ok":false,"error":"This device is restricted to read-only access by host.","guestReadOnly":true}"""
+              } else {
+                """{"ok":false,"error":"Read-only guest access. Admin PIN required.","guestReadOnly":true}"""
+              }
             val sent =
               sendUtf8Response(
                 out,
                 403,
                 "Forbidden",
                 "application/json; charset=utf-8",
-                """{"ok":false,"error":"Read-only guest access. Admin PIN required.","guestReadOnly":true}""",
+                errJson,
               )
             finishMetric(403, sent)
             return
@@ -1009,6 +1196,7 @@ class FileServerEngine(
             val fileParam = queryParams["path"] ?: ""
             val forceDownload = (path == "/download")
             val rangeHeader = headers["range"]
+            val ifRangeHeader = headers["if-range"]
             val safStreamResult =
               if (!driveId.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true)) {
                 onDriveFileStream?.invoke(driveId, fileParam, rangeHeader, forceDownload, out)
@@ -1033,7 +1221,15 @@ class FileServerEngine(
               finishMetric(404, sent)
               return
             }
-            val (code, sent) = streamFileWithRange(out, targetFile, rangeHeader, forceDownload, remoteIp ?: "")
+            val (code, sent) =
+              streamFileWithRange(
+                out = out,
+                file = targetFile,
+                rangeHeader = rangeHeader,
+                ifRangeHeader = ifRangeHeader,
+                forceDownload = forceDownload,
+                clientIp = remoteIp ?: "",
+              )
             finishMetric(code, sent)
           }
           method == "GET" && path == "/download-zip" -> {
@@ -1156,9 +1352,13 @@ class FileServerEngine(
             val driveId = (bodyParams["drive"] ?: queryParams["drive"]).orEmpty().trim().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
             val selectedPaths = extractBatchPaths(rawQuery, bodyStr)
             val (code, msg) =
-              (if (!driveId.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true)) {
-                onDriveBatchDeletePost?.invoke(driveId, selectedPaths)
-              } else null) ?: run {
+              when {
+                !driveId.equals(StorageVolumeRegistry.INTERNAL_ID, ignoreCase = true) ->
+                  onDriveBatchDeletePost?.invoke(driveId, selectedPaths)
+                onInternalBatchDeletePost != null ->
+                  onInternalBatchDeletePost.invoke(selectedPaths)
+                else -> null
+              } ?: run {
                 val activeRoot = resolveDriveRoot(driveId)
                 if (activeRoot == null) {
                   404 to """{"ok":false,"error":"Drive not mounted","deleted":0,"failed":${selectedPaths.size}}"""
@@ -1296,9 +1496,76 @@ class FileServerEngine(
               } else {
                 onDriveUploadPost.invoke(driveId, targetRel, input, cType, contentLength)
               }
+            if (code in 200..299) {
+              val labelName = queryParams["name"]?.takeIf { it.isNotBlank() } ?: targetRel.trim('/').ifBlank { "upload" }
+              onDeviceTransferCompleted?.invoke(currentRequestDeviceId.get(), remoteIp, "upload", labelName, contentLength.coerceAtLeast(0L))
+            }
             val statusText = if (code in 200..299) "OK" else "Error"
             val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
             finishMetric(code, sent)
+          }
+          (method == "GET" || method == "POST" || method == "PUT") &&
+            (path == "/api/transfers" || path.startsWith("/api/transfers/")) -> {
+            val isRawChunk = path == "/api/transfers/chunk" && (method == "PUT" || method == "POST")
+            val bodyParams =
+              if (!isRawChunk && method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(128 * 1024))
+                parseBodyParams(String(bodyBytes, Charsets.UTF_8), headers["content-type"])
+              } else {
+                emptyMap()
+              }
+            val result =
+              onTransfersApi?.invoke(
+                method,
+                path,
+                queryParams,
+                bodyParams,
+                if (isRawChunk) input else null,
+                contentLength,
+                remoteIp,
+              )
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            } else {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"Resumable transfers API not configured"}""",
+                )
+              finishMetric(404, sent)
+            }
+          }
+          (method == "GET" || method == "POST") && (path == "/api/trash" || path.startsWith("/api/trash/")) -> {
+            val bodyParams =
+              if (method == "POST" && contentLength > 0L) {
+                val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(128 * 1024))
+                parseBodyParams(String(bodyBytes, Charsets.UTF_8), headers["content-type"])
+              } else {
+                emptyMap()
+              }
+            val result = onTrashApi?.invoke(method, path, queryParams, bodyParams)
+            if (result != null) {
+              val (code, json) = result
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            } else {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  404,
+                  "Not Found",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"Recycle Bin API not configured"}""",
+                )
+              finishMetric(404, sent)
+            }
           }
           (method == "GET" || method == "POST") && path.startsWith("/api/audio/") -> {
             val bodyParams =
@@ -1754,11 +2021,15 @@ class FileServerEngine(
           }
         }
       }
+    } catch (_: SocketTimeoutException) {
+      val timedOut = timedOutConnectionsCount.incrementAndGet()
+      onConnectionEvent?.invoke(rejectedConnectionsCount.get(), timedOut)
     } catch (_: IOException) {
       // Client (such as iPad 2 Safari) often closes/aborts media sockets mid-stream when scrubbing or closing player
     } finally {
-      val remaining = activeConnectionCount.decrementAndGet().coerceAtLeast(0)
-      onActiveConnectionsChanged?.invoke(remaining)
+      pendingDeviceSetCookie.remove()
+      currentRequestDeviceId.remove()
+      releaseConnectionSlot()
     }
   }
 
@@ -1768,8 +2039,10 @@ class FileServerEngine(
     rangeHeader: String?,
     forceDownload: Boolean,
     clientIp: String = "",
+    ifRangeHeader: String? = null,
   ): Pair<Int, Long> {
     val fileLength = file.length()
+    val etag = "\"${fileLength}-${file.lastModified()}\""
     val mime = guessMimeType(file.name)
     val safeName = file.name.replace("\"", "_")
     val disposition =
@@ -1778,11 +2051,13 @@ class FileServerEngine(
       } else {
         "inline; filename=\"$safeName\""
       }
+    val ifRangeClean = ifRangeHeader?.trim()
+    val ifRangeMismatch = !ifRangeClean.isNullOrEmpty() && ifRangeClean != etag && ifRangeClean.trim('"') != etag.trim('"')
     var start = 0L
     var end = (fileLength - 1).coerceAtLeast(0L)
     var isPartial = false
     if (
-      !forceDownload &&
+      !ifRangeMismatch &&
         rangeHeader != null &&
         rangeHeader.startsWith("bytes=", ignoreCase = true) &&
         fileLength > 0L
@@ -1806,7 +2081,7 @@ class FileServerEngine(
                 out,
                 416,
                 "Range Not Satisfiable",
-                listOf("Content-Range: bytes */$fileLength", "Connection: close"),
+                listOf("Content-Range: bytes */$fileLength", "ETag: $etag", "Connection: close"),
               )
               return 416 to 0L
             }
@@ -1826,6 +2101,7 @@ class FileServerEngine(
         "Content-Type: $mime",
         "Content-Disposition: $disposition",
         "Accept-Ranges: bytes",
+        "ETag: $etag",
         "Content-Length: $contentLength",
         "Connection: close",
       )
@@ -1878,6 +2154,9 @@ class FileServerEngine(
     } finally {
       if (trackTransfer) {
         onTransferFinish?.invoke(transferId)
+      }
+      if (forceDownload && bytesSent > 0L) {
+        onDeviceTransferCompleted?.invoke(currentRequestDeviceId.get(), clientIp, "download", file.name, bytesSent)
       }
     }
     return statusCode to bytesSent
@@ -2019,6 +2298,11 @@ class FileServerEngine(
     sb.append("HTTP/1.1 ").append(code).append(" ").append(statusText).append("\r\n")
     for (h in headers) {
       sb.append(h).append("\r\n")
+    }
+    val extraDevCookie = pendingDeviceSetCookie.get()
+    if (extraDevCookie != null) {
+      pendingDeviceSetCookie.remove()
+      sb.append(extraDevCookie).append("\r\n")
     }
     sb.append("\r\n")
     out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
@@ -2261,6 +2545,11 @@ class FileServerEngine(
   }
 
   companion object {
+    const val DEFAULT_MAX_CONCURRENT_CONNECTIONS = 32
+    const val DEFAULT_SOCKET_READ_TIMEOUT_MS = 30_000
+    private const val OVERLOAD_RESPONSE_TIMEOUT_MS = 2_000
+    private const val WORKER_KEEP_ALIVE_SEC = 30L
+
     private const val AUTH_COOKIE_NAME = "lanbox_auth"
     private const val MAX_PIN_ATTEMPTS = 5
     private const val PIN_LOCKOUT_MS = 30_000L

@@ -129,7 +129,15 @@ object BrowserDownloadNotificationHelper {
         .addAction(0, ctx.getString(R.string.action_cancel), cancelPi)
         .build()
 
-    runCatching { NotificationManagerCompat.from(ctx).notify(notifId, notif) }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) {
+      return
+    }
+    try {
+      NotificationManagerCompat.from(ctx).notify(notifId, notif)
+    } catch (_: SecurityException) {
+    }
   }
 
   fun notifyFinished(
@@ -178,7 +186,15 @@ object BrowserDownloadNotificationHelper {
         .setContentIntent(openPi)
         .build()
 
-    runCatching { nm.notify(notifId, notif) }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) {
+      return
+    }
+    try {
+      nm.notify(notifId, notif)
+    } catch (_: SecurityException) {
+    }
   }
 
   fun cancelNotification(context: Context?, id: String) {

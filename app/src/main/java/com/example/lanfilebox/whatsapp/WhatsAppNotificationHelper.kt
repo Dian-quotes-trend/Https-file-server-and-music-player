@@ -354,8 +354,19 @@ object WhatsAppNotificationHelper {
         .addAction(markReadAction)
         .build()
 
+    if (
+      Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+          PackageManager.PERMISSION_GRANTED
+    ) {
+      return
+    }
     val nm = NotificationManagerCompat.from(context)
-    runCatching { nm.notify(notifId, notification) }
+    try {
+      nm.notify(notifId, notification)
+    } catch (_: SecurityException) {
+      return
+    }
 
     if (totalChats >= 1) {
       val summary =
@@ -369,7 +380,11 @@ object WhatsAppNotificationHelper {
           .setAutoCancel(true)
           .setContentIntent(openPi)
           .build()
-      runCatching { nm.notify(SUMMARY_NOTIFICATION_ID, summary) }
+      try {
+        nm.notify(SUMMARY_NOTIFICATION_ID, summary)
+      } catch (_: SecurityException) {
+        return
+      }
     }
   }
 

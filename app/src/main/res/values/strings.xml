@@ -143,6 +143,7 @@
     <string name="fsi_hub_browse_files">Browse Files</string>
     <string name="fsi_hub_whatsapp">WhatsApp</string>
     <string name="fsi_hub_play_chess">Play Chess</string>
+    <string name="fsi_hub_play_ludo">Play Ludo</string>
     <string name="fsi_hub_qr_code">QR Code</string>
     <string name="fsi_hub_clients">LAN Clients</string>
     <string name="fsi_hub_rules">Rules</string>
@@ -153,6 +154,7 @@
     <string name="cd_hub_copy_address">Copy server address</string>
     <string name="cd_hub_qr_code">Show QR code for server address</string>
     <string name="cd_hub_play_chess">Open offline chess game</string>
+    <string name="cd_hub_play_ludo">Open offline Ludo game</string>
     <string name="cd_hub_play_music">Toggle music playback</string>
     <string name="cd_hub_audio_controls">Open audio controls</string>
     <string name="cd_hub_browse_files">Browse shared files</string>
@@ -433,5 +435,28 @@
     <string name="hint_ip_block_input">Client IPv4 or IPv6 (e.g. 192.168.1.45)</string>
     <string name="action_block_ip">Block IP</string>
     <string name="action_unblock_ip">Unblock</string>
+    <string name="recycle_bin_title">Recycle Bin</string>
+    <string name="recycle_bin_enable_label">Enable Recycle Bin</string>
+    <string name="recycle_bin_enable_desc">Move deleted files on supported local drives to trash instead of immediately deleting them</string>
+    <string name="recycle_bin_empty">Recycle Bin is empty</string>
+    <string name="recycle_bin_empty_action">Empty Bin</string>
+    <string name="cd_hub_files_recycle_bin">Open file Recycle Bin</string>
+    <string name="browser_open_in_chrome">Open in Chrome</string>
+    <string name="browser_open_custom_tab">Open in Custom Tab</string>
+    <string name="browser_site_info">Site Info &amp; Compatibility</string>
+    <string name="cd_browser_site_info">View site security and compatibility settings</string>
+    <string name="browser_site_secure_https">Secure HTTPS connection (WebView)</string>
+    <string name="browser_site_unencrypted">Unencrypted HTTP connection</string>
+    <string name="browser_site_origin_label">Site Origin</string>
+    <string name="browser_site_profile_label">Compatibility Profile</string>
+    <string name="browser_site_cookies_label">Cookie Policy</string>
+    <string name="browser_site_permissions_label">Site Permissions</string>
+    <string name="browser_allow_site_resources">Allow site resources</string>
+    <string name="browser_chrome_session_notice">Note: External Chrome and Custom Tabs do not share cookies or login sessions with the embedded WebView browser.</string>
+    <string name="browser_reload_site">Reload site</string>
+    <string name="browser_copy_redacted_diagnostics">Copy redacted diagnostics</string>
+    <string name="browser_diagnostics_title">Browser Diagnostics</string>
+    <string name="browser_verbose_diagnostics_label">Verbose Diagnostic Capture</string>
+    <string name="browser_verbose_diagnostics_desc">Off by default. Captures redacted console messages without changing runtime site behavior.</string>
 </resources>
 

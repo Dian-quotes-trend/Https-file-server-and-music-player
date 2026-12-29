@@ -165,7 +165,7 @@ object StorageOperations {
     if (cleanQuery.isEmpty()) {
       val children = directory.listFiles() ?: return emptyList()
       for (file in children) {
-        if (file.name == ".android_secure") continue
+        if (file.name == ".android_secure" || file.name == RecycleBinManager.TRASH_DIR_NAME) continue
         if (dirsOnly && !file.isDirectory) continue
         results.add(
           FileEntry(
@@ -207,7 +207,7 @@ object StorageOperations {
     val children = dir.listFiles() ?: return
     for (file in children) {
       if (out.size >= MAX_SEARCH_RESULTS) return
-      if (file.name == ".android_secure") continue
+      if (file.name == ".android_secure" || file.name == RecycleBinManager.TRASH_DIR_NAME) continue
       if ((!dirsOnly || file.isDirectory) && file.name.lowercase(Locale.US).contains(lowerQuery)) {
         out.add(
           FileEntry(
@@ -693,7 +693,7 @@ object StorageOperations {
       val sorted = children.sortedBy { it.name.lowercase(Locale.US) }
       for (child in sorted) {
         if (entriesAdded >= maxEntries) return
-        if (child.name == ".android_secure") continue
+        if (child.name == ".android_secure" || child.name == RecycleBinManager.TRASH_DIR_NAME) continue
         val canonicalChild = runCatching { child.canonicalFile }.getOrNull() ?: continue
         if (
           canonicalChild.path != canonicalBase.path &&

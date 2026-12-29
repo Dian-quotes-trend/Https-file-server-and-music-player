@@ -205,6 +205,17 @@ jobs:
           fi
           echo "KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
 
+      - name: Verify Gradle environment
+        run: |
+          java -version
+          ./gradlew --version --no-daemon
+
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Run Android lint
+        run: ./gradlew :app:lintDebug --no-daemon --stacktrace
+
       - name: Assemble signed release APK
         env:
           STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
@@ -223,6 +234,15 @@ jobs:
             exit 1
           fi
           echo "Inspecting APK: $APK ($(stat -c%s "$APK") bytes)"
+          AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          if [ -x "$AAPT2" ]; then
+            BADGING=$("$AAPT2" dump badging "$APK" | grep -E "^package:" || true)
+            echo "$BADGING"
+            if ! echo "$BADGING" | grep -q "name='com.aistudio.lanfilebox.k7m4xp'"; then
+              echo "::error::Unexpected package identity in release APK: $BADGING"
+              exit 1
+            fi
+          fi
 
           APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           "$APKSIGNER" verify --verbose --print-certs "$APK"

@@ -93,10 +93,18 @@ fun ServerHubWhatsAppScreen(
   onOpenSettingsBackup: () -> Unit = {},
 ) {
   val context = LocalContext.current
+  val vmStore = remember(context) { androidx.lifecycle.ViewModelStore() }
   val viewModel =
-    remember(context) {
-      WhatsAppViewModel(context.applicationContext as Application)
+    remember(vmStore, context) {
+      val app = context.applicationContext as Application
+      androidx.lifecycle.ViewModelProvider(
+        vmStore,
+        androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(app),
+      )[WhatsAppViewModel::class.java]
     }
+  androidx.compose.runtime.DisposableEffect(vmStore) {
+    onDispose { vmStore.clear() }
+  }
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   var selectedTab by rememberSaveable { mutableStateOf(HubWaTab.CHATS) }
 

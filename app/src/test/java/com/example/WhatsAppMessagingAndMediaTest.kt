@@ -141,30 +141,35 @@ class WhatsAppMessagingAndMediaTest {
     assertTrue(ev.dataJson.contains("Hello!"))
 
     val app = ApplicationProvider.getApplicationContext<android.app.Application>()
-    val vm = WhatsAppViewModel(app)
-    vm.handleLiveEvent(WhatsAppEventItem(seq = 1L, event = "message", dataJson = payload, receivedAtMs = 1L))
-    val afterBg = vm.uiState.value
-    val bobChat = afterBg.chats.firstOrNull { WhatsAppJsonParser.jidsMatch(it.id, "256711000999@s.whatsapp.net") }
-    assertNotNull("Background incoming message should appear in chat list", bobChat)
-    assertEquals(1, bobChat!!.unread)
-    assertEquals("Photo: Hello!", bobChat.previewSnippet())
+    val vmStore = androidx.lifecycle.ViewModelStore()
+    val vm = androidx.lifecycle.ViewModelProvider(vmStore, androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(app))[WhatsAppViewModel::class.java]
+    try {
+      vm.handleLiveEvent(WhatsAppEventItem(seq = 1L, event = "message", dataJson = payload, receivedAtMs = 1L))
+      val afterBg = vm.uiState.value
+      val bobChat = afterBg.chats.firstOrNull { WhatsAppJsonParser.jidsMatch(it.id, "256711000999@s.whatsapp.net") }
+      assertNotNull("Background incoming message should appear in chat list", bobChat)
+      assertEquals(1, bobChat!!.unread)
+      assertEquals("Photo: Hello!", bobChat.previewSnippet())
 
-    vm.handleLiveEvent(
-      WhatsAppEventItem(
-        seq = 2L,
-        event = "message-status",
-        dataJson = """{"id":"in-1","status":"read"}""",
-        receivedAtMs = 2L,
+      vm.handleLiveEvent(
+        WhatsAppEventItem(
+          seq = 2L,
+          event = "message-status",
+          dataJson = """{"id":"in-1","status":"read"}""",
+          receivedAtMs = 2L,
+        )
       )
-    )
-    vm.handleLiveEvent(
-      WhatsAppEventItem(
-        seq = 3L,
-        event = "reaction",
-        dataJson = """{"messageId":"in-1","emoji":"👍","from":"256700000001@s.whatsapp.net","fromMe":true}""",
-        receivedAtMs = 3L,
+      vm.handleLiveEvent(
+        WhatsAppEventItem(
+          seq = 3L,
+          event = "reaction",
+          dataJson = """{"messageId":"in-1","emoji":"👍","from":"256700000001@s.whatsapp.net","fromMe":true}""",
+          receivedAtMs = 3L,
+        )
       )
-    )
+    } finally {
+      vmStore.clear()
+    }
   }
 
   @Test
@@ -320,11 +325,16 @@ class WhatsAppMessagingAndMediaTest {
     assertEquals("256700111222@s.whatsapp.net", parsed[1].quotedFrom)
 
     val app = ApplicationProvider.getApplicationContext<android.app.Application>()
-    val vm = WhatsAppViewModel(app)
-    vm.setReplyingTo(parsed[0])
-    assertEquals("orig-1", vm.uiState.value.replyingTo?.id)
-    vm.closeChat()
-    assertEquals(null, vm.uiState.value.replyingTo)
+    val vmStore = androidx.lifecycle.ViewModelStore()
+    val vm = androidx.lifecycle.ViewModelProvider(vmStore, androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(app))[WhatsAppViewModel::class.java]
+    try {
+      vm.setReplyingTo(parsed[0])
+      assertEquals("orig-1", vm.uiState.value.replyingTo?.id)
+      vm.closeChat()
+      assertEquals(null, vm.uiState.value.replyingTo)
+    } finally {
+      vmStore.clear()
+    }
 
     val html = WhatsAppWebUiModule.HTML
     assertTrue(html.contains("wmdReplyBar"))

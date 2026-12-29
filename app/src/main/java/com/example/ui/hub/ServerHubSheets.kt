@@ -24,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BatteryAlert
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Devices
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Nightlight
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,6 +58,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -88,6 +93,8 @@ import com.example.QrCodeGenerator
 import com.example.R
 import com.example.ServerPreferences
 import com.example.ServerRuntimeBus
+import com.example.lanfilebox.TrustedDeviceManager
+import com.example.lanfilebox.TrustedDeviceRecord
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -281,18 +288,35 @@ fun HubClientsHistoryDialog(
   onToggleBlockIp: (ip: String, shouldBlock: Boolean) -> Unit = { _, _ -> },
   onClearHistory: () -> Unit,
   onDismiss: () -> Unit,
+  trustedDevices: List<TrustedDeviceRecord> = emptyList(),
+  onRenameDevice: (deviceId: String, newLabel: String) -> Unit = { _, _ -> },
+  onSetDeviceRole: (deviceId: String, role: String) -> Unit = { _, _ -> },
+  onRevokeDeviceSession: (deviceId: String) -> Unit = {},
+  onToggleBlockDevice: (deviceId: String, shouldBlock: Boolean) -> Unit = { _, _ -> },
+  onForgetDevice: (deviceId: String) -> Unit = {},
 ) {
   val nowMs = System.currentTimeMillis()
+  val lanDevices = remember(trustedDevices) { trustedDevices.filter { !it.isLoopback } }
   val lanClients = remember(clients) { clients.filter { !it.isLoopback } }
   val localClients = remember(clients) { clients.filter { it.isLoopback } }
-  val historyIpSet = remember(clients) { clients.map { it.ip.lowercase() }.toSet() }
+  val knownIpsFromDevices = remember(lanDevices) { lanDevices.flatMap { it.knownIps + it.lastIp }.map { it.lowercase() }.toSet() }
+  val historyIpSet = remember(clients, knownIpsFromDevices) {
+    clients.map { it.ip.lowercase() }.toSet() + knownIpsFromDevices
+  }
   val extraBlockedIps = remember(blockedIps, historyIpSet) {
     blockedIps.filterNot { it.lowercase() in historyIpSet }.sorted()
   }
   val activeLanCount =
-    remember(lanClients, nowMs) {
-      lanClients.count { it.isActiveAt(nowMs, ServerRuntimeBus.ACTIVE_CLIENT_WINDOW_MS) }
+    remember(lanDevices, lanClients, nowMs) {
+      if (lanDevices.isNotEmpty()) {
+        lanDevices.count { it.isActiveAt(nowMs, ServerRuntimeBus.ACTIVE_CLIENT_WINDOW_MS) }
+      } else {
+        lanClients.count { it.isActiveAt(nowMs, ServerRuntimeBus.ACTIVE_CLIENT_WINDOW_MS) }
+      }
     }
+
+  var renamingDevice by remember { mutableStateOf<TrustedDeviceRecord?>(null) }
+  var renameDraft by remember { mutableStateOf("") }
 
   Dialog(
     onDismissRequest = onDismiss,
@@ -328,13 +352,13 @@ fun HubClientsHistoryDialog(
             )
             Column {
               Text(
-                text = "Connected LAN Clients",
+                text = "Trusted LAN Device Manager",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
               )
               Text(
-                text = "$activeLanCount active (5m) • $activeConnections in-flight socket${if (activeConnections == 1) "" else "s"}",
+                text = "$activeLanCount active (5m) • $activeConnections live socket${if (activeConnections == 1) "" else "s"}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -354,7 +378,7 @@ fun HubClientsHistoryDialog(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
-        if (clients.isEmpty() && extraBlockedIps.isEmpty()) {
+        if (lanDevices.isEmpty() && clients.isEmpty() && extraBlockedIps.isEmpty()) {
           Column(
             modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -373,7 +397,7 @@ fun HubClientsHistoryDialog(
               color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-              text = "Devices that browse or download from your LAN URL will appear here.",
+              text = "Remembered devices track identity across DHCP IP changes once they connect to your LAN URL.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
               textAlign = TextAlign.Center,
@@ -381,10 +405,34 @@ fun HubClientsHistoryDialog(
           }
         } else {
           LazyColumn(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
-            if (lanClients.isNotEmpty()) {
+            if (lanDevices.isNotEmpty()) {
+              item {
+                Text(
+                  text = "REMEMBERED LAN DEVICES (${lanDevices.size})",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              items(lanDevices, key = { "dev_${it.deviceId}" }) { device ->
+                val ipBlocked = device.lastIp.lowercase() in blockedIps
+                TrustedDeviceRow(
+                  device = device,
+                  nowMs = nowMs,
+                  ipBlocked = ipBlocked,
+                  onStartRename = {
+                    renameDraft = device.customLabel ?: device.label
+                    renamingDevice = device
+                  },
+                  onSelectRole = { role -> onSetDeviceRole(device.deviceId, role) },
+                  onRevokeSession = { onRevokeDeviceSession(device.deviceId) },
+                  onToggleBlock = { onToggleBlockDevice(device.deviceId, !device.blocked) },
+                  onForget = { onForgetDevice(device.deviceId) },
+                )
+              }
+            } else if (lanClients.isNotEmpty()) {
               item {
                 Text(
                   text = "EXTERNAL LAN DEVICES (${lanClients.size})",
@@ -478,7 +526,7 @@ fun HubClientsHistoryDialog(
               modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Clear History")
+            Text("Clear Log")
           }
           Button(
             onClick = onDismiss,
@@ -487,6 +535,238 @@ fun HubClientsHistoryDialog(
           ) {
             Text("Done")
           }
+        }
+      }
+    }
+  }
+
+  renamingDevice?.let { target ->
+    AlertDialog(
+      onDismissRequest = { renamingDevice = null },
+      title = { Text("Rename Device") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "Give this remembered device a recognizable name (persists across DHCP IP changes).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          OutlinedTextField(
+            value = renameDraft,
+            onValueChange = { renameDraft = it.take(48) },
+            label = { Text("Device label") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("device_rename_input"),
+          )
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            onRenameDevice(target.deviceId, renameDraft)
+            renamingDevice = null
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("device_rename_save_btn"),
+        ) {
+          Text("Save")
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { renamingDevice = null },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text("Cancel")
+        }
+      },
+    )
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TrustedDeviceRow(
+  device: TrustedDeviceRecord,
+  nowMs: Long,
+  ipBlocked: Boolean,
+  onStartRename: () -> Unit,
+  onSelectRole: (String) -> Unit,
+  onRevokeSession: () -> Unit,
+  onToggleBlock: () -> Unit,
+  onForget: () -> Unit,
+) {
+  val isActive = device.isActiveAt(nowMs, ServerRuntimeBus.ACTIVE_CLIENT_WINDOW_MS)
+  val isAnyBlocked = device.blocked || ipBlocked
+  Surface(
+    modifier = Modifier.fillMaxWidth().testTag("trusted_device_card_${device.deviceId}"),
+    shape = RoundedCornerShape(14.dp),
+    color =
+      if (isAnyBlocked) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f)
+      else MaterialTheme.colorScheme.surfaceContainerHigh,
+    border =
+      BorderStroke(
+        width = 1.dp,
+        color =
+          when {
+            isAnyBlocked -> MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+            isActive -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+            else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+          },
+      ),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          modifier = Modifier.weight(1f),
+        ) {
+          Box(
+            modifier =
+              Modifier.size(8.dp)
+                .clip(CircleShape)
+                .background(
+                  when {
+                    isAnyBlocked -> MaterialTheme.colorScheme.error
+                    isActive -> MaterialTheme.colorScheme.tertiary
+                    else -> MaterialTheme.colorScheme.outline
+                  },
+                ),
+          )
+          Text(
+            text = device.label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+          )
+          if (isAnyBlocked) {
+            Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.error) {
+              Text(
+                text = "BLOCKED",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onError,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+              )
+            }
+          } else if (isActive) {
+            Surface(
+              shape = RoundedCornerShape(6.dp),
+              color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+              Text(
+                text = "LIVE",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+              )
+            }
+          }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            text = formatRelativeSeen(device.lastSeenMs, nowMs),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          IconButton(
+            onClick = onStartRename,
+            modifier = Modifier.testTag("device_rename_btn_${device.deviceId}"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Edit,
+              contentDescription = "Rename ${device.label}",
+              modifier = Modifier.size(18.dp),
+            )
+          }
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        val pastCount = (device.knownIps.size - 1).coerceAtLeast(0)
+        Text(
+          text =
+            if (pastCount > 0) "${device.lastIp} (DHCP +$pastCount past)"
+            else device.lastIp,
+          style = MaterialTheme.typography.bodySmall,
+          fontFamily = FontFamily.Monospace,
+          color = if (isAnyBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+        )
+        Text(
+          text = "${device.requestCount} req • ${DeviceStats.formatBytes(device.bytesServed)}",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+
+      if (device.recentTransfers.isNotEmpty()) {
+        Text(
+          text = "Recent: ${device.recentTransfers.take(2).joinToString(" • ")}",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        val roles = listOf(
+          TrustedDeviceManager.ROLE_DEFAULT to "Default",
+          TrustedDeviceManager.ROLE_ADMIN to "Admin",
+          TrustedDeviceManager.ROLE_READONLY to "Read-only",
+        )
+        roles.forEach { (roleKey, roleLabel) ->
+          FilterChip(
+            selected = device.roleOverride == roleKey,
+            onClick = { onSelectRole(roleKey) },
+            label = { Text(roleLabel) },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("device_role_${roleKey}_${device.deviceId}"),
+          )
+        }
+      }
+
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        OutlinedButton(
+          onClick = onRevokeSession,
+          modifier = Modifier.heightIn(min = 48.dp).testTag("device_revoke_btn_${device.deviceId}"),
+        ) {
+          Text("Revoke Session")
+        }
+        OutlinedButton(
+          onClick = onToggleBlock,
+          modifier = Modifier.heightIn(min = 48.dp).testTag("device_block_btn_${device.deviceId}"),
+        ) {
+          Text(
+            text = if (device.blocked) "Unblock Device" else "Block Device",
+            color = if (device.blocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+          )
+        }
+        OutlinedButton(
+          onClick = onForget,
+          modifier = Modifier.heightIn(min = 48.dp).testTag("device_forget_btn_${device.deviceId}"),
+        ) {
+          Text("Forget")
         }
       }
     }

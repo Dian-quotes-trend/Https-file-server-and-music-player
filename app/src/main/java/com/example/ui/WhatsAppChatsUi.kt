@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PermMedia
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AlertDialog
@@ -58,6 +59,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -141,24 +143,59 @@ fun WaChatsListView(
       }
     }
     if (filtered.isEmpty() && (!hasMsgQuery || cachedSearchResults.isEmpty())) {
+      val isSearching = search.isNotBlank()
       OutlinedCard(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().testTag("wa_chats_empty_card"),
       ) {
         Column(
           modifier = Modifier.fillMaxWidth().padding(28.dp),
           horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-          Icon(Icons.AutoMirrored.Outlined.Chat, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(32.dp))
+          Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.size(56.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = if (isSearching) Icons.Outlined.SearchOff else Icons.AutoMirrored.Outlined.Chat,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(26.dp),
+              )
+            }
+          }
           Text(
-            if (chats.isEmpty()) "No conversations yet. Link your WhatsApp account to load chats and receive live messages."
-            else "No chats or cached messages match \"$search\".",
+            text = if (isSearching) "No matching chats" else "No conversations yet",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+          Text(
+            text =
+              if (chats.isEmpty()) "Link your WhatsApp account to load chats and receive live messages."
+              else "No chats or cached messages match \"$search\".",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
           )
+          OutlinedButton(
+            onClick = { if (isSearching) search = "" else onRefresh() },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("wa_chats_empty_action_btn"),
+          ) {
+            Icon(
+              imageVector = if (isSearching) Icons.Outlined.Close else Icons.Outlined.Refresh,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(if (isSearching) "Clear Search" else "Refresh")
+          }
         }
       }
     } else {
@@ -469,11 +506,37 @@ fun WaChatThreadView(
     ) {
       if (uiState.messages.isEmpty()) {
         item {
-          Box(modifier = Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(28.dp).testTag("wa_thread_empty_state"),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Surface(
+              shape = CircleShape,
+              color = MaterialTheme.colorScheme.surfaceContainerHigh,
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+              modifier = Modifier.size(52.dp),
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Outlined.Chat,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(24.dp),
+                )
+              }
+            }
             Text(
-              "No messages in this conversation yet. Send a message below to start chatting.",
+              text = "No messages yet",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+            Text(
+              text = "Send a message below to start chatting.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
+              textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
           }
         }

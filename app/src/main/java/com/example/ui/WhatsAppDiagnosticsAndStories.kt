@@ -46,6 +46,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -138,18 +139,56 @@ fun WhatsAppLiveDiagnosticsCard(
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+          val probe by com.example.lanfilebox.whatsapp.WhatsAppApiClient.probeState.collectAsState()
           DiagMetricRow("Connection / Phase", "${bridge.connectionState} / ${bridge.lastPhase.ifBlank { "idle" }}")
-          DiagMetricRow("SSE Reconnects", "${bridge.sseReconnectCount}")
-          DiagMetricRow("Last SSE Ping", formatDiagAge(bridge.sseLastPingMs))
-          DiagMetricRow("Last SSE Event", formatDiagAge(bridge.sseLastEventMs))
-          DiagMetricRow("Upserts / Stubs / Append", "${bridge.syncUpsertsSeen} / ${bridge.syncStubEventsSeen} / ${bridge.syncAppendDropped}")
-          DiagMetricRow("Messages Stored / Skipped", "${bridge.syncMessagesStored} / ${bridge.syncMessagesSkipped}")
+          DiagMetricRow("SSE Reconnects / Seq", "${bridge.sseReconnectCount} (${bridge.sseOldestSeq}..${bridge.sseLatestSeq})")
+          DiagMetricRow("Last SSE Ping / Event", "${formatDiagAge(bridge.sseLastPingMs)} / ${formatDiagAge(bridge.sseLastEventMs)}")
+          DiagMetricRow("WS Frame / Baileys Ev", "${formatDiagAge(bridge.lastWsFrameAtMs)} (${bridge.wsFramesSeen}) / ${formatDiagAge(bridge.lastBaileysEventAtMs)} (${bridge.baileysEventsSeen})")
+          DiagMetricRow("Upserts / Batches", "${bridge.syncUpsertsSeen} / ${bridge.upsertBatchesSeen}→${bridge.upsertBatchesProcessed}")
+          DiagMetricRow("Stored / Emitted / Skip", "${bridge.syncMessagesStored} / ${bridge.messagesEmitted} / ${bridge.syncMessagesSkipped}")
+          DiagMetricRow("Queue / Lag / Dur", "${bridge.pendingUpsertBatches}b (${bridge.pendingUpsertMessages}m) · ${bridge.lastUpsertQueueLagMs}ms · ${bridge.lastUpsertBatchDurationMs}ms")
+          DiagMetricRow("Stubs / Append / Hist", "${bridge.syncStubEventsSeen} / ${bridge.syncAppendDropped} / ${bridge.historySyncCount}")
+          if (bridge.receivedPendingNotifications != null) {
+            DiagMetricRow("Pending Notifications", "${bridge.receivedPendingNotifications}")
+          }
           if (bridge.syncLastMessageSkipReason.isNotBlank()) {
             DiagMetricRow("Last Msg Skip", bridge.syncLastMessageSkipReason)
           }
           DiagMetricRow("Statuses Seen / Stored / Skipped", "${bridge.syncStatusesSeen} / ${bridge.syncStatusesStored} / ${bridge.syncStatusesSkipped}")
           if (bridge.syncLastStatusSkipReason.isNotBlank()) {
             DiagMetricRow("Last Status Skip", bridge.syncLastStatusSkipReason)
+          }
+          if (probe.active || probe.lastSuccessfulStage != "none") {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+              modifier = Modifier.fillMaxWidth().testTag("wa_receive_probe_status"),
+            ) {
+              Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+              ) {
+                Text(
+                  text = if (probe.active) "Receive Probe Active — send a message from another device" else "Last Receive Probe",
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Text(
+                  text = "Upsert:${if (probe.observedUpsert) "OK" else "–"} → Store:${if (probe.observedStore) "OK" else "–"} → Emit:${if (probe.observedNodeEmit) "OK" else "–"} → SSE:${if (probe.observedAndroidSse) "OK" else "–"} → UI:${if (probe.observedNativeUi) "OK" else "–"} (last: ${probe.lastSuccessfulStage})",
+                  style = MaterialTheme.typography.labelSmall,
+                  fontFamily = FontFamily.Monospace,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                if (probe.warning.isNotBlank()) {
+                  Text(
+                    text = probe.warning,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                  )
+                }
+              }
+            }
           }
           if (bridge.lastError.isNotBlank()) {
             Surface(
@@ -168,6 +207,18 @@ fun WhatsAppLiveDiagnosticsCard(
 
           Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
+              onClick = {
+                if (probe.active) {
+                  com.example.lanfilebox.whatsapp.WhatsAppApiClient.stopReceivePathProbe()
+                } else {
+                  com.example.lanfilebox.whatsapp.WhatsAppApiClient.startReceivePathProbe()
+                }
+              },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("wa_diag_probe_btn"),
+            ) {
+              Text(if (probe.active) "Stop Probe" else "Test Receive")
+            }
+            OutlinedButton(
               onClick = onForceSync,
               modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("wa_diag_force_sync_btn"),
             ) {
@@ -175,6 +226,8 @@ fun WhatsAppLiveDiagnosticsCard(
               Spacer(Modifier.width(4.dp))
               Text("Force Sync")
             }
+          }
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
               onClick = onReconnectStream,
               modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("wa_diag_reconnect_sse_btn"),
@@ -183,14 +236,14 @@ fun WhatsAppLiveDiagnosticsCard(
               Spacer(Modifier.width(4.dp))
               Text("Reconnect")
             }
-          }
-          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
               onClick = onRecoverEngine,
               modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("wa_diag_recover_btn"),
             ) {
               Text("Recover Engine")
             }
+          }
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
               onClick = {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager

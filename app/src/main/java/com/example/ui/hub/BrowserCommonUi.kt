@@ -16,6 +16,12 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.core.content.ContextCompat
+import com.example.lanfilebox.hub.BrowserSiteCompatibilityPolicy
+import com.example.lanfilebox.hub.BrowserWebViewBoundary
+import com.example.lanfilebox.hub.BrowserWebViewConfig
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -443,8 +449,9 @@ fun BrowserTabsDialog(
 }
 
 /**
- * Converts a WebView `blob:` download URL into a data URI using JS fetch/FileReader
- * (no `addJavascriptInterface` needed) and saves it into `<SharedRoot>/Downloads`.
+ * Streams a WebView `blob:` URL into `<SharedRoot>/Downloads` using bounded fixed-size slices
+ * (`Blob.slice` + `FileReader.readAsDataURL` per 512 KB chunk), avoiding full-file base64
+ * memory copies and never exposing an unrestricted `addJavascriptInterface`.
  */
 fun extractAndEnqueueBlobDownload(
   webView: WebView,
@@ -456,63 +463,188 @@ fun extractAndEnqueueBlobDownload(
 ) {
   val safeJsUrl = org.json.JSONObject.quote(blobUrl)
   val token = UUID.randomUUID().toString().replace("-", "")
-  val js =
+  val chunkSize = BrowserDownloadManager.BLOB_CHUNK_BYTES
+  val maxBytes = BrowserDownloadManager.MAX_BLOB_DOWNLOAD_BYTES
+
+  val initJs =
     """
     (function(){
       window.__lfbBlob = window.__lfbBlob || {};
-      window.__lfbBlob['$token'] = { state: 'pending' };
-      fetch($safeJsUrl).then(function(r){ return r.blob(); }).then(function(b){
-        var fr = new FileReader();
-        fr.onloadend = function(){
-          window.__lfbBlob['$token'] = { state: 'ready', data: fr.result || '', type: b.type || '' };
-        };
-        fr.onerror = function(){ window.__lfbBlob['$token'] = { state: 'error' }; };
-        fr.readAsDataURL(b);
-      }).catch(function(){ window.__lfbBlob['$token'] = { state: 'error' }; });
+      var slot = { state: 'loading', size: 0, type: '', chunk: '', error: '', _blob: null };
+      window.__lfbBlob['$token'] = slot;
+      fetch($safeJsUrl).then(function(r){
+        if (!r || !r.ok) { throw new Error('HTTP ' + (r ? r.status : 'error')); }
+        return r.blob();
+      }).then(function(b){
+        if (!b || b.size <= 0) { slot.state = 'error'; slot.error = 'Empty blob.'; return; }
+        if (b.size > $maxBytes) { slot.state = 'error'; slot.error = 'Blob exceeds safety limit.'; return; }
+        slot._blob = b;
+        slot.size = b.size;
+        slot.type = b.type || '';
+        slot.state = 'meta_ready';
+      }).catch(function(){
+        slot.state = 'error';
+        slot.error = 'Could not read blob resource.';
+      });
     })();
     """.trimIndent()
-  onMessage("Preparing blob download…")
-  webView.evaluateJavascript(js, null)
+
+  onMessage("Preparing bounded blob download…")
+  webView.evaluateJavascript(initJs, null)
 
   val handler = android.os.Handler(android.os.Looper.getMainLooper())
-  var attempts = 0
-  fun poll() {
-    attempts++
-    if (attempts > 40) {
-      onMessage("Blob download timed out.")
+  var downloadId: String? = null
+  var offset = 0L
+  var totalSize = 0L
+  var metaPolls = 0
+  var chunkPolls = 0
+  var aborted = false
+
+  fun cleanupJsSlot() {
+    runCatching {
+      webView.evaluateJavascript("delete (window.__lfbBlob||{})['$token'];", null)
+    }
+  }
+
+  fun abortTransfer(reason: String) {
+    if (aborted) return
+    aborted = true
+    cleanupJsSlot()
+    val id = downloadId
+    if (id != null) {
+      BrowserDownloadManager.failChunkedBlobDownload(id, reason)
+    }
+    onMessage(reason)
+  }
+
+  fun requestNextChunk() {
+    if (aborted) return
+    val id = downloadId ?: return
+    if (BrowserDownloadManager.isDownloadCanceled(id)) {
+      aborted = true
+      cleanupJsSlot()
+      return
+    }
+    if (offset >= totalSize) {
+      cleanupJsSlot()
+      val res = BrowserDownloadManager.finishChunkedBlobDownload(id)
+      onMessage(res.message.ifBlank { "Saved blob download." })
+      return
+    }
+    val end = minOf(offset + chunkSize.toLong(), totalSize)
+    chunkPolls = 0
+    val sliceJs =
+      """
+      (function(){
+        var slot = (window.__lfbBlob||{})['$token'];
+        if (!slot || !slot._blob) return;
+        slot.state = 'chunk_pending';
+        slot.chunk = '';
+        var slice = slot._blob.slice($offset, $end);
+        var fr = new FileReader();
+        fr.onloadend = function(){
+          var res = fr.result || '';
+          var comma = res.indexOf(',');
+          slot.chunk = comma >= 0 ? res.substring(comma + 1) : '';
+          slot.state = 'chunk_ready';
+        };
+        fr.onerror = function(){ slot.state = 'error'; slot.error = 'Chunk read failed.'; };
+        fr.readAsDataURL(slice);
+      })();
+      """.trimIndent()
+    webView.evaluateJavascript(sliceJs, null)
+
+    fun pollChunk() {
+      if (aborted) return
+      if (BrowserDownloadManager.isDownloadCanceled(id)) {
+        aborted = true
+        cleanupJsSlot()
+        return
+      }
+      chunkPolls++
+      if (chunkPolls > 60) {
+        abortTransfer("Blob chunk transfer timed out.")
+        return
+      }
+      webView.evaluateJavascript(
+        "(function(){var o=(window.__lfbBlob||{})['$token'];if(!o)return '';if(o.state==='chunk_pending')return 'PENDING';var c=o.chunk||'';o.chunk='';return JSON.stringify({state:o.state,chunk:c,error:o.error||''});})();",
+      ) { raw ->
+        if (aborted) return@evaluateJavascript
+        val decoded =
+          runCatching {
+            org.json.JSONTokener(raw ?: "\"\"").nextValue()?.toString().orEmpty()
+          }.getOrDefault("")
+        when {
+          decoded == "PENDING" -> handler.postDelayed(::pollChunk, 120L)
+          decoded.startsWith("{") -> {
+            val obj = runCatching { org.json.JSONObject(decoded) }.getOrNull()
+            val state = obj?.optString("state").orEmpty()
+            if (state == "chunk_ready") {
+              val b64 = obj?.optString("chunk").orEmpty()
+              val appendRes = BrowserDownloadManager.appendBlobChunkBase64(id, b64)
+              if (appendRes.isSuccess) {
+                offset = end
+                requestNextChunk()
+              } else {
+                abortTransfer(appendRes.exceptionOrNull()?.message ?: "Could not save blob chunk.")
+              }
+            } else {
+              abortTransfer(obj?.optString("error").orEmpty().ifBlank { "Blob download failed." })
+            }
+          }
+          else -> abortTransfer("Blob download interrupted.")
+        }
+      }
+    }
+    handler.postDelayed(::pollChunk, 60L)
+  }
+
+  fun pollMeta() {
+    if (aborted) return
+    metaPolls++
+    if (metaPolls > 60) {
+      abortTransfer("Blob preparation timed out.")
       return
     }
     webView.evaluateJavascript(
-      "(function(){var o=(window.__lfbBlob||{})['$token'];if(!o)return '';if(o.state==='pending')return 'PENDING';delete window.__lfbBlob['$token'];return JSON.stringify(o);})();"
+      "(function(){var o=(window.__lfbBlob||{})['$token'];if(!o)return '';if(o.state==='loading')return 'LOADING';return JSON.stringify({state:o.state,size:o.size||0,type:o.type||'',error:o.error||''});})();",
     ) { raw ->
-      val unquoted =
+      if (aborted) return@evaluateJavascript
+      val decoded =
         runCatching {
           org.json.JSONTokener(raw ?: "\"\"").nextValue()?.toString().orEmpty()
         }.getOrDefault("")
       when {
-        unquoted == "PENDING" -> handler.postDelayed(::poll, 250L)
-        unquoted.startsWith("{") -> {
-          val obj = runCatching { org.json.JSONObject(unquoted) }.getOrNull()
-          val data = obj?.optString("data").orEmpty()
-          val type = obj?.optString("type").orEmpty().ifBlank { mimeType.orEmpty() }
-          if (data.startsWith("data:", ignoreCase = true)) {
-            val item =
-              BrowserDownloadManager.enqueueDataUriDownload(
-                dataUri = data,
+        decoded == "LOADING" -> handler.postDelayed(::pollMeta, 200L)
+        decoded.startsWith("{") -> {
+          val obj = runCatching { org.json.JSONObject(decoded) }.getOrNull()
+          val state = obj?.optString("state").orEmpty()
+          if (state == "meta_ready") {
+            totalSize = obj?.optLong("size") ?: 0L
+            val resolvedType = obj?.optString("type").orEmpty().ifBlank { mimeType.orEmpty() }
+            val (createdId, msg) =
+              BrowserDownloadManager.beginChunkedBlobDownload(
                 rootDir = rootDir,
-                mimeTypeHint = type,
+                mimeTypeHint = resolvedType,
                 contentDisposition = contentDisposition,
+                totalBytes = totalSize,
               )
-            onMessage("Saving ${item.fileName}…")
+            if (createdId == null) {
+              abortTransfer(msg)
+            } else {
+              downloadId = createdId
+              onMessage(msg)
+              requestNextChunk()
+            }
           } else {
-            onMessage("Could not read blob download.")
+            abortTransfer(obj?.optString("error").orEmpty().ifBlank { "Could not read blob download." })
           }
         }
-        else -> onMessage("Could not read blob download.")
+        else -> abortTransfer("Could not read blob download.")
       }
     }
   }
-  handler.postDelayed(::poll, 250L)
+  handler.postDelayed(::pollMeta, 200L)
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -661,42 +793,13 @@ fun SplitWebPane(
             modifier = Modifier.fillMaxSize().testTag("split_pane_${paneLabel}_webview"),
             factory = { ctx ->
               WebView(ctx).apply {
-                layoutParams =
-                  ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                  )
-                CookieManager.getInstance().setAcceptCookie(true)
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, !incognito)
-                val baseUa = WebSettings.getDefaultUserAgent(ctx)
-                settings.apply {
-                  userAgentString = BrowserUrlHelper.buildModernUserAgent(baseUa, desktopMode)
-                  javaScriptEnabled = true
-                  domStorageEnabled = true
-                  @Suppress("DEPRECATION")
-                  databaseEnabled = true
-                  allowFileAccess = false
-                  allowContentAccess = false
-                  @Suppress("DEPRECATION")
-                  allowFileAccessFromFileURLs = false
-                  @Suppress("DEPRECATION")
-                  allowUniversalAccessFromFileURLs = false
-                  mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                  javaScriptCanOpenWindowsAutomatically = true
-                  @Suppress("DEPRECATION")
-                  setGeolocationEnabled(true)
-                  useWideViewPort = true
-                  loadWithOverviewMode = true
-                  setSupportZoom(true)
-                  builtInZoomControls = true
-                  displayZoomControls = false
-                  offscreenPreRaster = false
-                  mediaPlaybackRequiresUserGesture = false
-                  cacheMode = WebSettings.LOAD_DEFAULT
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    safeBrowsingEnabled = true
-                  }
-                }
+                BrowserWebViewConfig.configurePublicWebView(
+                  webView = this,
+                  context = ctx,
+                  boundary = BrowserWebViewBoundary.PUBLIC_SPLIT_PANE,
+                  desktopMode = desktopMode,
+                  incognito = incognito,
+                )
                 setDownloadListener { dlUrl, ua, disp, mime, _ ->
                   val rootDir = ServerPreferences(ctx).getRootDirectory()
                   val scheme = runCatching { Uri.parse(dlUrl).scheme?.lowercase() }.getOrNull()
@@ -733,12 +836,27 @@ fun SplitWebPane(
 
                     override fun onPermissionRequest(request: android.webkit.PermissionRequest?) {
                       if (request == null) return
+                      val secure = request.origin?.scheme?.equals("https", ignoreCase = true) == true
+                      if (!secure) {
+                        runCatching { request.deny() }
+                        return
+                      }
+                      // Only grant camera/audio in split pane when Android runtime permission is already held;
+                      // never silently auto-grant MIDI or protected media.
                       val grantable =
-                        request.resources.filter {
-                          it == android.webkit.PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID ||
-                            it == android.webkit.PermissionRequest.RESOURCE_MIDI_SYSEX
+                        request.resources.filter { res ->
+                          when (res) {
+                            android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE ->
+                              ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) ==
+                                PackageManager.PERMISSION_GRANTED
+                            android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE ->
+                              ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) ==
+                                PackageManager.PERMISSION_GRANTED
+                            else -> false
+                          }
                         }
-                      if (grantable.isNotEmpty()) request.grant(grantable.toTypedArray()) else request.deny()
+                      if (grantable.isNotEmpty()) runCatching { request.grant(grantable.toTypedArray()) }
+                      else runCatching { request.deny() }
                     }
                   }
                 webViewClient =
@@ -764,6 +882,9 @@ fun SplitWebPane(
                         enabled = adBlockEnabled,
                         url = request?.url?.toString(),
                         isMainFrame = request?.isForMainFrame == true,
+                        pageOriginUrl = targetUrl,
+                        context = ctx,
+                        isIncognito = incognito,
                       )
                     }
 

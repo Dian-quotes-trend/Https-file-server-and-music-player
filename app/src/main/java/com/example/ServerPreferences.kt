@@ -89,12 +89,24 @@ data class ServerRuntimeState(
   val activeConnections: Int = 0,
   val clientHistory: List<ConnectedClientEntry> = emptyList(),
   val activeTransfers: List<ActiveTransferEntry> = emptyList(),
+  val configuredBindIp: String = ServerPreferences.BIND_ALL_INTERFACES,
+  val wildcardFallbackActive: Boolean = false,
+  val rejectedConnections: Long = 0L,
+  val timedOutConnections: Long = 0L,
 ) {
   val urlScheme: String
     get() = if (httpsActive) "https" else "http"
 
   val primaryUrl: String
     get() = "$urlScheme://$primaryIp:$port"
+
+  val isWildcardBind: Boolean
+    get() = bindIp.isBlank() || bindIp == ServerPreferences.BIND_ALL_INTERFACES
+
+  val isLanReachable: Boolean
+    get() =
+      status == ServerStatus.RUNNING &&
+        (isWildcardBind || (primaryIp.isNotBlank() && primaryIp != "127.0.0.1"))
 
   fun activeLanClientCount(nowMs: Long = System.currentTimeMillis()): Int {
     return clientHistory.count { !it.isLoopback && it.isActiveAt(nowMs) }
@@ -324,6 +336,7 @@ object ServerRuntimeBus {
 data class ServerSettings(
   val port: Int = ServerPreferences.DEFAULT_PORT,
   val bindIp: String = ServerPreferences.BIND_ALL_INTERFACES,
+  val allowWildcardBindFallback: Boolean = false,
   val rootPath: String = ServerPreferences.defaultRootDirectory().absolutePath,
   val startOnBoot: Boolean = true,
   val keepCpuAwake: Boolean = true,
@@ -352,6 +365,8 @@ data class ServerSettings(
   val launchHubAsPrimary: Boolean = true,
   val biometricUnlockEnabled: Boolean = true,
   val hubThemePreset: String = "modern_slate",
+  val recycleBinEnabled: Boolean = false,
+  val recycleBinRetentionDays: Int = ServerPreferences.DEFAULT_RECYCLE_BIN_RETENTION_DAYS,
 )
 
 class ServerPreferences(context: Context) {
@@ -362,6 +377,7 @@ class ServerPreferences(context: Context) {
     return ServerSettings(
       port = getPort(),
       bindIp = getBindIp(),
+      allowWildcardBindFallback = isAllowWildcardBindFallbackEnabled(),
       rootPath = getRootDirectory().absolutePath,
       startOnBoot = isStartOnBootEnabled(),
       keepCpuAwake = isKeepCpuAwakeEnabled(),
@@ -390,6 +406,8 @@ class ServerPreferences(context: Context) {
       launchHubAsPrimary = isHubPrimaryLaunchEnabled(),
       biometricUnlockEnabled = isBiometricUnlockEnabled(),
       hubThemePreset = getHubThemePreset(),
+      recycleBinEnabled = isRecycleBinEnabled(),
+      recycleBinRetentionDays = getRecycleBinRetentionDays(),
     )
   }
 
@@ -420,6 +438,17 @@ class ServerPreferences(context: Context) {
   fun setBindIp(bindIp: String) {
     val normalized = bindIp.trim().ifEmpty { BIND_ALL_INTERFACES }
     prefs.edit().putString(KEY_BIND_IP, normalized).apply()
+  }
+
+  /**
+   * Explicit opt-in policy: when false (default), pinning a specific interface will NEVER silently
+   * broaden exposure to 0.0.0.0 if that interface disappears or fails to bind.
+   */
+  fun isAllowWildcardBindFallbackEnabled(): Boolean =
+    prefs.getBoolean(KEY_ALLOW_WILDCARD_FALLBACK, false)
+
+  fun setAllowWildcardBindFallbackEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_ALLOW_WILDCARD_FALLBACK, enabled).apply()
   }
 
   fun getRootDirectory(): File {
@@ -637,6 +666,50 @@ class ServerPreferences(context: Context) {
     return "$cleanRole.$sig"
   }
 
+  fun createSessionTokenForDevice(role: String, deviceId: String, deviceEpoch: Long): String {
+    val cleanDevId = com.example.lanfilebox.TrustedDeviceManager.sanitizeDeviceId(deviceId)
+      ?: return createSessionTokenForRole(role)
+    val cleanRole = if (role == ROLE_GUEST) ROLE_GUEST else ROLE_ADMIN
+    val secret = ensureSessionSecretLocked()
+    val hash = prefs.getString(KEY_PIN_HASH, "").orEmpty()
+    val guestHash = prefs.getString(KEY_GUEST_PIN_HASH, "").orEmpty()
+    val globalEpoch = getAuthEpoch()
+    val safeDevEpoch = deviceEpoch.coerceAtLeast(1L)
+    val sig = sha256Hex("lanbox_session_v2|$cleanRole|$cleanDevId|$safeDevEpoch|$secret|$hash|$guestHash|$globalEpoch")
+    return "$cleanRole.$cleanDevId.$safeDevEpoch.$sig"
+  }
+
+  fun getSessionRoleForDevice(
+    token: String?,
+    deviceEpochLookup: ((String) -> Long?)?,
+  ): String? {
+    if (!isPinLockActive()) return ROLE_ADMIN
+    val candidate = token?.trim().orEmpty()
+    if (candidate.isEmpty()) return null
+    val parts = candidate.split('.')
+    if (parts.size == 4) {
+      val cleanRole = parts[0]
+      if (cleanRole != ROLE_ADMIN && cleanRole != ROLE_GUEST) return null
+      if (cleanRole == ROLE_GUEST && !isGuestModeEnabled()) return null
+      val devId = com.example.lanfilebox.TrustedDeviceManager.sanitizeDeviceId(parts[1]) ?: return null
+      val tokenEpoch = parts[2].toLongOrNull() ?: return null
+      val activeDevEpoch = deviceEpochLookup?.invoke(devId) ?: return null
+      if (activeDevEpoch != tokenEpoch) return null
+      val expected = createSessionTokenForDevice(cleanRole, devId, tokenEpoch)
+      return if (
+        java.security.MessageDigest.isEqual(
+          candidate.toByteArray(Charsets.UTF_8),
+          expected.toByteArray(Charsets.UTF_8),
+        )
+      ) {
+        cleanRole
+      } else {
+        null
+      }
+    }
+    return getSessionRole(candidate)
+  }
+
   fun getSessionRole(token: String?): String? {
     if (!isPinLockActive()) return ROLE_ADMIN
     val candidate = token?.trim().orEmpty()
@@ -807,6 +880,23 @@ class ServerPreferences(context: Context) {
     return stamp
   }
 
+  fun isRecycleBinEnabled(): Boolean = prefs.getBoolean(KEY_RECYCLE_BIN_ENABLED, false)
+
+  fun setRecycleBinEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_RECYCLE_BIN_ENABLED, enabled).apply()
+  }
+
+  fun getRecycleBinRetentionDays(): Int {
+    val saved = prefs.getInt(KEY_RECYCLE_BIN_RETENTION_DAYS, DEFAULT_RECYCLE_BIN_RETENTION_DAYS)
+    return if (saved in VALID_RECYCLE_BIN_RETENTION_DAYS) saved else DEFAULT_RECYCLE_BIN_RETENTION_DAYS
+  }
+
+  fun setRecycleBinRetentionDays(days: Int) {
+    val normalized =
+      if (days in VALID_RECYCLE_BIN_RETENTION_DAYS) days else DEFAULT_RECYCLE_BIN_RETENTION_DAYS
+    prefs.edit().putInt(KEY_RECYCLE_BIN_RETENTION_DAYS, normalized).apply()
+  }
+
   private fun ensureSessionSecretLocked(): String {
     val existing = prefs.getString(KEY_PIN_SECRET, null)
     if (!existing.isNullOrBlank()) return existing
@@ -843,6 +933,7 @@ class ServerPreferences(context: Context) {
     private const val LEGACY_KEY_KEEP_CPU_AWAKE = "keep_cpu_awake"
     private const val KEY_PORT = "port"
     private const val KEY_BIND_IP = "bind_ip"
+    private const val KEY_ALLOW_WILDCARD_FALLBACK = "allow_wildcard_bind_fallback"
     private const val KEY_ROOT_PATH = "root_path"
     private const val KEY_START_ON_BOOT = "start_on_boot"
     private const val KEY_WAKE_LOCK_ENABLED = "wake_lock_enabled"
@@ -876,7 +967,12 @@ class ServerPreferences(context: Context) {
     private const val KEY_HUB_PRIMARY_LAUNCH = "hub_primary_launch"
     private const val KEY_BIOMETRIC_UNLOCK_ENABLED = "biometric_unlock_enabled"
     private const val KEY_HUB_THEME_PRESET = "hub_theme_preset"
+    private const val KEY_RECYCLE_BIN_ENABLED = "recycle_bin_enabled"
+    private const val KEY_RECYCLE_BIN_RETENTION_DAYS = "recycle_bin_retention_days"
     private const val HEX_CHARS = "0123456789abcdef"
+
+    const val DEFAULT_RECYCLE_BIN_RETENTION_DAYS = 14
+    val VALID_RECYCLE_BIN_RETENTION_DAYS = listOf(7, 14, 30)
 
     const val ROLE_ADMIN = "admin"
     const val ROLE_GUEST = "guest"

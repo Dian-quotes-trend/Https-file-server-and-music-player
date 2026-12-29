@@ -60,6 +60,27 @@ sealed class BackupOutcome {
   data class Error(val message: String) : BackupOutcome()
 }
 
+data class BackupPreview(
+  val createdAtMs: Long,
+  val appVersion: String,
+  val byteSize: Long,
+  val settingsGroupsCount: Int,
+  val authFileCount: Int,
+  val storeFileCount: Int,
+  val configFileCount: Int,
+  val loopbackPortSaved: Int?,
+  val includedSettings: Boolean,
+  val includedWhatsAppAuth: Boolean,
+  val includedWhatsAppStore: Boolean,
+  val willOverwriteLiveSettings: Boolean,
+  val willOverwriteActiveWhatsAppSession: Boolean,
+)
+
+sealed class BackupInspectOutcome {
+  data class Success(val preview: BackupPreview, val message: String) : BackupInspectOutcome()
+  data class Error(val message: String) : BackupInspectOutcome()
+}
+
 /**
  * Password-encrypted streaming local backup & restore for LAN FileBox settings,
  * WhatsApp multi-file auth credentials (creds.json + Signal keys), and saved
@@ -160,6 +181,134 @@ object AppBackupManager {
       }
     } catch (e: Exception) {
       BackupOutcome.Error(e.localizedMessage ?: "Failed to read backup file.")
+    }
+  }
+
+  fun inspectUri(
+    context: Context,
+    srcUri: Uri,
+    password: String,
+  ): BackupInspectOutcome {
+    val appCtx = context.applicationContext
+    return try {
+      val inStream = appCtx.contentResolver.openInputStream(srcUri)
+        ?: return BackupInspectOutcome.Error("Could not open the selected backup file.")
+      inStream.use { input ->
+        inspectStream(appCtx, input, password)
+      }
+    } catch (e: Exception) {
+      BackupInspectOutcome.Error(e.localizedMessage ?: "Failed to inspect backup file.")
+    }
+  }
+
+  fun inspectStream(
+    context: Context,
+    input: InputStream,
+    password: String,
+  ): BackupInspectOutcome {
+    if (password.isEmpty()) {
+      return BackupInspectOutcome.Error("Enter the backup password to verify this archive.")
+    }
+    val appCtx = context.applicationContext
+    val workDir = File(appCtx.cacheDir, "lfb_backup_work").apply { mkdirs() }
+    val plainZipFile = File.createTempFile("lfb_inspect_", ".zip", workDir)
+    val layout = WhatsAppKeystoreManager.ensureStorageLayout(appCtx)
+
+    try {
+      val encryptedByteSize = try {
+        decryptStreamToFile(input, plainZipFile, password)
+      } catch (_: EOFException) {
+        return BackupInspectOutcome.Error("This file is not a valid LAN FileBox backup.")
+      } catch (_: AEADBadTagException) {
+        return BackupInspectOutcome.Error("Wrong password or the backup file was modified/corrupted.")
+      } catch (e: IllegalArgumentException) {
+        return BackupInspectOutcome.Error(e.message ?: "Invalid backup file format.")
+      } catch (_: GeneralSecurityException) {
+        return BackupInspectOutcome.Error("Could not decrypt backup with this password.")
+      }
+
+      if (encryptedByteSize < MIN_ENVELOPE_BYTES) {
+        return BackupInspectOutcome.Error("This file is not a valid LAN FileBox backup.")
+      }
+
+      var metaJson: JSONObject? = null
+      var prefsCount = 0
+      var authCount = 0
+      var storeCount = 0
+      var configCount = 0
+
+      ZipInputStream(BufferedInputStream(plainZipFile.inputStream(), STREAM_BUF_BYTES)).use { zis ->
+        val buf = ByteArray(STREAM_BUF_BYTES)
+        while (true) {
+          val entry = zis.nextEntry ?: break
+          if (entry.isDirectory) {
+            zis.closeEntry()
+            continue
+          }
+          val safeName = sanitizeEntryName(entry.name)
+            ?: return BackupInspectOutcome.Error("Backup contains an unsafe file path and was rejected.")
+
+          when {
+            safeName == META_ENTRY -> {
+              metaJson = JSONObject(String(readAllBytes(zis, buf), StandardCharsets.UTF_8))
+            }
+            safeName.startsWith(PREFS_PREFIX) -> {
+              val fileName = safeName.removePrefix(PREFS_PREFIX)
+              val prefName = fileName.removeSuffix(".xml")
+              if (fileName.endsWith(".xml") && prefName in BACKED_UP_PREF_NAMES) {
+                readAllBytes(zis, buf)
+                prefsCount++
+              }
+            }
+            safeName.startsWith(WA_AUTH_PREFIX) -> {
+              // Consume entry stream to verify zip CRC/structure without modifying live files
+              while (zis.read(buf) >= 0) { /* drain */ }
+              authCount++
+            }
+            safeName.startsWith(WA_STORE_PREFIX) -> {
+              while (zis.read(buf) >= 0) { /* drain */ }
+              storeCount++
+            }
+            safeName.startsWith(WA_CONFIG_PREFIX) -> {
+              while (zis.read(buf) >= 0) { /* drain */ }
+              configCount++
+            }
+          }
+          zis.closeEntry()
+        }
+      }
+
+      val meta = metaJson ?: return BackupInspectOutcome.Error("Backup metadata is missing or invalid.")
+      val prefsDir = File(appCtx.applicationInfo.dataDir, "shared_prefs")
+      val liveHasSettings = BACKED_UP_PREF_NAMES.any { File(prefsDir, "$it.xml").isFile }
+      val liveHasWaAuth =
+        layout.authDir.isDirectory &&
+          (File(layout.authDir, "creds.json").isFile ||
+            (layout.authDir.listFiles()?.any { it.isFile } == true))
+
+      val preview = BackupPreview(
+        createdAtMs = meta.optLong("createdAtMs", 0L),
+        appVersion = meta.optString("appVersion", "unknown"),
+        byteSize = encryptedByteSize,
+        settingsGroupsCount = prefsCount,
+        authFileCount = authCount,
+        storeFileCount = storeCount,
+        configFileCount = configCount,
+        loopbackPortSaved = if (meta.has(WA_PORT_KEY)) meta.optInt(WA_PORT_KEY, WhatsAppKeystoreManager.DEFAULT_PORT) else null,
+        includedSettings = meta.optBoolean("includeSettings", prefsCount > 0),
+        includedWhatsAppAuth = meta.optBoolean("includeWhatsAppAuth", authCount > 0),
+        includedWhatsAppStore = meta.optBoolean("includeWhatsAppStore", storeCount > 0),
+        willOverwriteLiveSettings = prefsCount > 0 && liveHasSettings,
+        willOverwriteActiveWhatsAppSession = authCount > 0 && liveHasWaAuth,
+      )
+      return BackupInspectOutcome.Success(
+        preview = preview,
+        message = "Integrity verified (${formatByteSize(encryptedByteSize)}).",
+      )
+    } catch (e: Exception) {
+      return BackupInspectOutcome.Error(e.localizedMessage ?: "Failed to inspect encrypted backup.")
+    } finally {
+      plainZipFile.delete()
     }
   }
 

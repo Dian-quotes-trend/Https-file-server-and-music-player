@@ -6,9 +6,7 @@ import android.content.Intent
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import androidx.annotation.RequiresApi
 
-@RequiresApi(Build.VERSION_CODES.N)
 class ServerToggleTileService : TileService() {
   override fun onStartListening() {
     super.onStartListening()
@@ -47,7 +45,6 @@ class ServerToggleTileService : TileService() {
   }
 }
 
-@RequiresApi(Build.VERSION_CODES.N)
 class ServerHubTileService : TileService() {
   override fun onStartListening() {
     super.onStartListening()

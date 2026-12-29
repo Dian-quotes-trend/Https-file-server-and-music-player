@@ -1,0 +1,679 @@
+package com.example.ui.hub
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.example.lanfilebox.hub.LudoColor
+import com.example.lanfilebox.hub.LudoEngine
+import com.example.lanfilebox.hub.LudoGameState
+import com.example.lanfilebox.hub.LudoGridCoord
+import com.example.lanfilebox.hub.LudoPhase
+import com.example.lanfilebox.hub.LudoPosition
+import com.example.lanfilebox.hub.LudoToken
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.min
+import kotlin.math.sin
+
+private data class RenderedTokenPos(
+  val token: LudoToken,
+  val center: Offset,
+  val radius: Float,
+  val isLegal: Boolean,
+  val isPressed: Boolean,
+  val isReturningHome: Boolean,
+)
+
+@Composable
+fun LudoBoardCanvas(
+  state: LudoGameState,
+  animatingTokenId: String?,
+  animatingCoord: Offset?, // grid coordinate (col + 0.5f, row + 0.5f)
+  returningCaptureTokenId: String? = null,
+  returningCaptureCoord: Offset? = null,
+  interactive: Boolean,
+  onTokenTap: (String) -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val tokens = LocalLudoTokens.current
+  val reducedMotion = rememberLudoReducedMotion()
+  val legalSet =
+    if (interactive && state.phase == LudoPhase.AWAITING_TOKEN_SELECTION) state.legalTokenIds.toSet()
+    else emptySet()
+  val hasLegalHighlight = legalSet.isNotEmpty()
+
+  val pulseAlpha =
+    when {
+      !hasLegalHighlight -> 0f
+      reducedMotion -> 0.92f
+      else -> {
+        val transition = rememberInfiniteTransition(label = "ludo_legal_pulse")
+        val animated by transition.animateFloat(
+          initialValue = 0.45f,
+          targetValue = 1.0f,
+          animationSpec = infiniteRepeatable(tween(tokens.legalPulseMs, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+          label = "pulse_alpha",
+        )
+        animated
+      }
+    }
+
+  var pressedTokenId by remember { mutableStateOf<String?>(null) }
+
+  // Reusable Paint avoids per-frame allocations inside Canvas onDraw.
+  val tokenLabelPaint = remember {
+    android.graphics.Paint().apply {
+      isAntiAlias = true
+      textAlign = android.graphics.Paint.Align.CENTER
+      typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+  }
+  val finishCountPaint = remember {
+    android.graphics.Paint().apply {
+      isAntiAlias = true
+      textAlign = android.graphics.Paint.Align.CENTER
+      typeface = android.graphics.Typeface.DEFAULT_BOLD
+    }
+  }
+
+  val activePlayerDesc = "${state.activePlayer.name} (${state.activePlayer.color.displayName})"
+  val legalTokens = remember(state.tokens, legalSet) { state.tokens.filter { it.id in legalSet } }
+  val legalCountDesc =
+    if (legalTokens.isNotEmpty()) "${legalTokens.size} movable token(s): ${legalTokens.joinToString { "#${it.slot + 1}" }}"
+    else "no movable tokens"
+
+  val a11yActions =
+    remember(legalTokens, interactive) {
+      if (!interactive) emptyList()
+      else {
+        legalTokens.map { t ->
+          val locLabel =
+            when (val pos = t.position) {
+              LudoPosition.Yard -> "in yard"
+              is LudoPosition.Track -> "track step ${pos.progress + 1}"
+              is LudoPosition.HomeLane -> "home lane step ${pos.step + 1}"
+              LudoPosition.Finished -> "finished"
+            }
+          CustomAccessibilityAction("Move ${t.owner.displayName} token ${t.slot + 1} ($locLabel)") {
+            onTokenTap(t.id)
+            true
+          }
+        }
+      }
+    }
+
+  val blockades = remember(state.tokens) { LudoEngine.blockadesByColor(state) }
+
+  Box(
+    modifier =
+      modifier
+        .aspectRatio(1f)
+        .clip(RoundedCornerShape(tokens.radiusLg))
+        .background(tokens.elevatedPanel)
+        .border(2.dp, tokens.border, RoundedCornerShape(tokens.radiusLg))
+        .padding(5.dp)
+        .testTag("ludo_board_canvas")
+        .semantics {
+          contentDescription = "Ludo board. Turn ${state.turnNumber}, $activePlayerDesc, $legalCountDesc."
+          if (a11yActions.isNotEmpty()) {
+            customActions = a11yActions
+          }
+        },
+  ) {
+    Canvas(
+      modifier =
+        Modifier.fillMaxSize()
+          .pointerInput(
+            state.tokens,
+            legalSet,
+            interactive,
+            animatingTokenId,
+            animatingCoord,
+            returningCaptureTokenId,
+            returningCaptureCoord,
+          ) {
+            if (!interactive || legalSet.isEmpty()) {
+              pressedTokenId = null
+              return@pointerInput
+            }
+            detectTapGestures(
+              onPress = { tapOffset ->
+                val cellSize = min(size.width, size.height) / 15f
+                val ox = (size.width - cellSize * 15f) / 2f
+                val oy = (size.height - cellSize * 15f) / 2f
+                val rendered =
+                  computeRenderedTokens(
+                    state = state,
+                    cell = cellSize,
+                    ox = ox,
+                    oy = oy,
+                    legalSet = legalSet,
+                    pressedTokenId = null,
+                    animatingTokenId = animatingTokenId,
+                    animatingCoord = animatingCoord,
+                    returningCaptureTokenId = returningCaptureTokenId,
+                    returningCaptureCoord = returningCaptureCoord,
+                  )
+                val hit =
+                  rendered
+                    .filter { it.isLegal }
+                    .minByOrNull { hypot(it.center.x - tapOffset.x, it.center.y - tapOffset.y) }
+                if (hit != null && hypot(hit.center.x - tapOffset.x, hit.center.y - tapOffset.y) <= cellSize * 1.35f) {
+                  pressedTokenId = hit.token.id
+                  tryAwaitRelease()
+                  pressedTokenId = null
+                }
+              },
+              onTap = { tapOffset ->
+                val cellSize = min(size.width, size.height) / 15f
+                val ox = (size.width - cellSize * 15f) / 2f
+                val oy = (size.height - cellSize * 15f) / 2f
+                val rendered =
+                  computeRenderedTokens(
+                    state = state,
+                    cell = cellSize,
+                    ox = ox,
+                    oy = oy,
+                    legalSet = legalSet,
+                    pressedTokenId = null,
+                    animatingTokenId = animatingTokenId,
+                    animatingCoord = animatingCoord,
+                    returningCaptureTokenId = returningCaptureTokenId,
+                    returningCaptureCoord = returningCaptureCoord,
+                  )
+                val hit =
+                  rendered
+                    .filter { it.isLegal }
+                    .minByOrNull { hypot(it.center.x - tapOffset.x, it.center.y - tapOffset.y) }
+                if (hit != null && hypot(hit.center.x - tapOffset.x, hit.center.y - tapOffset.y) <= cellSize * 1.35f) {
+                  onTokenTap(hit.token.id)
+                }
+              },
+            )
+          },
+    ) {
+      val boardDim = min(size.width, size.height)
+      val cell = boardDim / 15f
+      val ox = (size.width - boardDim) / 2f
+      val oy = (size.height - boardDim) / 2f
+
+      // Crisp off-white playing field inside navy bezel
+      drawRoundRect(
+        color = tokens.boardSurface,
+        topLeft = Offset(ox, oy),
+        size = Size(boardDim, boardDim),
+        cornerRadius = CornerRadius(cell * 0.45f, cell * 0.45f),
+      )
+
+      // Four 6x6 corner yards
+      drawYard(LudoColor.RED, 0, 0, cell, ox, oy, state.players.any { it.color == LudoColor.RED }, state.activePlayer.color == LudoColor.RED && state.winner == null, tokens)
+      drawYard(LudoColor.GREEN, 0, 9, cell, ox, oy, state.players.any { it.color == LudoColor.GREEN }, state.activePlayer.color == LudoColor.GREEN && state.winner == null, tokens)
+      drawYard(LudoColor.YELLOW, 9, 9, cell, ox, oy, state.players.any { it.color == LudoColor.YELLOW }, state.activePlayer.color == LudoColor.YELLOW && state.winner == null, tokens)
+      drawYard(LudoColor.BLUE, 9, 0, cell, ox, oy, state.players.any { it.color == LudoColor.BLUE }, state.activePlayer.color == LudoColor.BLUE && state.winner == null, tokens)
+
+      // Shared 52-cell track
+      LudoEngine.TRACK_COORDS.forEachIndexed { globalIdx, coord ->
+        val startOwner = LudoColor.entries.firstOrNull { it.startIndex == globalIdx }
+        val isStarSafe = globalIdx in LudoEngine.STAR_SAFE_CELLS
+        val fill =
+          when {
+            startOwner != null -> Color(startOwner.tintHex)
+            isStarSafe -> tokens.boardSafeCellTint
+            else -> tokens.boardSurface
+          }
+        val left = ox + coord.col * cell
+        val top = oy + coord.row * cell
+        drawRect(color = fill, topLeft = Offset(left, top), size = Size(cell, cell))
+        drawRect(color = tokens.boardGridLine, topLeft = Offset(left, top), size = Size(cell, cell), style = Stroke(width = 1.25f))
+        if (startOwner != null) {
+          val cx = left + cell / 2f
+          val cy = top + cell / 2f
+          drawCircle(
+            color = tokens.playerColor(startOwner).copy(alpha = 0.25f),
+            radius = cell * 0.34f,
+            center = Offset(cx, cy),
+          )
+          drawStartDirectionChevron(Offset(cx, cy), cell * 0.22f, startOwner, tokens.playerColor(startOwner))
+        } else if (isStarSafe) {
+          drawStar(
+            center = Offset(left + cell / 2f, top + cell / 2f),
+            outerRadius = cell * 0.30f,
+            innerRadius = cell * 0.135f,
+            color = tokens.boardStarIcon,
+          )
+        }
+      }
+
+      // Colored private home lanes
+      LudoColor.entries.forEach { color ->
+        val laneColor = tokens.playerColor(color)
+        for (step in 0 until LudoGameState.HOME_LANE_LENGTH) {
+          val c = LudoEngine.homeLaneCoord(color, step)
+          val left = ox + c.col * cell
+          val top = oy + c.row * cell
+          drawRect(color = laneColor.copy(alpha = 0.88f), topLeft = Offset(left, top), size = Size(cell, cell))
+          drawRect(color = Color.White.copy(alpha = 0.72f), topLeft = Offset(left, top), size = Size(cell, cell), style = Stroke(width = 1.2f))
+          // Subtle inner progress pip so lanes remain readable on any display
+          drawCircle(
+            color = Color.White.copy(alpha = 0.32f),
+            radius = cell * 0.11f,
+            center = Offset(left + cell / 2f, top + cell / 2f),
+          )
+        }
+      }
+
+      // Center 3x3 home finish triangles with per-color finished counter
+      drawCenterFinish(
+        left = ox + 6 * cell,
+        top = oy + 6 * cell,
+        size = cell * 3f,
+        state = state,
+        tokens = tokens,
+        countPaint = finishCountPaint,
+      )
+
+      // Blockade shield indicators on shared track squares with 2+ same-color tokens
+      blockades.forEach { (globalCell, ownerColor) ->
+        val coord = LudoEngine.TRACK_COORDS[globalCell]
+        val cx = ox + (coord.col + 0.5f) * cell
+        val cy = oy + (coord.row + 0.5f) * cell
+        drawCircle(
+          color = tokens.playerColor(ownerColor).copy(alpha = 0.20f),
+          radius = cell * 0.46f,
+          center = Offset(cx, cy),
+        )
+        drawCircle(
+          color = tokens.playerColor(ownerColor),
+          radius = cell * 0.46f,
+          center = Offset(cx, cy),
+          style = Stroke(width = (cell * 0.07f).coerceAtLeast(2f)),
+        )
+      }
+
+      // Tokens (legal tokens and actively moving tokens rendered last so they stay on top)
+      val rendered =
+        computeRenderedTokens(
+          state = state,
+          cell = cell,
+          ox = ox,
+          oy = oy,
+          legalSet = legalSet,
+          pressedTokenId = pressedTokenId,
+          animatingTokenId = animatingTokenId,
+          animatingCoord = animatingCoord,
+          returningCaptureTokenId = returningCaptureTokenId,
+          returningCaptureCoord = returningCaptureCoord,
+        )
+      val sorted =
+        rendered.sortedBy { item ->
+          when {
+            item.token.id == animatingTokenId || item.isReturningHome -> 2
+            item.isLegal -> 1
+            else -> 0
+          }
+        }
+      sorted.forEach { item ->
+        drawToken(item, pulseAlpha, tokens, tokenLabelPaint)
+      }
+    }
+  }
+}
+
+private fun DrawScope.drawYard(
+  color: LudoColor,
+  startRow: Int,
+  startCol: Int,
+  cell: Float,
+  ox: Float,
+  oy: Float,
+  activeSeat: Boolean,
+  isCurrentTurn: Boolean,
+  tokens: LudoThemeTokens,
+) {
+  val left = ox + startCol * cell
+  val top = oy + startRow * cell
+  val yardSize = cell * 6f
+  val fill = if (activeSeat) tokens.playerColor(color) else tokens.boardInactiveYard
+  drawRect(color = fill, topLeft = Offset(left, top), size = Size(yardSize, yardSize))
+  if (isCurrentTurn && activeSeat) {
+    drawRect(
+      color = Color.White.copy(alpha = 0.85f),
+      topLeft = Offset(left + 2f, top + 2f),
+      size = Size(yardSize - 4f, yardSize - 4f),
+      style = Stroke(width = (cell * 0.14f).coerceAtLeast(3f)),
+    )
+  } else {
+    drawRect(
+      color = tokens.mainBg.copy(alpha = 0.25f),
+      topLeft = Offset(left, top),
+      size = Size(yardSize, yardSize),
+      style = Stroke(width = 1.6f),
+    )
+  }
+
+  val innerPad = cell * 0.88f
+  val trayRadius = cell * 0.55f
+  drawRoundRect(
+    color = Color.White.copy(alpha = if (activeSeat) 0.97f else 0.72f),
+    topLeft = Offset(left + innerPad, top + innerPad),
+    size = Size(yardSize - innerPad * 2f, yardSize - innerPad * 2f),
+    cornerRadius = CornerRadius(trayRadius, trayRadius),
+  )
+
+  for (slot in 0..3) {
+    val sc = LudoEngine.yardCoord(color, slot)
+    val cx = ox + (sc.col + 0.5f) * cell
+    val cy = oy + (sc.row + 0.5f) * cell
+    drawCircle(
+      color = fill.copy(alpha = 0.16f),
+      radius = cell * 0.41f,
+      center = Offset(cx, cy),
+    )
+    drawCircle(
+      color = fill.copy(alpha = 0.58f),
+      radius = cell * 0.41f,
+      center = Offset(cx, cy),
+      style = Stroke(width = 1.8f),
+    )
+  }
+}
+
+private fun DrawScope.drawStartDirectionChevron(
+  center: Offset,
+  r: Float,
+  owner: LudoColor,
+  color: Color,
+) {
+  // Points along owner's clockwise departure direction from their start square.
+  val angleRad =
+    when (owner) {
+      LudoColor.RED -> 0.0 // right
+      LudoColor.GREEN -> PI / 2.0 // down
+      LudoColor.YELLOW -> PI // left
+      LudoColor.BLUE -> -PI / 2.0 // up
+    }
+  val tip = Offset(center.x + (cos(angleRad) * r).toFloat(), center.y + (sin(angleRad) * r).toFloat())
+  val leftWing = Offset(center.x + (cos(angleRad + 2.35) * r * 0.9f).toFloat(), center.y + (sin(angleRad + 2.35) * r * 0.9f).toFloat())
+  val rightWing = Offset(center.x + (cos(angleRad - 2.35) * r * 0.9f).toFloat(), center.y + (sin(angleRad - 2.35) * r * 0.9f).toFloat())
+  val p = Path().apply {
+    moveTo(leftWing.x, leftWing.y)
+    lineTo(tip.x, tip.y)
+    lineTo(rightWing.x, rightWing.y)
+  }
+  drawPath(
+    path = p,
+    color = color,
+    style = Stroke(width = (r * 0.42f).coerceAtLeast(2.2f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+  )
+}
+
+private fun DrawScope.drawCenterFinish(
+  left: Float,
+  top: Float,
+  size: Float,
+  state: LudoGameState,
+  tokens: LudoThemeTokens,
+  countPaint: android.graphics.Paint,
+) {
+  val center = Offset(left + size / 2f, top + size / 2f)
+  val tl = Offset(left, top)
+  val tr = Offset(left + size, top)
+  val br = Offset(left + size, top + size)
+  val bl = Offset(left, top + size)
+
+  fun tri(a: Offset, b: Offset, c: Offset, fill: Color) {
+    val p = Path().apply {
+      moveTo(a.x, a.y)
+      lineTo(b.x, b.y)
+      lineTo(c.x, c.y)
+      close()
+    }
+    drawPath(p, color = fill)
+    drawPath(p, color = Color.White, style = Stroke(width = 2f))
+  }
+
+  tri(tl, bl, center, tokens.redPlayer)
+  tri(tl, tr, center, tokens.greenPlayer)
+  tri(tr, br, center, tokens.yellowPlayer)
+  tri(bl, br, center, tokens.bluePlayer)
+
+  // Center medallion
+  drawCircle(color = tokens.mainBg, radius = size * 0.165f, center = center)
+  drawCircle(color = Color.White, radius = size * 0.14f, center = center)
+  drawCircle(color = tokens.primaryBlue, radius = size * 0.085f, center = center)
+
+  // Show finished counts inside active players' finish triangles
+  state.players.forEach { player ->
+    val finished = state.finishedCount(player.color)
+    if (finished > 0) {
+      val labelPos =
+        when (player.color) {
+          LudoColor.RED -> Offset(left + size * 0.22f, center.y)
+          LudoColor.GREEN -> Offset(center.x, top + size * 0.23f)
+          LudoColor.YELLOW -> Offset(left + size * 0.78f, center.y)
+          LudoColor.BLUE -> Offset(center.x, top + size * 0.79f)
+        }
+      drawCircle(color = tokens.mainBg.copy(alpha = 0.85f), radius = size * 0.095f, center = labelPos)
+      countPaint.textSize = (size * 0.115f).coerceAtLeast(10f)
+      countPaint.color = android.graphics.Color.WHITE
+      val textY = labelPos.y - (countPaint.descent() + countPaint.ascent()) / 2f
+      drawContext.canvas.nativeCanvas.drawText(finished.toString(), labelPos.x, textY, countPaint)
+    }
+  }
+}
+
+private fun DrawScope.drawStar(center: Offset, outerRadius: Float, innerRadius: Float, color: Color) {
+  val path = Path()
+  for (i in 0 until 10) {
+    val angle = -PI / 2.0 + i * PI / 5.0
+    val r = if (i % 2 == 0) outerRadius else innerRadius
+    val x = center.x + (cos(angle) * r).toFloat()
+    val y = center.y + (sin(angle) * r).toFloat()
+    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+  }
+  path.close()
+  drawPath(path, color = color)
+}
+
+private fun DrawScope.drawToken(
+  item: RenderedTokenPos,
+  pulseAlpha: Float,
+  tokens: LudoThemeTokens,
+  labelPaint: android.graphics.Paint,
+) {
+  val fill = tokens.playerColor(item.token.owner)
+  val rim = Color(item.token.owner.darkHex)
+  val cx = item.center.x
+  val cy = item.center.y
+  val r = if (item.isPressed) item.radius * 1.12f else item.radius
+
+  if (item.isReturningHome) {
+    drawCircle(
+      color = Color.White.copy(alpha = 0.85f),
+      radius = r * 1.35f,
+      center = item.center,
+      style = Stroke(width = (r * 0.25f).coerceAtLeast(2.5f)),
+    )
+  }
+
+  if (item.isLegal) {
+    drawCircle(
+      color = tokens.highlightBlue.copy(alpha = pulseAlpha * 0.36f),
+      radius = r * 1.48f,
+      center = item.center,
+    )
+    drawCircle(
+      color = Color.White.copy(alpha = pulseAlpha),
+      radius = r * 1.34f,
+      center = item.center,
+      style = Stroke(width = (r * 0.26f).coerceAtLeast(3f)),
+    )
+    drawCircle(
+      color = tokens.mainBg.copy(alpha = pulseAlpha * 0.85f),
+      radius = r * 1.48f,
+      center = item.center,
+      style = Stroke(width = 2.2f),
+    )
+  }
+
+  // Grounded drop shadow for subtle depth
+  drawCircle(
+    color = Color.Black.copy(alpha = 0.32f),
+    radius = r * 1.02f,
+    center = Offset(cx, cy + r * 0.16f),
+  )
+  // Crisp white outer bevel ring
+  drawCircle(color = Color.White, radius = r, center = item.center)
+  // Inner color disc
+  drawCircle(color = fill, radius = r * 0.84f, center = item.center)
+  // Top highlight crescent for polished circular depth
+  drawCircle(
+    color = Color.White.copy(alpha = 0.22f),
+    radius = r * 0.62f,
+    center = Offset(cx, cy - r * 0.14f),
+  )
+  // Contrast rim stroke
+  drawCircle(color = rim, radius = r * 0.84f, center = item.center, style = Stroke(width = 1.6f))
+
+  // Accessible numeric identity ("1".."4") so tokens never rely on color alone
+  labelPaint.textSize = (r * 1.05f).coerceAtLeast(10f)
+  labelPaint.color =
+    if (item.token.owner == LudoColor.YELLOW) android.graphics.Color.rgb(17, 24, 39)
+    else android.graphics.Color.WHITE
+  val textY = cy - (labelPaint.descent() + labelPaint.ascent()) / 2f
+  drawContext.canvas.nativeCanvas.drawText((item.token.slot + 1).toString(), cx, textY, labelPaint)
+}
+
+private fun computeRenderedTokens(
+  state: LudoGameState,
+  cell: Float,
+  ox: Float,
+  oy: Float,
+  legalSet: Set<String>,
+  pressedTokenId: String?,
+  animatingTokenId: String?,
+  animatingCoord: Offset?,
+  returningCaptureTokenId: String?,
+  returningCaptureCoord: Offset?,
+): List<RenderedTokenPos> {
+  val grouped = mutableMapOf<LudoGridCoord, MutableList<LudoToken>>()
+  val animating = mutableListOf<RenderedTokenPos>()
+
+  state.tokens.forEach { t ->
+    when {
+      t.id == animatingTokenId && animatingCoord != null -> {
+        animating +=
+          RenderedTokenPos(
+            token = t,
+            center = Offset(ox + animatingCoord.x * cell, oy + animatingCoord.y * cell),
+            radius = cell * 0.39f,
+            isLegal = false,
+            isPressed = false,
+            isReturningHome = false,
+          )
+      }
+      t.id == returningCaptureTokenId && returningCaptureCoord != null -> {
+        animating +=
+          RenderedTokenPos(
+            token = t,
+            center = Offset(ox + returningCaptureCoord.x * cell, oy + returningCaptureCoord.y * cell),
+            radius = cell * 0.35f,
+            isLegal = false,
+            isPressed = false,
+            isReturningHome = true,
+          )
+      }
+      t.position is LudoPosition.Finished -> {
+        // Finished tokens are summarized inside the center triangles so they don't clutter track edges.
+      }
+      else -> {
+        val coord = LudoEngine.boardCoordFor(t)
+        grouped.getOrPut(coord) { mutableListOf() }.add(t)
+      }
+    }
+  }
+
+  val out = mutableListOf<RenderedTokenPos>()
+  for ((coord, list) in grouped) {
+    val baseCx = ox + (coord.col + 0.5f) * cell
+    val baseCy = oy + (coord.row + 0.5f) * cell
+    val isYard = list.any { it.position is LudoPosition.Yard }
+    if (list.size == 1 || isYard) {
+      list.forEach { t ->
+        out +=
+          RenderedTokenPos(
+            token = t,
+            center = Offset(baseCx, baseCy),
+            radius = cell * 0.365f,
+            isLegal = t.id in legalSet,
+            isPressed = t.id == pressedTokenId,
+            isReturningHome = false,
+          )
+      }
+    } else {
+      val r = cell * (if (list.size <= 2) 0.275f else 0.225f)
+      val spread = cell * (if (list.size <= 2) 0.195f else 0.205f)
+      list.forEachIndexed { idx, t ->
+        val dx =
+          when {
+            list.size == 2 -> if (idx == 0) -spread else spread
+            idx % 2 == 0 -> -spread
+            else -> spread
+          }
+        val dy =
+          when {
+            list.size == 2 -> 0f
+            idx < 2 -> -spread
+            else -> spread
+          }
+        out +=
+          RenderedTokenPos(
+            token = t,
+            center = Offset(baseCx + dx, baseCy + dy),
+            radius = r,
+            isLegal = t.id in legalSet,
+            isPressed = t.id == pressedTokenId,
+            isReturningHome = false,
+          )
+      }
+    }
+  }
+  return out + animating
+}

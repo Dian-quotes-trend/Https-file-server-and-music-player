@@ -543,7 +543,12 @@ class AllNewFeaturesTest {
     assertFalse(mobileUa.contains("Version/4.0"))
 
     val fallbackDesktop = BrowserUrlHelper.buildModernUserAgent(null, desktopMode = true)
-    assertTrue(fallbackDesktop.contains("Chrome/131.0.0.0"))
+    assertTrue(fallbackDesktop.contains("X11; Linux x86_64"))
+    assertFalse(fallbackDesktop.contains("; wv"))
+    assertFalse(fallbackDesktop.contains("Chrome/131"))
+    val fallbackMobile = BrowserUrlHelper.buildModernUserAgent(null, desktopMode = false)
+    assertFalse(fallbackMobile.contains("Chrome/131"))
+    assertFalse(fallbackMobile.contains("; wv"))
   }
 
   @Test

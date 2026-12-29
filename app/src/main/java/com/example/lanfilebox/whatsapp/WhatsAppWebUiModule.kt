@@ -2297,6 +2297,8 @@ object WhatsAppWebUiModule {
   var wmdActivePage = "dashboard";
   var wmdLastSeq = 0;
   var wmdPollTimer = null;
+  var wmdPollInFlight = false;
+  var wmdPollEpoch = 0;
   var wmdToastTimer = null;
   var wmdOpen = false;
   var wmdDrawerOpen = false;
@@ -2697,6 +2699,7 @@ object WhatsAppWebUiModule {
 
   function wmdExitFullscreen() {
     wmdOpen = false;
+    wmdPollEpoch = wmdPollEpoch + 1;
     wmdDrawerOpen = false;
     wmdCloseEmojiPicker();
     var main = el("wmdMainArea");
@@ -2825,11 +2828,18 @@ object WhatsAppWebUiModule {
       }
       if (el("wmdLiveDiagBox")) {
         var sd = d.syncDiag || {};
-        var pingAge = d.sseLastPingMs ? (Math.max(0, Math.round((new Date().getTime() - d.sseLastPingMs) / 1000)) + "s ago") : "never";
+        var nowMs = new Date().getTime();
+        var pingAge = d.sseLastPingMs ? (Math.max(0, Math.round((nowMs - d.sseLastPingMs) / 1000)) + "s ago") : "never";
+        var wsAge = sd.lastWsFrameAt ? (Math.max(0, Math.round((nowMs - sd.lastWsFrameAt) / 1000)) + "s ago") : "never";
+        var evAge = sd.lastBaileysEventAt ? (Math.max(0, Math.round((nowMs - sd.lastBaileysEventAt) / 1000)) + "s ago") : "never";
+        var seqText = String(d.sseOldestSeq || 0) + ".." + String(d.sseLatestSeq || 0);
+        var pendNotif = (sd.receivedPendingNotifications === true) ? "true" : ((sd.receivedPendingNotifications === false) ? "false" : "unknown");
         el("wmdLiveDiagBox").innerHTML =
-          "SSE: " + (d.sseConnected ? "LIVE" : "STALLED") + " (reconnects: " + String(d.sseReconnectCount || 0) + ", ping: " + escapeHtml(pingAge) + ")<br>" +
-          "Upserts: " + String(sd.upsertsSeen || 0) + " | Stubs: " + String(sd.stubEventsSeen || 0) + " | Silent append: " + String(sd.appendWindowDropped || 0) + "<br>" +
-          "Messages stored/skipped: " + String(sd.messagesStored || 0) + "/" + String(sd.messagesSkipped || 0) + (sd.lastMessageSkipReason ? (" (" + escapeHtml(String(sd.lastMessageSkipReason)) + ")") : "") + "<br>" +
+          "SSE: " + (d.sseConnected ? "LIVE" : "STALLED") + " (reconnects: " + String(d.sseReconnectCount || 0) + ", ping: " + escapeHtml(pingAge) + ", seq: " + escapeHtml(seqText) + ")<br>" +
+          "WS frames: " + String(sd.wsFramesSeen || 0) + " (" + escapeHtml(wsAge) + ") | Baileys events: " + String(sd.baileysEventsSeen || 0) + " (" + escapeHtml(evAge) + ")<br>" +
+          "Upserts: " + String(sd.upsertsSeen || 0) + " (batches: " + String(sd.upsertBatchesSeen || 0) + "/" + String(sd.upsertBatchesProcessed || 0) + ", queue: " + String(sd.pendingUpsertBatches || 0) + ", lag: " + String(sd.lastUpsertQueueLagMs || 0) + "ms)<br>" +
+          "Stubs: " + String(sd.stubEventsSeen || 0) + " | Silent append: " + String(sd.appendWindowDropped || 0) + " | History syncs: " + String(sd.historySyncCount || 0) + " | Pending notif: " + escapeHtml(pendNotif) + "<br>" +
+          "Messages stored/emitted/skipped: " + String(sd.messagesStored || 0) + "/" + String(sd.messagesEmitted || 0) + "/" + String(sd.messagesSkipped || 0) + (sd.lastMessageSkipReason ? (" (" + escapeHtml(String(sd.lastMessageSkipReason)) + ")") : "") + "<br>" +
           "Statuses seen/stored/skipped: " + String(sd.statusesSeen || 0) + "/" + String(sd.statusesStored || 0) + "/" + String(sd.statusesSkipped || 0) + (sd.lastStatusSkipReason ? (" (" + escapeHtml(String(sd.lastStatusSkipReason)) + ")") : "");
       }
 
@@ -3212,14 +3222,30 @@ object WhatsAppWebUiModule {
   }
 
   function wmdPollEvents() {
+    if (wmdPollInFlight) { return; }
+    wmdPollInFlight = true;
+    var reqEpoch = wmdPollEpoch;
+    var reqSinceSeq = wmdLastSeq;
     var bust = String(new Date().getTime());
-    xhrRequest("GET", "/api/wa/events?since=" + String(wmdLastSeq) + "&_t=" + bust, null, null, function(text) {
+    xhrRequest("GET", "/api/wa/events?since=" + String(reqSinceSeq) + "&_t=" + bust, null, null, function(text) {
+      wmdPollInFlight = false;
+      if (reqEpoch !== wmdPollEpoch || !wmdOpen) { return; }
       var d = null;
       try { d = JSON.parse(text); } catch (e) {}
       if (!d || !wmdIsArray(d.events)) { return; }
       var reloadMsgs = false;
       var reloadChats = false;
       var reloadStatuses = false;
+      var hasGap = (d.gap === true);
+      if (!hasGap && typeof d.oldestSeq === "number" && reqSinceSeq > 0 && reqSinceSeq < d.oldestSeq - 1) {
+        hasGap = true;
+      }
+      if (hasGap) {
+        // Android event ring buffer overflowed since our last cursor; force a full refresh.
+        reloadChats = true;
+        reloadMsgs = true;
+        reloadStatuses = true;
+      }
       if (typeof d.latestSeq === "number") {
         if (d.latestSeq < wmdLastSeq) {
           // Host app or server restarted and reset the in-memory sequence counter.
@@ -3283,7 +3309,10 @@ object WhatsAppWebUiModule {
         }
         if (needsInfo) { wmdLoadInfo(); }
       }
-    }, function() {});
+    }, function() {
+      // Clear in-flight guard on failure while keeping wmdLastSeq unchanged to retry next tick.
+      wmdPollInFlight = false;
+    });
   }
 
   function wmdOpenLightbox(src, caption, dlHref) {

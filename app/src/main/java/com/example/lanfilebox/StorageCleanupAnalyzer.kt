@@ -425,6 +425,9 @@ object StorageCleanupAnalyzer {
     return when (item.backend) {
       CleanupStorageBackend.FILE -> {
         val f = File(item.absolutePath)
+        if (RecycleBinManager.isProtectedPath(f, context?.applicationInfo?.dataDir?.let { File(it) })) {
+          return false
+        }
         if (!f.exists()) true
         else if (!f.isFile) false
         else runCatching { f.delete() && !f.exists() }.getOrDefault(false)
@@ -523,6 +526,10 @@ object StorageCleanupAnalyzer {
       for (child in children) {
         val name = child.name
         if (name == "." || name == "..") continue
+        if (RecycleBinManager.isProtectedPath(child)) {
+          hasAnyFile = true
+          continue
+        }
         if (child.isDirectory) {
           hasSubfolders = true
           foldersCount++
@@ -611,6 +618,10 @@ object StorageCleanupAnalyzer {
       var hasSubfolders = false
 
       for (child in children) {
+        if (child.name == RecycleBinManager.TRASH_DIR_NAME || child.name == "wa_auth" || child.name == "wa-toolkit") {
+          hasAnyFile = true
+          continue
+        }
         if (child.isDirectory) {
           hasSubfolders = true
           foldersCount++

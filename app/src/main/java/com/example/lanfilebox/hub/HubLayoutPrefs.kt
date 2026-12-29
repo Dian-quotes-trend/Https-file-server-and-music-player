@@ -21,6 +21,7 @@ object HubLayoutPrefs {
   const val CARD_TOGGLE_SERVER = "toggle_server"
   const val CARD_AUDIO_CONTROLS = "audio_controls"
   const val CARD_PLAY_CHESS = "play_chess"
+  const val CARD_PLAY_LUDO = "play_ludo"
   const val CARD_WEB_BROWSER = "web_browser"
   const val CARD_OPEN_WEB_UI = "open_web_ui"
 
@@ -36,6 +37,7 @@ object HubLayoutPrefs {
       CARD_TOGGLE_SERVER,
       CARD_AUDIO_CONTROLS,
       CARD_PLAY_CHESS,
+      CARD_PLAY_LUDO,
       CARD_OPEN_WEB_UI,
       CARD_WEB_BROWSER,
     )

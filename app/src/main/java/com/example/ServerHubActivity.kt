@@ -82,6 +82,7 @@ import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.BrightnessHigh
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Casino
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -158,6 +159,7 @@ import com.example.lanfilebox.HostNotificationManager
 import com.example.lanfilebox.HostPlaybackState
 import com.example.lanfilebox.HostUtilitiesManager
 import com.example.lanfilebox.IpBlocklistManager
+import com.example.lanfilebox.TrustedDeviceManager
 import com.example.lanfilebox.hub.BrowserDownloadManager
 import com.example.lanfilebox.hub.BrowserDownloadStatus
 import com.example.lanfilebox.hub.HubLayoutPrefs
@@ -174,6 +176,7 @@ import com.example.ui.hub.ServerHubAlertsScreen
 import com.example.ui.hub.ServerHubBrowserScreen
 import com.example.ui.hub.ServerHubChessScreen
 import com.example.ui.hub.ServerHubFilesScreen
+import com.example.ui.hub.ServerHubLudoScreen
 import com.example.ui.hub.ServerHubPhoneScreen
 import com.example.ui.hub.ServerHubQuickControlsScreen
 import com.example.ui.hub.ServerHubWhatsAppScreen
@@ -337,6 +340,7 @@ private fun ServerHubScreen(
   var webRouteNonce by remember { mutableIntStateOf(0) }
   var lastRequestedWebRoute by remember { mutableStateOf<String?>(null) }
   var showChess by remember { mutableStateOf(false) }
+  var showLudo by remember { mutableStateOf(false) }
   var showWebBrowser by remember { mutableStateOf(false) }
   var showFilesBrowser by remember { mutableStateOf(false) }
   var filesInitialPath by remember { mutableStateOf("/") }
@@ -348,6 +352,7 @@ private fun ServerHubScreen(
   var showAssistant by remember { mutableStateOf(false) }
   var showCustomizeDialog by remember { mutableStateOf(false) }
   val blockedIps by IpBlocklistManager.blockedIps.collectAsStateWithLifecycle()
+  val trustedDevices by TrustedDeviceManager.devices.collectAsStateWithLifecycle()
   val trimMemoryGen by LanFileBoxApp.trimMemoryGeneration.collectAsStateWithLifecycle()
   var pinnedCardIds by remember(context) { mutableStateOf(HubLayoutPrefs.getPinnedIds(context)) }
   var orderedCardIds by remember(context) { mutableStateOf(HubLayoutPrefs.getOrderedIds(context)) }
@@ -379,6 +384,7 @@ private fun ServerHubScreen(
     HostUtilitiesManager.init(context)
     BrowserDownloadManager.init(context)
     IpBlocklistManager.init(context)
+    TrustedDeviceManager.init(context)
     HostNotificationManager.refreshSnapshot(context)
     val observer = LifecycleEventObserver { _, event ->
       if (event == Lifecycle.Event.ON_RESUME) {
@@ -390,8 +396,8 @@ private fun ServerHubScreen(
   }
 
   // Live lightweight polling only while hub is open and showing native home view
-  LaunchedEffect(showWebUi, showChess, showWebBrowser, showWhatsApp, showAssistant) {
-    while (!showWebUi && !showChess && !showWebBrowser && !showWhatsApp && !showAssistant) {
+  LaunchedEffect(showWebUi, showChess, showLudo, showWebBrowser, showWhatsApp, showAssistant) {
+    while (!showWebUi && !showChess && !showLudo && !showWebBrowser && !showWhatsApp && !showAssistant) {
       refreshSnapshot()
       delay(3_000L)
     }
@@ -431,6 +437,10 @@ private fun ServerHubScreen(
 
   BackHandler(enabled = showChess) {
     showChess = false
+  }
+
+  BackHandler(enabled = showLudo) {
+    showLudo = false
   }
 
   val isRunning = runtime.status == ServerStatus.RUNNING
@@ -505,6 +515,11 @@ private fun ServerHubScreen(
 
   if (showChess) {
     ServerHubChessScreen(onBackToHub = { showChess = false })
+    return
+  }
+
+  if (showLudo) {
+    ServerHubLudoScreen(onBackToHub = { showLudo = false })
     return
   }
 
@@ -817,6 +832,8 @@ private fun ServerHubScreen(
             mapOf(
               HubLayoutPrefs.CARD_PLAY_CHESS to
                 Triple("hub_action_play_chess", Icons.Outlined.SportsEsports, MaterialTheme.colorScheme.primary),
+              HubLayoutPrefs.CARD_PLAY_LUDO to
+                Triple("hub_action_play_ludo", Icons.Outlined.Casino, MaterialTheme.colorScheme.tertiary),
               HubLayoutPrefs.CARD_PLAY_MUSIC to
                 Triple(
                   "hub_action_play_music",
@@ -863,6 +880,16 @@ private fun ServerHubScreen(
                   subtitle = "Offline • AI or 2P",
                   contentDescription = stringResource(R.string.cd_hub_play_chess),
                   onClick = { showChess = true },
+                )
+              HubLayoutPrefs.CARD_PLAY_LUDO ->
+                HubActionTile(
+                  modifier = modifier.testTag(tag),
+                  icon = icon,
+                  accentColor = accent,
+                  title = stringResource(R.string.fsi_hub_play_ludo),
+                  subtitle = "Classic Ludo • 2–4 players",
+                  contentDescription = stringResource(R.string.cd_hub_play_ludo),
+                  onClick = { showLudo = true },
                 )
               HubLayoutPrefs.CARD_PLAY_MUSIC ->
                 HubActionTile(
@@ -1196,6 +1223,27 @@ private fun ServerHubScreen(
       },
       onClearHistory = { ServerRuntimeBus.clearClientHistory() },
       onDismiss = { showClientsDialog = false },
+      trustedDevices = trustedDevices,
+      onRenameDevice = { devId, label ->
+        val (_, msg) = TrustedDeviceManager.renameDevice(context, devId, label)
+        quickControlNotice = msg
+      },
+      onSetDeviceRole = { devId, role ->
+        val (_, msg) = TrustedDeviceManager.setDeviceRole(context, devId, role)
+        quickControlNotice = msg
+      },
+      onRevokeDeviceSession = { devId ->
+        val (_, msg) = TrustedDeviceManager.revokeDeviceSession(context, devId)
+        quickControlNotice = msg
+      },
+      onToggleBlockDevice = { devId, shouldBlock ->
+        val (_, msg) = TrustedDeviceManager.setDeviceBlocked(context, devId, shouldBlock)
+        quickControlNotice = msg
+      },
+      onForgetDevice = { devId ->
+        val (_, msg) = TrustedDeviceManager.forgetDevice(context, devId)
+        quickControlNotice = msg
+      },
     )
   }
 
@@ -2191,6 +2239,7 @@ private fun HubCustomizeLayoutDialog(
       HubLayoutPrefs.CARD_TOGGLE_SERVER to "Start / Stop Server",
       HubLayoutPrefs.CARD_AUDIO_CONTROLS to "Audio Controls",
       HubLayoutPrefs.CARD_PLAY_CHESS to "Play Chess",
+      HubLayoutPrefs.CARD_PLAY_LUDO to "Play Ludo",
       HubLayoutPrefs.CARD_OPEN_WEB_UI to "Open ES5 Web UI",
       HubLayoutPrefs.CARD_WEB_BROWSER to "Web Browser",
     )

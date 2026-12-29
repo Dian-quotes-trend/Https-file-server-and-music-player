@@ -43,6 +43,70 @@ class WhatsAppForegroundService : Service() {
     @Volatile private var instanceRunning = false
     @Volatile private var userRequestedStop = false
     private val bootInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val supervisorGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private const val PIPELINE_STALL_MS = 30_000L
+
+    data class HealthDimensions(
+      val processHealthy: Boolean,
+      val socketOpen: Boolean,
+      val upsertObserved: Boolean,
+      val upsertLagMs: Long,
+      val pendingUpsertBatches: Int,
+      val sseHealthy: Boolean,
+      val sseStale: Boolean,
+      val oldestPendingAgeMs: Long = 0L,
+      val pipelineStalled: Boolean = false,
+    ) {
+      val overallSummary: String
+        get() =
+          buildString {
+            append("proc=").append(if (processHealthy) "ok" else "down")
+            append(" sock=").append(if (socketOpen) "open" else "not_open")
+            append(" upsert=").append(if (upsertObserved) "seen" else "none")
+            if (pendingUpsertBatches > 0) append(" q=").append(pendingUpsertBatches)
+            if (pipelineStalled) append(" stall=true")
+            append(" sse=").append(if (sseHealthy) "live" else if (sseStale) "stale" else "off")
+          }
+    }
+
+    /** Evaluates process, socket, upsert-activity, stall, and SSE health as distinct dimensions. */
+    internal fun evaluateHealthDimensions(
+      snap: WhatsAppBridgeState,
+      apiHealthy: Boolean,
+      nowMs: Long = System.currentTimeMillis(),
+    ): HealthDimensions {
+      val sseStale =
+        !snap.sseConnected ||
+          (snap.sseLastPingMs > 0L && nowMs - snap.sseLastPingMs >= 45_000L)
+      val oldestPendingAgeMs =
+        if (snap.pendingUpsertBatches > 0 && snap.oldestPendingUpsertAtMs > 0L) {
+          (nowMs - snap.oldestPendingUpsertAtMs).coerceAtLeast(0L)
+        } else {
+          0L
+        }
+      val socketOpen = snap.connectionState == "open"
+      val pendingTooOld = socketOpen && snap.pendingUpsertBatches > 0 && oldestPendingAgeMs >= PIPELINE_STALL_MS
+      val wsActiveWhileUnprocessed =
+        socketOpen &&
+          snap.wsFramesSeen > 0 &&
+          snap.lastWsFrameAtMs > 0L &&
+          (nowMs - snap.lastWsFrameAtMs) in 0L..PIPELINE_STALL_MS &&
+          snap.upsertBatchesSeen > snap.upsertBatchesProcessed &&
+          snap.lastUpsertProcessedAtMs > 0L &&
+          (nowMs - snap.lastUpsertProcessedAtMs) >= PIPELINE_STALL_MS
+      return HealthDimensions(
+        processHealthy = apiHealthy,
+        socketOpen = socketOpen,
+        upsertObserved = snap.syncUpsertsSeen > 0 || snap.syncLastUpsertAtMs > 0L,
+        upsertLagMs = snap.lastUpsertQueueLagMs,
+        pendingUpsertBatches = snap.pendingUpsertBatches,
+        sseHealthy = snap.sseConnected && !sseStale,
+        sseStale = sseStale,
+        oldestPendingAgeMs = oldestPendingAgeMs,
+        pipelineStalled = pendingTooOld || wsActiveWhileUnprocessed,
+      )
+    }
 
     /** Computes adaptive supervisor interval to save battery during screen-off/Doze. */
     internal fun computeAdaptivePollIntervalMs(
@@ -333,24 +397,23 @@ class WhatsAppForegroundService : Service() {
     val existing = supervisorThread
     if (existing != null && existing.isAlive) return
     val appCtx = applicationContext
+    val gen = supervisorGeneration.incrementAndGet()
     val worker =
       Thread(
         {
           var consecutiveHealthFails = 0
-          while (instanceRunning && !userRequestedStop) {
+          while (instanceRunning && !userRequestedStop && supervisorGeneration.get() == gen) {
             val pm = appCtx.getSystemService(PowerManager::class.java)
             val isInteractive = pm?.isInteractive ?: true
             val isPowerSave = pm?.isPowerSaveMode ?: false
-            val isIdle =
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) pm?.isDeviceIdleMode ?: false
-              else false
+            val isIdle = pm?.isDeviceIdleMode ?: false
             val sleepMs = computeAdaptivePollIntervalMs(isInteractive, isPowerSave, isIdle)
             try {
               Thread.sleep(sleepMs)
             } catch (_: InterruptedException) {
               break
             }
-            if (!instanceRunning || userRequestedStop) break
+            if (!instanceRunning || userRequestedStop || supervisorGeneration.get() != gen) break
             acquireKeepAliveLocks()
             if (bootInProgress.get()) continue
             if (!WhatsAppNodeBridge.isNodeProcessLaunched()) continue
@@ -363,10 +426,12 @@ class WhatsAppForegroundService : Service() {
               consecutiveHealthFails += 1
             }
 
+            if (!instanceRunning || userRequestedStop || supervisorGeneration.get() != gen) break
             val snap = WhatsAppApiClient.state.value
             val now = System.currentTimeMillis()
             val conn = snap.connectionState
-            if (conn == "open" && healthy) {
+            val dims = evaluateHealthDimensions(snap, healthy, now)
+            if (dims.socketOpen && dims.processHealthy) {
               if (lastHealthyOpenMs == 0L) lastHealthyOpenMs = now
               stuckSinceMs = 0L
               idleSinceMs = 0L
@@ -374,10 +439,7 @@ class WhatsAppForegroundService : Service() {
               if (now - lastHealthyOpenMs >= 90_000L) {
                 recoverBackoffIndex = 0
               }
-              val sseStale =
-                !snap.sseConnected ||
-                  (snap.sseLastPingMs > 0L && now - snap.sseLastPingMs >= 45_000L)
-              if (sseStale) {
+              if (dims.sseStale) {
                 runCatching { WhatsAppApiClient.reconnectSse(appCtx) }
               }
               continue
@@ -453,6 +515,7 @@ class WhatsAppForegroundService : Service() {
   }
 
   private fun stopSupervisorWatchdog() {
+    supervisorGeneration.incrementAndGet()
     supervisorThread?.interrupt()
     supervisorThread = null
   }
@@ -508,9 +571,7 @@ class WhatsAppForegroundService : Service() {
   private fun acquireKeepAliveLocks() {
     val pm = getSystemService(PowerManager::class.java)
     val isPowerSave = pm?.isPowerSaveMode ?: false
-    val isIdle =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) pm?.isDeviceIdleMode ?: false
-      else false
+    val isIdle = pm?.isDeviceIdleMode ?: false
     val wakeTimeoutMs =
       if (isPowerSave || isIdle) WAKE_LOCK_DOZE_TIMEOUT_MS else WAKE_LOCK_ACTIVE_TIMEOUT_MS
     runCatching {

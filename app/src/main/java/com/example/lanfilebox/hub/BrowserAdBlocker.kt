@@ -108,8 +108,22 @@ object BrowserAdBlocker {
     }
   }
 
-  fun interceptIfBlocked(enabled: Boolean, url: String?, isMainFrame: Boolean): WebResourceResponse? {
+  fun interceptIfBlocked(
+    enabled: Boolean,
+    url: String?,
+    isMainFrame: Boolean,
+    pageOriginUrl: String? = null,
+    context: Context? = null,
+    isIncognito: Boolean = false,
+    bypassSiteResources: Boolean = false,
+  ): WebResourceResponse? {
     if (!enabled || isMainFrame) return null
+    if (bypassSiteResources) return null
+    if (pageOriginUrl != null &&
+      BrowserSiteCompatibilityPolicy.isAdBlockBypassed(context, pageOriginUrl, isIncognito)
+    ) {
+      return null
+    }
     if (!shouldBlockUrl(url)) return null
     _blockedCount.value = _blockedCount.value + 1
     return WebResourceResponse(

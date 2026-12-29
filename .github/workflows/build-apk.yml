@@ -198,6 +198,12 @@ jobs:
           java -version
           ./gradlew --version --no-daemon
 
+      - name: Run unit tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Run Android lint
+        run: ./gradlew :app:lintDebug --no-daemon --stacktrace
+
       - name: Assemble debug APK
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
@@ -214,6 +220,10 @@ jobs:
             exit 1
           fi
           echo "Inspecting APK: $APK ($(stat -c%s "$APK") bytes)"
+          AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          if [ -x "$AAPT2" ]; then
+            "$AAPT2" dump badging "$APK" | grep -E "^package:" || true
+          fi
           if [ "$BUNDLED" = "true" ]; then
             python3 - "$APK" <<'PY'
           import struct, sys, zipfile

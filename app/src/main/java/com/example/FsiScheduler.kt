@@ -263,22 +263,13 @@ object FsiScheduler {
     }
   }
 
-  fun canDrawOverlays(context: Context): Boolean {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-      runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
-    } else {
-      true
-    }
-  }
+  fun canDrawOverlays(context: Context): Boolean =
+    runCatching { Settings.canDrawOverlays(context) }.getOrDefault(false)
 
   fun openOverlaySettings(context: Context) {
     val intent =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
-          data = Uri.parse("package:${context.packageName}")
-        }
-      } else {
-        appDetailsIntent(context)
+      Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+        data = Uri.parse("package:${context.packageName}")
       }
     launchSettingsIntent(context, intent)
   }

@@ -21,11 +21,17 @@ object BrowserUrlHelper {
     data class Blocked(val reason: String) : UrlResolution()
   }
 
+  sealed class BrowserHandoffTarget {
+    data class Chrome(val intent: Intent) : BrowserHandoffTarget()
+    data class DefaultBrowser(val intent: Intent, val fallbackReason: String) : BrowserHandoffTarget()
+    data class Unavailable(val reason: String) : BrowserHandoffTarget()
+  }
+
   sealed class WebIntentResolution {
     data class LaunchExternal(val intent: Intent) : WebIntentResolution()
     data class LoadFallback(val url: String) : WebIntentResolution()
-    data class Blocked(val reason: String) : WebIntentResolution()
     data object SuppressSilently : WebIntentResolution()
+    data class Blocked(val reason: String) : WebIntentResolution()
   }
 
   private val BLOCKED_SCHEMES =
@@ -69,10 +75,13 @@ object BrowserUrlHelper {
   private val DANGEROUS_INTENT_DATA_SCHEMES =
     setOf("javascript", "file", "content", "data", "blob", "vbscript")
 
-  private const val FALLBACK_CHROME_VERSION = "131.0.0.0"
+  const val CHROME_PACKAGE_NAME = "com.android.chrome"
 
-  private const val FALLBACK_MOBILE_CHROME_UA =
-    "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$FALLBACK_CHROME_VERSION Mobile Safari/537.36"
+  private const val FALLBACK_GENERIC_MOBILE_UA =
+    "Mozilla/5.0 (Linux; Android 10; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36"
+
+  private const val FALLBACK_GENERIC_DESKTOP_UA =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Safari/537.36"
 
   private const val CUSTOM_TABS_ACTION = "android.support.customtabs.action.CustomTabsService"
   private const val EXTRA_CUSTOM_TABS_SESSION = "android.support.customtabs.extra.SESSION"
@@ -93,7 +102,10 @@ object BrowserUrlHelper {
     if (schemeMatch != null) {
       val scheme = schemeMatch.groupValues[1].lowercase(Locale.US)
       if (scheme in BLOCKED_SCHEMES) {
-        return UrlResolution.Blocked("Unsupported or unsafe link type ($scheme:)")
+        val hint =
+          if (scheme == "market") "Play Store links can only open from web pages, not directly as a page address."
+          else "Unsupported or unsafe link type ($scheme:)"
+        return UrlResolution.Blocked(hint)
       }
       if (scheme == "http" || scheme == "https") {
         val afterScheme = trimmed.substring(scheme.length + 1)
@@ -154,14 +166,28 @@ object BrowserUrlHelper {
     return clean in SAFE_APP_DEEP_LINK_SCHEMES
   }
 
+  fun extractWebViewChromiumVersion(defaultUa: String?): String? {
+    val raw = defaultUa?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    return CHROME_VERSION_REGEX.find(raw)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }
+  }
+
+  /**
+   * Builds a compatibility User-Agent from the actual system WebView identity without ever
+   * fabricating a fake Chrome version. Desktop mode adjusts only the layout/platform tokens to
+   * request desktop layout while preserving the real WebView Chromium token when available.
+   */
   fun buildModernUserAgent(defaultUa: String?, desktopMode: Boolean): String {
     val raw = defaultUa?.trim().orEmpty()
+    val detectedVersion = extractWebViewChromiumVersion(raw)
     if (desktopMode) {
-      val detectedVersion = CHROME_VERSION_REGEX.find(raw)?.groupValues?.getOrNull(1)
-      val version = detectedVersion?.takeIf { it.isNotBlank() } ?: FALLBACK_CHROME_VERSION
-      return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$version Safari/537.36"
+      return if (detectedVersion != null) {
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$detectedVersion Safari/537.36"
+      } else {
+        FALLBACK_GENERIC_DESKTOP_UA
+      }
     }
-    if (raw.isEmpty()) return FALLBACK_MOBILE_CHROME_UA
+    if (raw.isEmpty()) return FALLBACK_GENERIC_MOBILE_UA
     val stripped =
       raw
         .replace("; wv)", ")", ignoreCase = true)
@@ -170,21 +196,17 @@ object BrowserUrlHelper {
         .replace(Regex("""\s+Version/\d+\.\d+(?:\.\d+)?(?=\s|$)"""), " ")
         .replace(Regex("""\s{2,}"""), " ")
         .trim()
-    return if (stripped.contains("Chrome/", ignoreCase = true)) {
-      stripped
-    } else {
-      FALLBACK_MOBILE_CHROME_UA
-    }
+    return stripped.ifEmpty { FALLBACK_GENERIC_MOBILE_UA }
   }
 
   fun isTikTokHost(url: String?): Boolean {
-    val host = normalizeSiteHost(url) ?: return false
-    return host == "tiktok.com" || host.endsWith(".tiktok.com")
+    val regHost = BrowserSiteCompatibilityPolicy.extractRegistrableHost(url) ?: return false
+    return regHost == "tiktok.com"
   }
 
   fun isSameSiteHost(urlA: String?, urlB: String?): Boolean {
-    val hostA = normalizeSiteHost(urlA) ?: return false
-    val hostB = normalizeSiteHost(urlB) ?: return false
+    val hostA = BrowserSiteCompatibilityPolicy.extractRegistrableHost(urlA) ?: return false
+    val hostB = BrowserSiteCompatibilityPolicy.extractRegistrableHost(urlB) ?: return false
     return hostA == hostB
   }
 
@@ -203,21 +225,59 @@ object BrowserUrlHelper {
     return if (trimmed.isEmpty()) "/" else trimmed.lowercase(Locale.US)
   }
 
-  private fun normalizeSiteHost(url: String?): String? {
-    val raw = url?.trim().orEmpty()
-    if (raw.isEmpty()) return null
-    val host = runCatching { Uri.parse(raw).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
-    if (host.isEmpty()) return null
-    return host
-      .removePrefix("www.")
-      .removePrefix("m.")
-      .removePrefix("mobile.")
-      .trimEnd('.')
-      .ifEmpty { null }
+  /**
+   * Builds a two-tier real external browser handoff target:
+   * 1. Explicit `com.android.chrome` when installed and able to resolve HTTPS/HTTP VIEW intents.
+   * 2. Otherwise falls back to the system default browser (`ACTION_VIEW` + `CATEGORY_BROWSABLE`).
+   * Keeps WebView completely distinct from Chrome rather than claiming Chrome parity.
+   */
+  fun buildOpenInChromeIntent(
+    context: Context,
+    url: String,
+    isActivityResolvableOverride: ((Intent) -> Boolean)? = null,
+  ): BrowserHandoffTarget {
+    val trimmed = url.trim()
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull()
+      ?: return BrowserHandoffTarget.Unavailable("Invalid web link.")
+    if (!isAllowedNavigationScheme(uri.scheme)) {
+      return BrowserHandoffTarget.Unavailable("Only http/https web links can open in an external browser.")
+    }
+
+    val resolver: (Intent) -> Boolean =
+      isActivityResolvableOverride
+        ?: { candidate ->
+          val resolved = runCatching { context.packageManager.resolveActivity(candidate, 0) }.getOrNull()
+          val pkg = resolved?.activityInfo?.packageName
+          resolved != null && pkg != context.packageName
+        }
+
+    val chromeIntent =
+      Intent(Intent.ACTION_VIEW, uri).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        setPackage(CHROME_PACKAGE_NAME)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    if (resolver(chromeIntent)) {
+      return BrowserHandoffTarget.Chrome(chromeIntent)
+    }
+
+    val defaultIntent =
+      Intent(Intent.ACTION_VIEW, uri).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    return if (resolver(defaultIntent)) {
+      BrowserHandoffTarget.DefaultBrowser(
+        intent = defaultIntent,
+        fallbackReason = "Google Chrome is not installed; opening your default browser.",
+      )
+    } else {
+      BrowserHandoffTarget.Unavailable("No external browser is available on this device.")
+    }
   }
 
   /**
-   * Builds a zero-dependency Chrome Custom Tab intent using standard Android extras.
+   * Builds a separate Chrome Custom Tab handoff intent using standard Android extras.
    * Returns null if [url] is not http/https or cannot be parsed.
    */
   fun buildCustomTabIntent(
@@ -265,16 +325,77 @@ object BrowserUrlHelper {
         runCatching { pm.resolveService(serviceIntent, 0) != null }.getOrDefault(false)
       }
     return when {
-      "com.android.chrome" in supported -> "com.android.chrome"
+      CHROME_PACKAGE_NAME in supported -> CHROME_PACKAGE_NAME
       supported.isNotEmpty() -> supported.first()
       else -> null
     }
   }
 
   /**
+   * Derives a safe, deterministic HTTPS web fallback for safe direct app deep-links when the
+   * native app is not installed. Rejects anything that would loop back onto [currentPageUrl].
+   */
+  fun resolveDeterministicWebFallback(
+    rawUrl: String,
+    currentPageUrl: String? = null,
+  ): String? {
+    val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+    val host = uri.host?.lowercase(Locale.US).orEmpty()
+
+    val candidate: String? =
+      when (scheme) {
+        "market" -> {
+          if (host == "details") {
+            val query = uri.encodedQuery.orEmpty()
+            if (query.isNotBlank()) "https://play.google.com/store/apps/details?$query"
+            else "https://play.google.com/store"
+          } else {
+            null
+          }
+        }
+        "instagram" -> {
+          val username = uri.getQueryParameter("username")?.trim()?.takeIf { it.isNotBlank() && !it.contains('/') && !it.contains('?') }
+          val mediaId = uri.getQueryParameter("id")?.trim()?.takeIf { it.isNotBlank() && !it.contains('/') }
+          when {
+            host == "user" && username != null -> "https://www.instagram.com/${Uri.encode(username)}/"
+            host == "media" && mediaId != null -> "https://www.instagram.com/p/${Uri.encode(mediaId)}/"
+            else -> "https://www.instagram.com/"
+          }
+        }
+        "threads" -> "https://www.threads.net/"
+        "fb" -> {
+          val seg = uri.lastPathSegment?.trim().orEmpty()
+          if (host == "profile" && seg.isNotBlank() && seg.all { it.isDigit() }) {
+            "https://m.facebook.com/profile.php?id=$seg"
+          } else {
+            "https://m.facebook.com/"
+          }
+        }
+        "vnd.youtube" -> {
+          val videoId = uri.schemeSpecificPart.removePrefix("//").substringBefore('?').substringBefore('/').trim()
+          if (videoId.isNotBlank() && videoId.matches(Regex("""[A-Za-z0-9_-]{6,20}"""))) {
+            "https://m.youtube.com/watch?v=$videoId"
+          } else {
+            "https://m.youtube.com/"
+          }
+        }
+        "youtube" -> "https://m.youtube.com/"
+        "tiktok", "snssdk1233", "snssdk1180" -> "https://www.tiktok.com/"
+        "github" -> "https://github.com/"
+        else -> null
+      }
+
+    val safe = candidate ?: return null
+    if (isSameSiteHostAndPath(safe, currentPageUrl)) return null
+    return safe
+  }
+
+  /**
    * Decides how WebView should handle non-HTTP(S) navigations while rendering modern web apps.
    * Automatic (non-gesture) deep-link probes like TikTok/YouTube auto-redirects are suppressed
    * silently instead of interrupting page rendering or flashing error banners.
+   * User-initiated direct app links safely fall back to deterministic HTTPS pages when possible.
    */
   fun decideIntentNavigation(
     rawUrl: String,
@@ -306,11 +427,28 @@ object BrowserUrlHelper {
       }
       return WebIntentResolution.SuppressSilently
     }
-    return parseWebIntentUrl(
-      rawUrl = trimmed,
-      hostPackageName = hostPackageName,
-      isActivityResolvable = isActivityResolvable,
-    )
+
+    val parsed =
+      parseWebIntentUrl(
+        rawUrl = trimmed,
+        hostPackageName = hostPackageName,
+        isActivityResolvable = isActivityResolvable,
+      )
+    if (parsed is WebIntentResolution.LoadFallback) {
+      if (parsed.url.equals(currentPageUrl.orEmpty().trim(), ignoreCase = true) ||
+        isSameSiteHostAndPath(parsed.url, currentPageUrl)
+      ) {
+        return WebIntentResolution.Blocked("Already on fallback page; preventing redirect loop.")
+      }
+      return parsed
+    }
+    if (parsed is WebIntentResolution.Blocked && isSafeAppDeepLinkScheme(scheme)) {
+      val webFallback = resolveDeterministicWebFallback(trimmed, currentPageUrl)
+      if (webFallback != null) {
+        return WebIntentResolution.LoadFallback(webFallback)
+      }
+    }
+    return parsed
   }
 
   /**
@@ -372,13 +510,19 @@ object BrowserUrlHelper {
         }
       }
 
-      return if (isActivityResolvable(parsedIntent)) {
-        WebIntentResolution.LaunchExternal(parsedIntent)
-      } else if (safeFallback != null) {
-        WebIntentResolution.LoadFallback(safeFallback)
-      } else {
-        WebIntentResolution.Blocked("No installed app can open this link.")
+      if (isActivityResolvable(parsedIntent)) {
+        return WebIntentResolution.LaunchExternal(parsedIntent)
       }
+      if (safeFallback != null) {
+        return WebIntentResolution.LoadFallback(safeFallback)
+      }
+      if (dataScheme == "market" && parsedIntent.data != null) {
+        val marketFallback = resolveDeterministicWebFallback(parsedIntent.data.toString())
+        if (marketFallback != null) {
+          return WebIntentResolution.LoadFallback(marketFallback)
+        }
+      }
+      return WebIntentResolution.Blocked("No installed app can open this link.")
     }
 
     if (isSafeAppDeepLinkScheme(scheme)) {

@@ -1101,8 +1101,8 @@ object WebUiTemplate {
     font-weight: bold;
   }
   .queue-empty {
-    padding: 12px;
-    color: #778ca6;
+    padding: 14px;
+    color: #a3b5cc;
     font-size: 12px;
     text-align: center;
   }
@@ -1353,7 +1353,7 @@ object WebUiTemplate {
   }
   .data-table th {
     background-color: #121a24;
-    color: #8fa3bc;
+    color: #a8bdd6;
     font-size: 11px;
     font-weight: bold;
     text-transform: uppercase;
@@ -1388,7 +1388,7 @@ object WebUiTemplate {
     font-weight: 500;
   }
   .meta-cell {
-    color: #8ea3bc;
+    color: #a5bad2;
     font-size: 12px;
     white-space: nowrap;
   }
@@ -1401,9 +1401,45 @@ object WebUiTemplate {
   }
   .empty-cell {
     text-align: center;
-    color: #7c90a8;
+    color: #a5bad2;
     padding: 28px 16px;
     font-size: 14px;
+  }
+  .empty-state-box {
+    max-width: 420px;
+    margin: 6px auto;
+    padding: 18px 16px;
+    border-radius: 12px;
+    background-color: #131d2b;
+    border: 1px solid #2b3e56;
+    text-align: center;
+  }
+  .error-state-box {
+    max-width: 440px;
+    margin: 6px auto;
+    padding: 18px 16px;
+    border-radius: 12px;
+    background-color: #36131b;
+    border: 1px solid #7f293c;
+    text-align: center;
+  }
+  .empty-state-title {
+    color: #eef4fb;
+    font-size: 14px;
+    font-weight: bold;
+    margin-bottom: 6px;
+  }
+  .empty-state-hint {
+    color: #a5bad2;
+    font-size: 12px;
+    margin-bottom: 12px;
+    line-height: 1.45;
+  }
+  .error-state-box .empty-state-title {
+    color: #fecdd3;
+  }
+  .error-state-box .empty-state-hint {
+    color: #fda4af;
   }
   /* List Thumbnail & SVG File Icons */
   .name-cell-wrap {
@@ -5378,6 +5414,48 @@ ${WhatsAppWebUiModule.HTML}
     }
     updateBatchUi();
   }
+  function buildDirectoryStateHtml(stateKind, detailText) {
+    var html = "";
+    if (stateKind === "loading") {
+      html += '<div class="empty-state-box">';
+      html += '<div class="empty-state-title">Loading folder&hellip;</div>';
+      html += '<div class="empty-state-hint">Reading files from ' + escapeHtml(currentPath || "/") + '.</div>';
+      html += '</div>';
+      return html;
+    }
+    if (stateKind === "error") {
+      html += '<div class="error-state-box">';
+      html += '<div class="empty-state-title">Could not load this folder</div>';
+      html += '<div class="empty-state-hint">' + escapeHtml(detailText || "Check your connection or storage access and try again.") + '</div>';
+      html += '<button type="button" class="btn btn-sm btn-slate" data-dir-action="retry">Retry</button>';
+      html += '</div>';
+      return html;
+    }
+    if (currentQuery) {
+      html += '<div class="empty-state-box">';
+      html += '<div class="empty-state-title">No matches for &ldquo;' + escapeHtml(currentQuery) + '&rdquo;</div>';
+      html += '<div class="empty-state-hint">Try a shorter keyword or clear your search filter.</div>';
+      html += '<button type="button" class="btn btn-sm btn-slate" data-dir-action="clear-search">Clear Search</button>';
+      html += '</div>';
+      return html;
+    }
+    html += '<div class="empty-state-box">';
+    html += '<div class="empty-state-title">This folder is empty</div>';
+    html += '<div class="empty-state-hint">Upload files or create a new folder to get started here.</div>';
+    html += '<button type="button" class="btn btn-sm btn-slate" data-dir-action="retry">Refresh</button>';
+    html += '</div>';
+    return html;
+  }
+  function renderDirectoryState(stateKind, detailText) {
+    var stateHtml = buildDirectoryStateHtml(stateKind, detailText);
+    var tbody = el("fileListBody");
+    var grid = el("fileGridWrap");
+    if (viewMode === "grid" && grid) {
+      grid.innerHTML = '<div class="empty-cell">' + stateHtml + '</div>';
+    } else if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="5" class="empty-cell">' + stateHtml + '</td></tr>';
+    }
+  }
   function renderListItems(items) {
     var tbody = el("fileListBody");
     var html = "";
@@ -5394,7 +5472,7 @@ ${WhatsAppWebUiModule.HTML}
       html += '</tr>';
     }
     if (!items || items.length === 0) {
-      html += '<tr><td colspan="5" class="empty-cell">No files or folders found in this view.</td></tr>';
+      html += '<tr><td colspan="5" class="empty-cell">' + buildDirectoryStateHtml("empty", "") + '</td></tr>';
       tbody.innerHTML = html;
       return;
     }
@@ -5472,7 +5550,7 @@ ${WhatsAppWebUiModule.HTML}
       html += '</div>';
     }
     if (!items || items.length === 0) {
-      html += '<div class="empty-cell">No files or folders found in this view.</div>';
+      html += '<div class="empty-cell">' + buildDirectoryStateHtml("empty", "") + '</div>';
       grid.innerHTML = html;
       return;
     }
@@ -5855,6 +5933,8 @@ ${WhatsAppWebUiModule.HTML}
         url += "&q=" + encodeURIComponent(currentQuery);
       }
     }
+    setStatus("Loading " + currentPath + "...");
+    renderDirectoryState("loading", "");
     xhrRequest("GET", url, null, null, function(text) {
       try {
         var parsed = JSON.parse(text);
@@ -5872,8 +5952,11 @@ ${WhatsAppWebUiModule.HTML}
           rows = filtered;
         }
         renderRows(rows);
+        setStatus("Showing " + rows.length + (rows.length === 1 ? " item" : " items") + " in " + currentPath + ".");
       } catch (e) {
-        setStatus("Error reading directory list.");
+        var parseErr = "Error reading directory list response.";
+        setStatus(parseErr);
+        renderDirectoryState("error", parseErr);
       }
     }, function(code, respText) {
       if (code === 404 && activeDriveId !== "internal") {
@@ -5883,7 +5966,9 @@ ${WhatsAppWebUiModule.HTML}
         loadDirectory("/", "");
         return;
       }
-      setStatus(extractErrorText(respText, "Directory load failed (HTTP " + code + ")."));
+      var errMsg = extractErrorText(respText, "Directory load failed (HTTP " + code + ").");
+      setStatus(errMsg);
+      renderDirectoryState("error", errMsg);
     });
   }
   function openShareModal(targetPath, targetName) {
@@ -9717,6 +9802,16 @@ ${WhatsAppWebUiModule.HTML}
           subPickerOpen = false;
           el("subtitlePickerBox").style.display = "none";
           el("addSubtitleBtn").className = "btn btn-sm btn-slate";
+          return;
+        }
+        var dirAction = node.getAttribute("data-dir-action");
+        if (dirAction === "retry") {
+          loadDirectory(currentPath, currentQuery);
+          return;
+        }
+        if (dirAction === "clear-search") {
+          if (el("searchInput")) { el("searchInput").value = ""; }
+          loadDirectory(currentPath, "");
           return;
         }
         var navTarget = node.getAttribute("data-nav");

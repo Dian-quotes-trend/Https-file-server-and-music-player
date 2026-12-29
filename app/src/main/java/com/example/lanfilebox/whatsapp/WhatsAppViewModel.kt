@@ -149,6 +149,7 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
       "message" -> {
         val msg = WhatsAppJsonParser.parseMessageObject(dataObj)
         if (msg.id.isBlank()) return
+        WhatsAppApiClient.recordNativeUiMessageObserved()
         val activeJid = _uiState.value.activeChatJid
         val matchesActive = activeJid != null && WhatsAppJsonParser.jidsMatch(msg.chat, activeJid)
         _uiState.update { cur ->
@@ -1086,19 +1087,37 @@ class WhatsAppViewModel(application: Application) : AndroidViewModel(application
 
   fun buildDiagnosticsText(): String {
     val b = _uiState.value.bridge
+    val p = WhatsAppApiClient.probeState.value
+    val dims = WhatsAppForegroundService.evaluateHealthDimensions(b, b.engineState == "running")
+    fun redact(raw: String): String =
+      raw
+        .replace(Regex("(?i)(token|pin|password|secret|authorization|cookie|apikey)\\s*[:=]\\s*[^\\s,;]+"), "$1=[redacted]")
+        .replace(Regex("\\b\\d{7,15}@(?:s\\.whatsapp\\.net|lid|g\\.us)\\b"), "[redacted-jid]")
+        .replace(Regex("\\+?\\b\\d{8,15}\\b"), "[redacted-number]")
     return buildString {
       appendLine("LAN FileBox WhatsApp Live Diagnostics")
       appendLine("Engine: ${b.engineState} | Connection: ${b.connectionState} | Phase: ${b.lastPhase}")
-      appendLine("SSE: ${if (b.sseConnected) "connected" else "disconnected"} | Reconnects: ${b.sseReconnectCount}")
+      appendLine("Dimensions: ${dims.overallSummary}")
+      if (dims.pipelineStalled) {
+        appendLine("Warning: Incoming-message pipeline appears stalled (oldestPendingAgeMs=${dims.oldestPendingAgeMs})")
+      }
+      appendLine("SSE: ${if (b.sseConnected) "connected" else "disconnected"} | Reconnects: ${b.sseReconnectCount} | Seq: ${b.sseOldestSeq}..${b.sseLatestSeq}")
       appendLine("Last SSE ping ms: ${b.sseLastPingMs} | Last event ms: ${b.sseLastEventMs}")
-      appendLine("Upserts seen: ${b.syncUpsertsSeen} | Stubs: ${b.syncStubEventsSeen} | Silent append: ${b.syncAppendDropped}")
-      appendLine("Messages stored/skipped: ${b.syncMessagesStored}/${b.syncMessagesSkipped} | Last skip: ${b.syncLastMessageSkipReason.ifBlank { "none" }}")
+      appendLine("WS frames: ${b.wsFramesSeen} (last=${b.lastWsFrameAtMs}) | Baileys events: ${b.baileysEventsSeen} (last=${b.lastBaileysEventAtMs})")
+      appendLine("Upserts seen: ${b.syncUpsertsSeen} (last=${b.syncLastUpsertAtMs}) | Batches: ${b.upsertBatchesSeen}/${b.upsertBatchesProcessed} (lastProc=${b.lastUpsertProcessedAtMs}) | Stubs: ${b.syncStubEventsSeen} | Silent append: ${b.syncAppendDropped}")
+      appendLine("Messages stored/emitted/skipped: ${b.syncMessagesStored}/${b.messagesEmitted}/${b.syncMessagesSkipped} | Last stored ms: ${b.syncLastMessageStoredAtMs} | Last skip: ${b.syncLastMessageSkipReason.ifBlank { "none" }}")
+      appendLine("Upsert queue: batches=${b.pendingUpsertBatches} msgs=${b.pendingUpsertMessages} oldestAgeMs=${dims.oldestPendingAgeMs} | lagMs=${b.lastUpsertQueueLagMs}/${b.maxUpsertQueueLagMs} | durMs=${b.lastUpsertBatchDurationMs}/${b.maxUpsertBatchDurationMs}")
+      appendLine("History syncs: ${b.historySyncCount} | receivedPendingNotifications: ${b.receivedPendingNotifications?.toString() ?: "unknown"}")
       appendLine("Statuses seen/stored/skipped: ${b.syncStatusesSeen}/${b.syncStatusesStored}/${b.syncStatusesSkipped} | Last skip: ${b.syncLastStatusSkipReason.ifBlank { "none" }}")
-      if (b.lastError.isNotBlank()) appendLine("Last error: ${b.lastError}")
-      if (b.lastDisconnectSummary.isNotBlank()) appendLine("Last disconnect: ${b.lastDisconnectSummary}")
+      if (p.active || p.lastSuccessfulStage != "none") {
+        appendLine("Receive probe: active=${p.active} lastStage=${p.lastSuccessfulStage} (upsert=${p.observedUpsert} store=${p.observedStore} emit=${p.observedNodeEmit} sse=${p.observedAndroidSse} ui=${p.observedNativeUi})")
+        if (p.warning.isNotBlank()) appendLine("Probe warning: ${redact(p.warning)}")
+      }
+      if (b.lastError.isNotBlank()) appendLine("Last error: ${redact(b.lastError)}")
+      if (b.lastDisconnectSummary.isNotBlank()) appendLine("Last disconnect: ${redact(b.lastDisconnectSummary)}")
       if (b.recentDiagSummary.isNotBlank()) {
         appendLine("Recent trace:")
-        appendLine(b.recentDiagSummary)
+        appendLine(redact(b.recentDiagSummary))
       }
     }.trim()
   }

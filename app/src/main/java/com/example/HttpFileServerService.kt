@@ -152,6 +152,21 @@ class HttpFileServerService : Service() {
         BatterySafeguardDecision.STOP_SERVER
       }
     }
+
+    /**
+     * Explicit network exposure policy: never silently broaden from a pinned interface to
+     * wildcard 0.0.0.0 unless the user explicitly opted into wildcard fallback.
+     */
+    internal fun shouldFallbackToWildcardBind(
+      configuredBindIp: String,
+      fallbackContextRequested: Boolean,
+      userAllowedWildcardFallback: Boolean,
+    ): Boolean {
+      if (!fallbackContextRequested) return false
+      if (!userAllowedWildcardFallback) return false
+      return configuredBindIp.isNotBlank() &&
+        configuredBindIp != ServerPreferences.BIND_ALL_INTERFACES
+    }
   }
 
   class ShakeTriggerTracker(
@@ -301,6 +316,18 @@ class HttpFileServerService : Service() {
 
       override fun isPublicGuestReadOnlyEnabled(): Boolean =
         prefs.isPublicGuestReadOnlyEnabled()
+
+      override fun createSessionTokenForDevice(role: String, deviceId: String, deviceEpoch: Long): String =
+        prefs.createSessionTokenForDevice(role, deviceId, deviceEpoch)
+
+      override fun getSessionRoleForDevice(
+        cookieValue: String?,
+        deviceEpochLookup: ((String) -> Long?)?,
+      ): String? = prefs.getSessionRoleForDevice(cookieValue, deviceEpochLookup)
+
+      override fun invalidateDeviceSession(deviceId: String) {
+        com.example.lanfilebox.TrustedDeviceManager.revokeDeviceSession(applicationContext, deviceId)
+      }
     }
 
   override fun onCreate() {
@@ -311,6 +338,7 @@ class HttpFileServerService : Service() {
     createNotificationChannel()
     ensureFirebaseAppInitialized(this)
     StorageVolumeRegistry.init(this)
+    com.example.lanfilebox.TrustedDeviceManager.init(this)
     HostUtilitiesManager.init(this)
     HostPhoneManager.init(this)
     HostBluetoothManager.init(this)
@@ -434,6 +462,10 @@ class HttpFileServerService : Service() {
         status = ServerStatus.STARTING,
         port = port,
         bindIp = configuredBindIp,
+        configuredBindIp = configuredBindIp,
+        wildcardFallbackActive = false,
+        rejectedConnections = 0L,
+        timedOutConnections = 0L,
         ipAddresses = ips,
         primaryIp = initialPrimaryIp,
         lastStartTrigger = triggerLabel,
@@ -536,7 +568,14 @@ class HttpFileServerService : Service() {
         },
         onDeletePost = { relPath ->
           val target = resolveSafeTarget(rootDir, relPath)
-          StorageOperations.deleteTarget(rootDir, target)
+          val result = deleteInternalTargetWithPolicy(rootDir, target, relPath)
+          com.example.lanfilebox.PrivacyAuditLog.record(
+            context = applicationContext,
+            actionType = "file_delete",
+            actorRole = "lan",
+            result = if (result.first in 200..299) "allowed" else "failed",
+          )
+          result
         },
         onUploadPost = { relPath, rawBodyStream, contentTypeHeader, contentLength ->
           val targetDir = resolveSafeTarget(rootDir, relPath)
@@ -598,25 +637,39 @@ class HttpFileServerService : Service() {
           handleHostApi(rootDir, method, path, queryParams, bodyParams)
         },
         onPhoneApi = { method, path, queryParams, bodyParams ->
-          handlePhoneApi(method, path, queryParams, bodyParams)
+          guardedRemoteApi(com.example.lanfilebox.PrivacyAuditLog.CAP_PHONE, method) {
+            handlePhoneApi(method, path, queryParams, bodyParams)
+          }
         },
         onBluetoothApi = { method, path, queryParams, bodyParams ->
-          handleBluetoothApi(method, path, queryParams, bodyParams)
+          guardedRemoteApi(com.example.lanfilebox.PrivacyAuditLog.CAP_BLUETOOTH, method) {
+            handleBluetoothApi(method, path, queryParams, bodyParams)
+          }
         },
         onNotificationsApi = { method, path, queryParams, bodyParams ->
-          handleNotificationsApi(method, path, queryParams, bodyParams)
+          guardedRemoteApi(com.example.lanfilebox.PrivacyAuditLog.CAP_NOTIFICATIONS, method) {
+            handleNotificationsApi(method, path, queryParams, bodyParams)
+          }
         },
         onSmsApi = { method, path, queryParams, bodyParams ->
-          handleSmsApi(method, path, queryParams, bodyParams)
+          guardedRemoteApi(com.example.lanfilebox.PrivacyAuditLog.CAP_SMS, method) {
+            handleSmsApi(method, path, queryParams, bodyParams)
+          }
         },
         onDisplayApi = { method, path, queryParams, bodyParams ->
-          handleDisplayApi(method, path, queryParams, bodyParams)
+          guardedRemoteApi(com.example.lanfilebox.PrivacyAuditLog.CAP_DISPLAY, method) {
+            handleDisplayApi(method, path, queryParams, bodyParams)
+          }
         },
         onAppsApi = { method, path, queryParams, bodyParams ->
-          handleAppsApi(method, path, queryParams, bodyParams)
+          guardedRemoteApi(com.example.lanfilebox.PrivacyAuditLog.CAP_APPS, method) {
+            handleAppsApi(method, path, queryParams, bodyParams)
+          }
         },
         onLocationApi = { method, path, queryParams, bodyParams ->
-          handleLocationApi(method, path, queryParams, bodyParams)
+          guardedRemoteApi(com.example.lanfilebox.PrivacyAuditLog.CAP_LOCATION, method) {
+            handleLocationApi(method, path, queryParams, bodyParams)
+          }
         },
         onAdminApi = { method, path, queryParams, bodyParams ->
           handleAdminApi(method, path, queryParams, bodyParams)
@@ -625,7 +678,9 @@ class HttpFileServerService : Service() {
           buildDiagnosticsJson()
         },
         onAccessibilityApi = { method, path, queryParams, bodyParams ->
-          handleAccessibilityApi(method, path, queryParams, bodyParams)
+          guardedRemoteApi(com.example.lanfilebox.PrivacyAuditLog.CAP_ACCESSIBILITY, method) {
+            handleAccessibilityApi(method, path, queryParams, bodyParams)
+          }
         },
         onAiApi = { method, path, queryParams, bodyParams ->
           handleAiApi(rootDir, method, path, queryParams, bodyParams)
@@ -761,12 +816,31 @@ class HttpFileServerService : Service() {
             } else {
               null
             }
-          if (tree == null) {
-            null
-          } else if (!vol!!.writable) {
-            403 to """{"ok":false,"error":"Drive '${StorageOperations.escapeJson(vol.label)}' is read-only."}"""
-          } else {
-            SafDriveManager.deleteTarget(applicationContext, tree, targetRel)
+          when {
+            tree != null ->
+              if (!vol!!.writable) {
+                403 to """{"ok":false,"error":"Drive '${StorageOperations.escapeJson(vol.label)}' is read-only."}"""
+              } else {
+                SafDriveManager.deleteTarget(applicationContext, tree, targetRel)
+              }
+            vol != null && prefs.isRecycleBinEnabled() -> {
+              when (
+                val res =
+                  com.example.lanfilebox.RecycleBinManager.moveToTrash(
+                    volume = vol,
+                    relPath = targetRel,
+                    retentionDays = prefs.getRecycleBinRetentionDays(),
+                    appDataDir = applicationInfo?.dataDir?.let { File(it) },
+                  )
+              ) {
+                is com.example.lanfilebox.RecycleBinOpResult.Moved ->
+                  200 to """{"ok":true,"trashed":true,"trashId":"${StorageOperations.escapeJson(res.item.id)}"}"""
+                is com.example.lanfilebox.RecycleBinOpResult.Failure ->
+                  res.httpCode to """{"ok":false,"trashed":false,"error":"${StorageOperations.escapeJson(res.reason)}"}"""
+                else -> 500 to """{"ok":false,"error":"Unexpected trash error"}"""
+              }
+            }
+            else -> null
           }
         },
         onDriveBatchZipStream = { driveId, paths, out ->
@@ -791,12 +865,25 @@ class HttpFileServerService : Service() {
             } else {
               null
             }
-          if (tree == null) {
-            null
-          } else if (!vol!!.writable) {
-            403 to """{"ok":false,"error":"Drive '${StorageOperations.escapeJson(vol.label)}' is read-only.","deleted":0,"failed":${paths.size}}"""
-          } else {
-            SafDriveManager.batchDelete(applicationContext, tree, paths)
+          when {
+            tree != null ->
+              if (!vol!!.writable) {
+                403 to """{"ok":false,"error":"Drive '${StorageOperations.escapeJson(vol.label)}' is read-only.","deleted":0,"failed":${paths.size}}"""
+              } else {
+                SafDriveManager.batchDelete(applicationContext, tree, paths)
+              }
+            vol != null && prefs.isRecycleBinEnabled() -> {
+              val batch =
+                com.example.lanfilebox.RecycleBinManager.batchMoveToTrash(
+                  volume = vol,
+                  paths = paths,
+                  retentionDays = prefs.getRecycleBinRetentionDays(),
+                  appDataDir = applicationInfo?.dataDir?.let { File(it) },
+                )
+              batch.httpCode to
+                """{"ok":${batch.ok},"trashed":true,"deleted":${batch.succeededCount},"failed":${batch.failedCount},"error":"${StorageOperations.escapeJson(batch.lastError)}"}"""
+            }
+            else -> null
           }
         },
         onDriveUploadPost = { driveId, relPath, rawBodyStream, contentTypeHeader, contentLength ->
@@ -985,18 +1072,129 @@ class HttpFileServerService : Service() {
         onCheckIpBlocked = { clientIp ->
           com.example.lanfilebox.IpBlocklistManager.isBlocked(applicationContext, clientIp)
         },
+        onConnectionEvent = { rejected, timedOut ->
+          ServerRuntimeBus.update {
+            it.copy(
+              rejectedConnections = rejected,
+              timedOutConnections = timedOut,
+            )
+          }
+        },
+        onInternalBatchDeletePost = { paths ->
+          val result = batchDeleteInternalWithPolicy(rootDir, paths)
+          com.example.lanfilebox.PrivacyAuditLog.record(
+            context = applicationContext,
+            actionType = "file_batch_delete",
+            actorRole = "lan",
+            result = if (result.first in 200..299) "allowed" else "failed",
+          )
+          result
+        },
+        onTrashApi = { method, path, queryParams, bodyParams ->
+          handleTrashApi(rootDir, method, path, queryParams, bodyParams)
+        },
+        onTransfersApi = { method, path, queryParams, bodyParams, bodyStream, contentLength, clientIp ->
+          handleTransfersApi(
+            rootDir = rootDir,
+            method = method,
+            path = path,
+            queryParams = queryParams,
+            bodyParams = bodyParams,
+            bodyStream = bodyStream,
+            contentLength = contentLength,
+            clientIp = clientIp,
+          )
+        },
+        onResolveClientDevice = { cookieDevId, clientIp, userAgent ->
+          val resolved =
+            com.example.lanfilebox.TrustedDeviceManager.resolveIncomingDevice(
+              context = applicationContext,
+              cookieDeviceId = cookieDevId,
+              clientIp = clientIp,
+              userAgent = userAgent,
+            )
+          resolved?.let { it.deviceId to it.newlyIssuedCookie }
+        },
+        onIsDeviceBlocked = { deviceId, clientIp ->
+          com.example.lanfilebox.TrustedDeviceManager.isDeviceOrIpBlocked(
+            context = applicationContext,
+            deviceId = deviceId,
+            clientIp = clientIp,
+          )
+        },
+        onDeviceSessionEpochLookup = { deviceId ->
+          com.example.lanfilebox.TrustedDeviceManager.getSessionValidationEpoch(
+            context = applicationContext,
+            deviceId = deviceId,
+          )
+        },
+        onDeviceRoleOverrideLookup = { deviceId ->
+          com.example.lanfilebox.TrustedDeviceManager.getRoleOverride(
+            context = applicationContext,
+            deviceId = deviceId,
+          )
+        },
+        onDeviceRequestCompleted = { deviceId, clientIp, userAgent, method, path, _, bytesSent ->
+          val isPolling =
+            method == "GET" &&
+              (path == "/api/audio/status" ||
+                path == "/api/host/status" ||
+                path == "/api/phone/status" ||
+                path == "/api/bt/status" ||
+                path == "/api/notifications" ||
+                path == "/api/admin/status" ||
+                path == "/api/display/status" ||
+                path == "/api/telemetry" ||
+                path == "/api/diagnostics" ||
+                path == "/api/drives" ||
+                path == "/api/accessibility/status" ||
+                path == "/api/games/chess" ||
+                path == "/api/stats")
+          com.example.lanfilebox.TrustedDeviceManager.recordRequest(
+            context = applicationContext,
+            deviceId = deviceId,
+            clientIp = clientIp,
+            userAgent = userAgent,
+            path = path,
+            bytesSent = bytesSent,
+            isPolling = isPolling,
+          )
+        },
+        onDeviceTransferCompleted = { deviceId, clientIp, direction, fileName, bytesTransferred ->
+          com.example.lanfilebox.TrustedDeviceManager.recordTransfer(
+            context = applicationContext,
+            deviceId = deviceId,
+            clientIp = clientIp,
+            direction = direction,
+            fileName = fileName,
+            bytesTransferred = bytesTransferred,
+          )
+        },
       )
     }
 
+    runCatching {
+      com.example.lanfilebox.ResumableTransferManager.getInstance(applicationContext).cleanupAbandonedPartials()
+    }
+
     var effectiveBindIp = configuredBindIp
+    var usedWildcardFallback = false
+    val allowWildcardFallback = prefs.isAllowWildcardBindFallbackEnabled()
     var candidateEngine = createEngineForBindIp(effectiveBindIp)
     try {
       candidateEngine.start()
     } catch (firstEx: Exception) {
       candidateEngine.stop()
-      if (fallbackToAllOnBindFailure && configuredBindIp != ServerPreferences.BIND_ALL_INTERFACES) {
-        Log.w(TAG, "Bind to $configuredBindIp:$port failed on boot; falling back to 0.0.0.0", firstEx)
+      if (
+        shouldFallbackToWildcardBind(
+          configuredBindIp = configuredBindIp,
+          fallbackContextRequested = fallbackToAllOnBindFailure,
+          userAllowedWildcardFallback = allowWildcardFallback,
+        )
+      ) {
+        Log.w(TAG, "Bind to $configuredBindIp:$port failed; user-approved fallback to 0.0.0.0 active", firstEx)
         effectiveBindIp = ServerPreferences.BIND_ALL_INTERFACES
+        usedWildcardFallback = true
         candidateEngine = createEngineForBindIp(effectiveBindIp)
         try {
           candidateEngine.start()
@@ -1006,7 +1204,26 @@ class HttpFileServerService : Service() {
           return
         }
       } else {
-        handleStartFailure(configuredBindIp, port, ips, initialPrimaryIp, triggerLabel, firstEx, httpsActive = useHttps)
+        val policyHint =
+          if (
+            fallbackToAllOnBindFailure &&
+              !allowWildcardFallback &&
+              configuredBindIp != ServerPreferences.BIND_ALL_INTERFACES
+          ) {
+            "Cannot bind selected interface $configuredBindIp:$port. Wildcard fallback (0.0.0.0) is disabled to prevent broadening exposure."
+          } else {
+            null
+          }
+        handleStartFailure(
+          configuredBindIp,
+          port,
+          ips,
+          initialPrimaryIp,
+          triggerLabel,
+          firstEx,
+          httpsActive = useHttps,
+          customMessage = policyHint,
+        )
         return
       }
     }
@@ -1024,6 +1241,8 @@ class HttpFileServerService : Service() {
         status = ServerStatus.RUNNING,
         port = port,
         bindIp = effectiveBindIp,
+        configuredBindIp = configuredBindIp,
+        wildcardFallbackActive = usedWildcardFallback,
         ipAddresses = ips,
         primaryIp = activePrimaryIp,
         startedAtElapsedMs = SystemClock.elapsedRealtime(),
@@ -1526,6 +1745,37 @@ class HttpFileServerService : Service() {
     return obj.toString()
   }
 
+  private fun guardedRemoteApi(
+    capabilityId: String,
+    method: String,
+    block: () -> Pair<Int, String>,
+  ): Pair<Int, String> {
+    if (!com.example.lanfilebox.PrivacyAuditLog.isCapabilityEnabled(applicationContext, capabilityId)) {
+      com.example.lanfilebox.PrivacyAuditLog.record(
+        context = applicationContext,
+        actionType = "${capabilityId}_access",
+        actorRole = "lan",
+        result = "denied",
+        summary = "disabled in privacy center",
+      )
+      return 403 to """{"ok":false,"error":"Remote $capabilityId access is disabled in Privacy & Permissions Center."}"""
+    }
+    val res = block()
+    val shouldLog =
+      method.equals("POST", ignoreCase = true) ||
+        capabilityId == com.example.lanfilebox.PrivacyAuditLog.CAP_SMS ||
+        capabilityId == com.example.lanfilebox.PrivacyAuditLog.CAP_LOCATION
+    if (shouldLog) {
+      com.example.lanfilebox.PrivacyAuditLog.record(
+        context = applicationContext,
+        actionType = "${capabilityId}_${method.lowercase()}",
+        actorRole = "lan",
+        result = if (res.first in 200..299) "allowed" else "failed",
+      )
+    }
+    return res
+  }
+
   private fun buildDiagnosticsJson(): String {
     val ctx = applicationContext
     val runtime = ServerRuntimeBus.state.value
@@ -1548,7 +1798,16 @@ class HttpFileServerService : Service() {
     obj.put("releaseChannel", if (BuildConfig.DEBUG) "debug" else "production")
     obj.put("serviceRunning", runtime.status == ServerStatus.RUNNING)
     obj.put("boundIp", runtime.primaryIp.ifBlank { runtime.bindIp })
-    obj.put("configuredBindIp", runtime.bindIp)
+    obj.put("configuredBindIp", runtime.configuredBindIp)
+    obj.put("effectiveBindIp", runtime.bindIp)
+    obj.put("isWildcardBind", runtime.isWildcardBind)
+    obj.put("wildcardFallbackActive", runtime.wildcardFallbackActive)
+    obj.put("isLanReachable", runtime.isLanReachable)
+    obj.put("whatsappLoopbackOnly", true)
+    obj.put("maxConcurrentConnections", engine?.getMaxConcurrentConnections() ?: FileServerEngine.DEFAULT_MAX_CONCURRENT_CONNECTIONS)
+    obj.put("activeConnections", runtime.activeConnections)
+    obj.put("rejectedConnections", runtime.rejectedConnections)
+    obj.put("timedOutConnections", runtime.timedOutConnections)
     obj.put("port", runtime.port)
     obj.put("wakeLockHeld", runtime.wakeLockHeld)
     obj.put("wifiLockHeld", runtime.wifiLockHeld)
@@ -2051,7 +2310,10 @@ class HttpFileServerService : Service() {
         val children =
           if (target.isDirectory) {
             target.listFiles().orEmpty()
-              .filter { it.name != ".android_secure" }
+              .filter {
+                it.name != ".android_secure" &&
+                  it.name != com.example.lanfilebox.RecycleBinManager.TRASH_DIR_NAME
+              }
               .sortedWith(compareByDescending<File> { it.isDirectory }.thenBy { it.name.lowercase() })
               .map { f ->
                 val childSub = if (subPath == "/" || subPath.isBlank()) "/${f.name}" else "${subPath.trimEnd('/')}/${f.name}"
@@ -2085,6 +2347,232 @@ class HttpFileServerService : Service() {
       canonicalTarget
     } else {
       null
+    }
+  }
+
+  private fun deleteInternalTargetWithPolicy(
+    rootDir: File,
+    target: File?,
+    relPath: String,
+  ): Pair<Int, String> {
+    if (!prefs.isRecycleBinEnabled()) {
+      return StorageOperations.deleteTarget(rootDir, target)
+    }
+    val vol =
+      StorageVolumeRegistry.getVolume(StorageVolumeRegistry.INTERNAL_ID, applicationContext, rootDir)
+        ?: return StorageOperations.deleteTarget(rootDir, target)
+    val support = com.example.lanfilebox.RecycleBinManager.canUseRecycleBin(vol)
+    if (support !is com.example.lanfilebox.RecycleBinSupport.Supported) {
+      return StorageOperations.deleteTarget(rootDir, target)
+    }
+    return when (
+      val res =
+        com.example.lanfilebox.RecycleBinManager.moveToTrash(
+          volume = vol,
+          relPath = relPath,
+          retentionDays = prefs.getRecycleBinRetentionDays(),
+          appDataDir = applicationInfo?.dataDir?.let { File(it) },
+        )
+    ) {
+      is com.example.lanfilebox.RecycleBinOpResult.Moved ->
+        200 to """{"ok":true,"trashed":true,"trashId":"${StorageOperations.escapeJson(res.item.id)}"}"""
+      is com.example.lanfilebox.RecycleBinOpResult.Failure ->
+        res.httpCode to """{"ok":false,"trashed":false,"error":"${StorageOperations.escapeJson(res.reason)}"}"""
+      else -> 500 to """{"ok":false,"error":"Unable to move file to Recycle Bin."}"""
+    }
+  }
+
+  private fun batchDeleteInternalWithPolicy(rootDir: File, paths: List<String>): Pair<Int, String> {
+    if (!prefs.isRecycleBinEnabled()) {
+      return StorageOperations.batchDelete(rootDir, { p -> resolveSafeTarget(rootDir, p) }, paths)
+    }
+    val vol =
+      StorageVolumeRegistry.getVolume(StorageVolumeRegistry.INTERNAL_ID, applicationContext, rootDir)
+        ?: return StorageOperations.batchDelete(rootDir, { p -> resolveSafeTarget(rootDir, p) }, paths)
+    if (com.example.lanfilebox.RecycleBinManager.canUseRecycleBin(vol) !is com.example.lanfilebox.RecycleBinSupport.Supported) {
+      return StorageOperations.batchDelete(rootDir, { p -> resolveSafeTarget(rootDir, p) }, paths)
+    }
+    val batch =
+      com.example.lanfilebox.RecycleBinManager.batchMoveToTrash(
+        volume = vol,
+        paths = paths,
+        retentionDays = prefs.getRecycleBinRetentionDays(),
+        appDataDir = applicationInfo?.dataDir?.let { File(it) },
+      )
+    return batch.httpCode to
+      """{"ok":${batch.ok},"trashed":true,"deleted":${batch.succeededCount},"failed":${batch.failedCount},"error":"${StorageOperations.escapeJson(batch.lastError)}"}"""
+  }
+
+  private fun handleTrashApi(
+    rootDir: File,
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+  ): Pair<Int, String> {
+    val volumes = StorageVolumeRegistry.refresh(applicationContext, rootDir)
+    com.example.lanfilebox.RecycleBinManager.purgeExpired(volumes)
+    val driveId =
+      (bodyParams["drive"] ?: queryParams["drive"])
+        .orEmpty()
+        .trim()
+        .ifBlank { StorageVolumeRegistry.INTERNAL_ID }
+    return when {
+      method == "GET" && path == "/api/trash" -> {
+        200 to
+          com.example.lanfilebox.RecycleBinManager.toTrashListJson(
+            volumes = volumes,
+            activeDriveId = driveId,
+            enabled = prefs.isRecycleBinEnabled(),
+            retentionDays = prefs.getRecycleBinRetentionDays(),
+          )
+      }
+      method == "POST" && path == "/api/trash/settings" -> {
+        val enabledParam = bodyParams["enabled"] ?: queryParams["enabled"]
+        if (enabledParam != null) {
+          prefs.setRecycleBinEnabled(enabledParam == "1" || enabledParam.equals("true", ignoreCase = true))
+        }
+        val retentionParam = (bodyParams["retentionDays"] ?: queryParams["retentionDays"])?.toIntOrNull()
+        if (retentionParam != null) {
+          prefs.setRecycleBinRetentionDays(retentionParam)
+        }
+        200 to
+          com.example.lanfilebox.RecycleBinManager.toTrashListJson(
+            volumes = volumes,
+            activeDriveId = driveId,
+            enabled = prefs.isRecycleBinEnabled(),
+            retentionDays = prefs.getRecycleBinRetentionDays(),
+          )
+      }
+      method == "POST" && path == "/api/trash/restore" -> {
+        val id = (bodyParams["id"] ?: queryParams["id"]).orEmpty().trim()
+        val renameConflict = (bodyParams["renameOnConflict"] ?: queryParams["renameOnConflict"]) != "false"
+        when (val res = com.example.lanfilebox.RecycleBinManager.restoreItem(id, volumes, renameConflict)) {
+          is com.example.lanfilebox.RecycleBinOpResult.Restored -> {
+            com.example.lanfilebox.PrivacyAuditLog.record(applicationContext, "trash_restore", "lan", "allowed")
+            200 to """{"ok":true,"id":"${StorageOperations.escapeJson(id)}","renamedOnConflict":${res.renamedOnConflict}}"""
+          }
+          is com.example.lanfilebox.RecycleBinOpResult.Failure ->
+            res.httpCode to """{"ok":false,"error":"${StorageOperations.escapeJson(res.reason)}"}"""
+          else -> 500 to """{"ok":false,"error":"Restore failed"}"""
+        }
+      }
+      method == "POST" && path == "/api/trash/delete" -> {
+        val id = (bodyParams["id"] ?: queryParams["id"]).orEmpty().trim()
+        when (val res = com.example.lanfilebox.RecycleBinManager.permanentlyDeleteItem(id, volumes)) {
+          is com.example.lanfilebox.RecycleBinOpResult.Deleted -> {
+            com.example.lanfilebox.PrivacyAuditLog.record(applicationContext, "trash_permanent_delete", "lan", "allowed")
+            200 to """{"ok":true,"id":"${StorageOperations.escapeJson(id)}"}"""
+          }
+          is com.example.lanfilebox.RecycleBinOpResult.Failure ->
+            res.httpCode to """{"ok":false,"error":"${StorageOperations.escapeJson(res.reason)}"}"""
+          else -> 500 to """{"ok":false,"error":"Permanent delete failed"}"""
+        }
+      }
+      method == "POST" && path == "/api/trash/empty" -> {
+        val res = com.example.lanfilebox.RecycleBinManager.emptyBin(volumes)
+        com.example.lanfilebox.PrivacyAuditLog.record(applicationContext, "trash_empty", "lan", if (res.failedCount == 0) "allowed" else "partial")
+        200 to """{"ok":${res.failedCount == 0},"removed":${res.removedCount},"failed":${res.failedCount},"freedBytes":${res.freedBytes}}"""
+      }
+      else -> 404 to """{"ok":false,"error":"Unknown Recycle Bin endpoint"}"""
+    }
+  }
+
+  private fun handleTransfersApi(
+    rootDir: File,
+    method: String,
+    path: String,
+    queryParams: Map<String, String>,
+    bodyParams: Map<String, String>,
+    bodyStream: java.io.BufferedInputStream?,
+    contentLength: Long,
+    clientIp: String?,
+  ): Pair<Int, String> {
+    val manager = com.example.lanfilebox.ResumableTransferManager.getInstance(applicationContext)
+    fun param(name: String): String = (bodyParams[name] ?: queryParams[name]).orEmpty().trim()
+    fun outcomeJson(res: com.example.lanfilebox.TransferOpResult): Pair<Int, String> {
+      return when (res) {
+        is com.example.lanfilebox.TransferOpResult.Success ->
+          200 to JSONObject().put("ok", true).put("transfer", manager.recordToJson(res.record)).toString()
+        is com.example.lanfilebox.TransferOpResult.Failure -> {
+          val obj = JSONObject().put("ok", false).put("error", res.reason)
+          if (res.record != null) obj.put("transfer", manager.recordToJson(res.record))
+          res.httpCode to obj.toString()
+        }
+      }
+    }
+
+    return when {
+      method == "GET" && path == "/api/transfers" -> {
+        val id = param("id")
+        if (id.isNotEmpty()) {
+          val rec = manager.getTransfer(id)
+          if (rec == null) 404 to """{"ok":false,"error":"Transfer not found"}"""
+          else 200 to JSONObject().put("ok", true).put("transfer", manager.recordToJson(rec)).toString()
+        } else {
+          200 to manager.toTransfersJson()
+        }
+      }
+      method == "POST" && path == "/api/transfers/init" -> {
+        val driveId = param("drive").ifBlank { StorageVolumeRegistry.INTERNAL_ID }
+        val vol = StorageVolumeRegistry.getVolume(driveId, applicationContext, rootDir)
+          ?: return 404 to """{"ok":false,"error":"Storage drive not mounted"}"""
+        val relDir = param("path").ifBlank { "/" }
+        val fileName = param("fileName").ifBlank { param("name") }
+        val totalBytes = param("totalBytes").toLongOrNull() ?: 0L
+        val sha = param("sha256")
+        val fp = param("fingerprint")
+        val label = ServerRuntimeBus.normalizeClientIp(clientIp)
+        outcomeJson(
+          manager.initUpload(
+            volume = vol,
+            targetRelDir = relDir,
+            rawFileName = fileName,
+            totalBytes = totalBytes,
+            expectedSha256 = sha,
+            sourceFingerprint = fp,
+            clientLabel = label,
+          ),
+        )
+      }
+      (method == "PUT" || method == "POST") && path == "/api/transfers/chunk" -> {
+        val id = queryParams["id"].orEmpty().trim()
+        val offset = queryParams["offset"]?.toLongOrNull() ?: -1L
+        val fp = queryParams["fingerprint"]
+        if (id.isEmpty() || offset < 0L || bodyStream == null || contentLength < 0L) {
+          return 400 to """{"ok":false,"error":"Missing id, offset, or chunk stream"}"""
+        }
+        val maxChunkBytes = 32L * 1024L * 1024L
+        if (contentLength > maxChunkBytes) {
+          return 413 to """{"ok":false,"error":"Single chunk exceeds 32 MB ceiling; split into smaller chunks."}"""
+        }
+        outcomeJson(
+          manager.appendUploadChunk(
+            transferId = id,
+            offset = offset,
+            chunkStream = bodyStream,
+            chunkLength = contentLength,
+            sourceFingerprint = fp,
+          ),
+        )
+      }
+      method == "POST" && path == "/api/transfers/complete" -> {
+        val id = param("id")
+        val rec = manager.getTransfer(id)
+          ?: return 404 to """{"ok":false,"error":"Transfer session not found"}"""
+        val vol = StorageVolumeRegistry.getVolume(rec.driveId, applicationContext, rootDir)
+          ?: return 404 to """{"ok":false,"error":"Target drive '${StorageOperations.escapeJson(rec.driveId)}' is not mounted."}"""
+        outcomeJson(manager.finalizeUpload(id, vol))
+      }
+      method == "POST" && path == "/api/transfers/pause" -> outcomeJson(manager.pauseTransfer(param("id")))
+      method == "POST" && path == "/api/transfers/resume" -> outcomeJson(manager.resumeTransfer(param("id"), param("fingerprint").ifBlank { null }))
+      method == "POST" && path == "/api/transfers/retry" -> outcomeJson(manager.retryTransfer(param("id")))
+      method == "POST" && path == "/api/transfers/cancel" -> outcomeJson(manager.cancelTransfer(param("id")))
+      method == "POST" && path == "/api/transfers/cleanup" -> {
+        val res = manager.cleanupAbandonedPartials()
+        200 to """{"ok":true,"removedParts":${res.removedPartsCount},"freedBytes":${res.freedBytes},"prunedRecords":${res.prunedRecordsCount}}"""
+      }
+      else -> 404 to """{"ok":false,"error":"Unknown resumable transfers endpoint"}"""
     }
   }
 

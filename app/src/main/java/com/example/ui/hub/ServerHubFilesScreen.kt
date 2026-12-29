@@ -29,7 +29,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import org.json.JSONObject
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -61,6 +67,7 @@ import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FolderZip
@@ -72,7 +79,9 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.Sort
 import androidx.compose.material.icons.filled.Star
@@ -94,6 +103,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -123,6 +133,9 @@ import androidx.compose.foundation.layout.aspectRatio
 import com.example.DeviceStats
 import com.example.QrCodeGenerator
 import com.example.lanfilebox.HostAudioManager
+import com.example.lanfilebox.RecycleBinManager
+import com.example.lanfilebox.RecycleBinOpResult
+import com.example.lanfilebox.RecycleBinSupport
 import com.example.lanfilebox.SafDriveManager
 import com.example.lanfilebox.ShareAccessManager
 import com.example.lanfilebox.StorageBreakdownAnalyzer
@@ -239,14 +252,20 @@ fun ServerHubFilesScreen(
     mutableStateOf(FileFavoritesStore.getRecentPaths(context, selectedDriveId))
   }
   var isLoading by remember { mutableStateOf(true) }
+  var loadError by remember { mutableStateOf<String?>(null) }
   var refreshNonce by remember { mutableIntStateOf(0) }
   var noticeBanner by remember { mutableStateOf<String?>(null) }
+  var isTransferring by remember { mutableStateOf(false) }
+  var transferMessage by remember { mutableStateOf("") }
 
   var selectionMode by remember { mutableStateOf(false) }
   var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
   var activeDialog by remember { mutableStateOf<FilesDialogState?>(null) }
   var activeOverlay by remember { mutableStateOf<FilesOverlayState?>(null) }
   var showCleanupWizard by remember { mutableStateOf(false) }
+  var showRecycleBin by remember { mutableStateOf(false) }
+  var recycleBinEnabled by remember { mutableStateOf(prefs.isRecycleBinEnabled()) }
+  var trashItemCount by remember { mutableIntStateOf(0) }
   var folderInput by remember { mutableStateOf("") }
   var renameInput by remember { mutableStateOf("") }
 
@@ -339,55 +358,71 @@ fun ServerHubFilesScreen(
 
   LaunchedEffect(rootDir, safTreeUri, isVolumeReadable, currentRelPath, searchQuery, refreshNonce, categoryFilter, favoritePaths, recentPaths) {
     isLoading = true
-    val loaded =
+    loadError = null
+    val result =
       if (!isVolumeReadable) {
-        emptyList()
+        Result.success(emptyList())
       } else {
         withContext(Dispatchers.IO) {
-          val activeSafUri = safTreeUri
-          if (activeSafUri != null) {
-            when (categoryFilter) {
-              FilesCategoryFilter.FAVORITES ->
-                favoritePaths.mapNotNull { rel -> SafDriveManager.resolveFileEntry(context, activeSafUri, rel) }
-              FilesCategoryFilter.RECENT ->
-                recentPaths.mapNotNull { rel ->
-                  SafDriveManager.resolveFileEntry(context, activeSafUri, rel)?.takeIf { !it.isDirectory }
+          runCatching {
+            val activeSafUri = safTreeUri
+            if (activeSafUri != null) {
+              when (categoryFilter) {
+                FilesCategoryFilter.FAVORITES ->
+                  favoritePaths.mapNotNull { rel -> SafDriveManager.resolveFileEntry(context, activeSafUri, rel) }
+                FilesCategoryFilter.RECENT ->
+                  recentPaths.mapNotNull { rel ->
+                    SafDriveManager.resolveFileEntry(context, activeSafUri, rel)?.takeIf { !it.isDirectory }
+                  }
+                else ->
+                  SafDriveManager.listFileEntries(
+                    context = context,
+                    treeUri = activeSafUri,
+                    relPathRaw = currentRelPath,
+                    query = searchQuery,
+                    dirsOnly = false,
+                  )
+              }
+            } else {
+              when (categoryFilter) {
+                FilesCategoryFilter.FAVORITES ->
+                  favoritePaths.mapNotNull { rel ->
+                    val f = resolveSafe(rel) ?: return@mapNotNull null
+                    if (!f.exists()) return@mapNotNull null
+                    StorageOperations.toFileEntry(rootDir, f)
+                  }
+                FilesCategoryFilter.RECENT ->
+                  recentPaths.mapNotNull { rel ->
+                    val f = resolveSafe(rel) ?: return@mapNotNull null
+                    if (!f.exists() || f.isDirectory) return@mapNotNull null
+                    StorageOperations.toFileEntry(rootDir, f)
+                  }
+                else -> {
+                  val dir = resolveSafe(currentRelPath) ?: rootDir
+                  if (!dir.exists() && currentRelPath == "/Downloads") {
+                    runCatching { dir.mkdirs() }
+                  }
+                  StorageOperations.listEntries(rootDir, dir, searchQuery, dirsOnly = false)
                 }
-              else ->
-                SafDriveManager.listFileEntries(
-                  context = context,
-                  treeUri = activeSafUri,
-                  relPathRaw = currentRelPath,
-                  query = searchQuery,
-                  dirsOnly = false,
-                )
-            }
-          } else {
-            when (categoryFilter) {
-              FilesCategoryFilter.FAVORITES ->
-                favoritePaths.mapNotNull { rel ->
-                  val f = resolveSafe(rel) ?: return@mapNotNull null
-                  if (!f.exists()) return@mapNotNull null
-                  StorageOperations.toFileEntry(rootDir, f)
-                }
-              FilesCategoryFilter.RECENT ->
-                recentPaths.mapNotNull { rel ->
-                  val f = resolveSafe(rel) ?: return@mapNotNull null
-                  if (!f.exists() || f.isDirectory) return@mapNotNull null
-                  StorageOperations.toFileEntry(rootDir, f)
-                }
-              else -> {
-                val dir = resolveSafe(currentRelPath) ?: rootDir
-                if (!dir.exists() && currentRelPath == "/Downloads") {
-                  runCatching { dir.mkdirs() }
-                }
-                StorageOperations.listEntries(rootDir, dir, searchQuery, dirsOnly = false)
               }
             }
           }
         }
       }
-    rawEntries = loaded
+    result
+      .onSuccess { loaded ->
+        rawEntries = loaded
+        loadError = null
+      }
+      .onFailure { err ->
+        rawEntries = emptyList()
+        loadError = err.message?.takeIf { it.isNotBlank() } ?: "Could not read files from this storage location."
+      }
+    trashItemCount =
+      withContext(Dispatchers.IO) {
+        RecycleBinManager.purgeExpired(volumes)
+        RecycleBinManager.listTrashItems(volumes).size
+      }
     isLoading = false
   }
 
@@ -508,16 +543,34 @@ fun ServerHubFilesScreen(
       return
     }
     val activeSafUri = safTreeUri
+    val currentVol = activeVolume
+    val canTrashHere = recycleBinEnabled && activeSafUri == null && currentVol != null && RecycleBinManager.canUseRecycleBin(currentVol) is RecycleBinSupport.Supported
     scope.launch {
-      val (code, _) =
-        withContext(Dispatchers.IO) {
-          if (activeSafUri != null) {
-            SafDriveManager.deleteTarget(context, activeSafUri, entry.path)
-          } else {
-            StorageOperations.deleteTarget(rootDir, resolveSafe(entry.path))
-          }
+      if (canTrashHere) {
+        val res = withContext(Dispatchers.IO) {
+          RecycleBinManager.moveToTrash(
+            volume = currentVol!!,
+            relPath = entry.path,
+            retentionDays = prefs.getRecycleBinRetentionDays(),
+            appDataDir = context.applicationInfo?.dataDir?.let { File(it) },
+          )
         }
-      noticeBanner = if (code in 200..299) "Deleted \"${entry.name}\"." else "Delete failed."
+        noticeBanner = when (res) {
+          is RecycleBinOpResult.Moved -> "Moved \"${entry.name}\" to Recycle Bin."
+          is RecycleBinOpResult.Failure -> res.reason
+          else -> "Could not move item to Recycle Bin."
+        }
+      } else {
+        val (code, _) =
+          withContext(Dispatchers.IO) {
+            if (activeSafUri != null) {
+              SafDriveManager.deleteTarget(context, activeSafUri, entry.path)
+            } else {
+              StorageOperations.deleteTarget(rootDir, resolveSafe(entry.path))
+            }
+          }
+        noticeBanner = if (code in 200..299) "Deleted \"${entry.name}\"." else "Delete failed."
+      }
       refreshNonce++
     }
   }
@@ -708,6 +761,16 @@ fun ServerHubFilesScreen(
                 }
               } else {
                 IconButton(
+                  onClick = { showRecycleBin = true },
+                  modifier = Modifier.testTag("hub_files_recycle_bin_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.RestoreFromTrash,
+                    contentDescription = stringResource(R.string.cd_hub_files_recycle_bin),
+                    tint = if (trashItemCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+                IconButton(
                   onClick = { showCleanupWizard = true },
                   modifier = Modifier.testTag("hub_files_cleanup_button"),
                 ) {
@@ -870,6 +933,24 @@ fun ServerHubFilesScreen(
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
               FilterChip(
+                selected = showRecycleBin,
+                onClick = { showRecycleBin = true },
+                leadingIcon = {
+                  Icon(
+                    imageVector = Icons.Outlined.RestoreFromTrash,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                },
+                label = {
+                  Text(
+                    if (trashItemCount > 0) "${stringResource(R.string.recycle_bin_title)} ($trashItemCount)"
+                    else stringResource(R.string.recycle_bin_title),
+                  )
+                },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_recycle_bin_chip"),
+              )
+              FilterChip(
                 selected = showCleanupWizard,
                 onClick = { showCleanupWizard = true },
                 leadingIcon = {
@@ -998,29 +1079,131 @@ fun ServerHubFilesScreen(
 
         // Main file list
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+          if (isLoading && displayedEntries.isNotEmpty()) {
+            LinearProgressIndicator(
+              modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+              color = MaterialTheme.colorScheme.primary,
+              trackColor = MaterialTheme.colorScheme.surfaceVariant,
+            )
+          }
           when {
-            isLoading -> {
-              CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-            }
-            displayedEntries.isEmpty() -> {
+            isLoading && displayedEntries.isEmpty() -> {
               Column(
                 modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+              ) {
+                CircularProgressIndicator(
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(36.dp),
+                )
+                Text(
+                  text = "Loading folder…",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+            loadError != null -> {
+              Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                modifier = Modifier.align(Alignment.Center).padding(24.dp).fillMaxWidth().testTag("hub_files_error_state"),
+              ) {
+                Column(
+                  modifier = Modifier.padding(22.dp),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                    modifier = Modifier.size(48.dp),
+                  ) {
+                    Box(contentAlignment = Alignment.Center) {
+                      Icon(
+                        imageVector = Icons.Outlined.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(24.dp),
+                      )
+                    }
+                  }
+                  Text(
+                    text = "Unable to load this folder",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                  )
+                  Text(
+                    text = loadError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                  )
+                  OutlinedButton(
+                    onClick = { refreshNonce++ },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_retry_button"),
+                  ) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Retry")
+                  }
+                }
+              }
+            }
+            displayedEntries.isEmpty() -> {
+              val isSearching = searchQuery.isNotBlank()
+              Column(
+                modifier = Modifier.align(Alignment.Center).padding(28.dp).testTag("hub_files_empty_state"),
+                horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
               ) {
-                Icon(
-                  imageVector = Icons.Outlined.FolderOpen,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                  modifier = Modifier.size(48.dp),
+                Surface(
+                  shape = CircleShape,
+                  color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                  modifier = Modifier.size(64.dp),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector = if (isSearching) Icons.Outlined.SearchOff else Icons.Outlined.FolderOpen,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.size(28.dp),
+                    )
+                  }
+                }
+                Text(
+                  text =
+                    if (isSearching) "No matches for \"$searchQuery\""
+                    else stringResource(R.string.files_empty_folder),
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
                 Text(
                   text =
-                    if (searchQuery.isNotBlank()) "No matches for \"$searchQuery\""
-                    else stringResource(R.string.files_empty_folder),
-                  style = MaterialTheme.typography.bodyMedium,
+                    if (isSearching) "Try a shorter keyword or clear your search filter."
+                    else "Import files or create a folder to get started here.",
+                  style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
+                OutlinedButton(
+                  onClick = { if (isSearching) searchQuery = "" else refreshNonce++ },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_empty_action_button"),
+                ) {
+                  Icon(
+                    imageVector = if (isSearching) Icons.Outlined.Close else Icons.Outlined.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Spacer(Modifier.width(6.dp))
+                  Text(if (isSearching) "Clear Search" else "Refresh")
+                }
               }
             }
             isGridView -> {
@@ -1155,6 +1338,23 @@ fun ServerHubFilesScreen(
     )
   }
 
+  if (showRecycleBin) {
+    RecycleBinSheet(
+      volumes = volumes,
+      activeVolume = activeVolume,
+      onChanged = { msg ->
+        recycleBinEnabled = prefs.isRecycleBinEnabled()
+        noticeBanner = msg
+        refreshNonce++
+      },
+      onDismiss = {
+        recycleBinEnabled = prefs.isRecycleBinEnabled()
+        showRecycleBin = false
+        refreshNonce++
+      },
+    )
+  }
+
   when (val dlg = activeDialog) {
     FilesDialogState.NewFolder -> {
       AlertDialog(
@@ -1244,40 +1444,114 @@ fun ServerHubFilesScreen(
       )
     }
     is FilesDialogState.DeleteConfirm -> {
+      val currentVol = activeVolume
+      val binSupport = remember(currentVol) { RecycleBinManager.canUseRecycleBin(currentVol) }
+      val binSupportedHere = binSupport is RecycleBinSupport.Supported
+      val willMoveToTrash = recycleBinEnabled && binSupportedHere
       AlertDialog(
         onDismissRequest = { activeDialog = null },
-        title = { Text("Confirm Delete") },
-        text = { Text(dlg.summary) },
+        title = { Text(if (willMoveToTrash) "Move to Recycle Bin?" else "Confirm Permanent Delete") },
+        text = {
+          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+              if (willMoveToTrash) {
+                "Move ${dlg.paths.size} item(s) to Recycle Bin? You can restore them for ${prefs.getRecycleBinRetentionDays()} days."
+              } else {
+                dlg.summary
+              },
+            )
+            if (binSupportedHere) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text(
+                  text = "Move to Recycle Bin (recoverable)",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.weight(1f).padding(end = 8.dp),
+                )
+                Switch(
+                  checked = recycleBinEnabled,
+                  onCheckedChange = { checked ->
+                    recycleBinEnabled = checked
+                    prefs.setRecycleBinEnabled(checked)
+                  },
+                  modifier = Modifier.testTag("delete_confirm_recycle_bin_toggle"),
+                )
+              }
+            } else if (binSupport is RecycleBinSupport.Unsupported) {
+              Text(
+                text = binSupport.reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+              )
+            }
+          }
+        },
         confirmButton = {
           Button(
             onClick = {
               activeDialog = null
               val activeSafUri = safTreeUri
+              val appData = context.applicationInfo?.dataDir?.let { File(it) }
               scope.launch {
-                val (code, _) =
+                val (ok, msg) =
                   withContext(Dispatchers.IO) {
-                    if (activeSafUri != null) {
+                    if (willMoveToTrash && currentVol != null) {
                       if (dlg.paths.size == 1) {
-                        SafDriveManager.deleteTarget(context, activeSafUri, dlg.paths.first())
+                        when (
+                          val res =
+                            RecycleBinManager.moveToTrash(
+                              volume = currentVol,
+                              relPath = dlg.paths.first(),
+                              retentionDays = prefs.getRecycleBinRetentionDays(),
+                              appDataDir = appData,
+                            )
+                        ) {
+                          is RecycleBinOpResult.Moved -> true to "Moved \"${res.item.name}\" to Recycle Bin."
+                          is RecycleBinOpResult.Failure -> false to res.reason
+                          else -> false to "Could not move item to Recycle Bin."
+                        }
                       } else {
-                        SafDriveManager.batchDelete(context, activeSafUri, dlg.paths)
+                        val batch =
+                          RecycleBinManager.batchMoveToTrash(
+                            volume = currentVol,
+                            paths = dlg.paths,
+                            retentionDays = prefs.getRecycleBinRetentionDays(),
+                            appDataDir = appData,
+                          )
+                        batch.ok to
+                          if (batch.ok) "Moved ${batch.succeededCount} item(s) to Recycle Bin."
+                          else batch.lastError.ifBlank { "Could not move items to Recycle Bin." }
                       }
                     } else {
-                      if (dlg.paths.size == 1) {
-                        StorageOperations.deleteTarget(rootDir, resolveSafe(dlg.paths.first()))
-                      } else {
-                        StorageOperations.batchDelete(rootDir, ::resolveSafe, dlg.paths)
-                      }
+                      val (code, _) =
+                        if (activeSafUri != null) {
+                          if (dlg.paths.size == 1) {
+                            SafDriveManager.deleteTarget(context, activeSafUri, dlg.paths.first())
+                          } else {
+                            SafDriveManager.batchDelete(context, activeSafUri, dlg.paths)
+                          }
+                        } else {
+                          if (dlg.paths.size == 1) {
+                            StorageOperations.deleteTarget(rootDir, resolveSafe(dlg.paths.first()))
+                          } else {
+                            StorageOperations.batchDelete(rootDir, ::resolveSafe, dlg.paths)
+                          }
+                        }
+                      (code in 200..299) to if (code in 200..299) "Deleted ${dlg.paths.size} item(s)." else "Delete failed."
                     }
                   }
                 selectionMode = false
                 selectedPaths = emptySet()
-                noticeBanner = if (code in 200..299) "Deleted ${dlg.paths.size} item(s)." else "Delete failed."
+                noticeBanner = msg
                 refreshNonce++
               }
             },
-            modifier = Modifier.heightIn(min = 48.dp),
-          ) { Text("Delete") }
+            modifier = Modifier.heightIn(min = 48.dp).testTag("delete_confirm_button"),
+          ) { Text(if (willMoveToTrash) "Move to Bin" else "Delete") }
         },
         dismissButton = {
           TextButton(onClick = { activeDialog = null }, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -1464,8 +1738,10 @@ fun ServerHubFilesScreen(
               val srcVol = activeVolume
               val dstVol = destVolume
               if (srcVol == null || dstVol == null) return@Button
+              isTransferring = true
+              transferMessage = "${if (dlg.isCopy) "Copying" else "Moving"} ${dlg.paths.size} item(s) to ${dstVol.label}..."
               scope.launch {
-                val (code, _) =
+                val (code, resJson) =
                   withContext(Dispatchers.IO) {
                     val srcIsSaf = srcVol.hasSafGrant && srcVol.accessSource == "saf"
                     val dstIsSaf = dstVol.hasSafGrant && dstVol.accessSource == "saf"
@@ -1503,13 +1779,19 @@ fun ServerHubFilesScreen(
                       }
                     }
                   }
+                isTransferring = false
                 selectionMode = false
                 selectedPaths = emptySet()
+                val jsonObj = runCatching { JSONObject(resJson) }.getOrNull()
+                val errorMsg = jsonObj?.optString("error", "").orEmpty().ifBlank {
+                  jsonObj?.optString("reason", "").orEmpty()
+                }
+                val success = code in 200..299 && (jsonObj?.optBoolean("ok", true) != false)
                 noticeBanner =
-                  if (code in 200..299) {
-                    "${if (dlg.isCopy) "Copied" else "Moved"} ${dlg.paths.size} item(s) to ${dstVol.label}$targetDest"
+                  if (success) {
+                    "${if (dlg.isCopy) "Copied" else "Moved"} ${dlg.paths.size} item(s) to ${dstVol.label}$targetDest successfully."
                   } else {
-                    "Operation failed."
+                    "Error: ${errorMsg.ifBlank { "Operation failed with HTTP code $code" }}"
                   }
                 refreshNonce++
               }
@@ -1525,6 +1807,37 @@ fun ServerHubFilesScreen(
       )
     }
     null -> Unit
+  }
+
+  if (isTransferring) {
+    Dialog(
+      onDismissRequest = {},
+      properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+    ) {
+      Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+      ) {
+        Column(
+          modifier = Modifier.padding(24.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+          CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(46.dp))
+          Text(
+            text = transferMessage,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+          )
+          LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+            color = MaterialTheme.colorScheme.primary,
+          )
+        }
+      }
+    }
   }
 
   // Full-screen in-app viewers (never opens external apps)

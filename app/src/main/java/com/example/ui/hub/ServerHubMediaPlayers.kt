@@ -39,6 +39,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import org.json.JSONObject
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -90,6 +95,9 @@ import androidx.compose.material.icons.outlined.TextIncrease
 import androidx.compose.material.icons.outlined.WrapText
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.ui.res.stringResource
 import com.example.R
@@ -305,6 +313,7 @@ fun InAppVideoPlayerOverlay(
   var subtitleName by remember(file) { mutableStateOf<String?>(null) }
   var subtitlesEnabled by remember { mutableStateOf(true) }
   var showSubtitleMenu by remember { mutableStateOf(false) }
+  var showInAppSubtitlePicker by remember { mutableStateOf(false) }
 
   val subtitlePicker =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -358,7 +367,7 @@ fun InAppVideoPlayerOverlay(
   }
 
   fun applySpeed(mp: MediaPlayer?, speed: Float) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && mp != null) {
+    if (mp != null) {
       runCatching {
         val params = mp.playbackParams
         params.speed = speed
@@ -659,7 +668,7 @@ fun InAppVideoPlayerOverlay(
                     leadingIcon = { Icon(Icons.Outlined.Subtitles, contentDescription = null) },
                     onClick = {
                       showSubtitleMenu = false
-                      subtitlePicker.launch(arrayOf("*/*"))
+                      showInAppSubtitlePicker = true
                     },
                   )
                   if (subtitleCues.isNotEmpty()) {
@@ -680,6 +689,27 @@ fun InAppVideoPlayerOverlay(
                     )
                   }
                 }
+              }
+              if (showInAppSubtitlePicker) {
+                InAppFilePickerModal(
+                  initialFile = file,
+                  allowedExtensions = setOf("srt", "vtt"),
+                  title = "Select Subtitle File",
+                  onFileSelected = { selFile: File ->
+                    scope.launch {
+                      val loaded = withContext(Dispatchers.IO) { runCatching { selFile.readText() }.getOrNull() }
+                      if (!loaded.isNullOrBlank()) {
+                        val parsed = parseSubtitles(loaded)
+                        if (parsed.isNotEmpty()) {
+                          subtitleCues = parsed
+                          subtitleName = selFile.name
+                          subtitlesEnabled = true
+                        }
+                      }
+                    }
+                  },
+                  onDismiss = { showInAppSubtitlePicker = false },
+                )
               }
               // Speed menu
               Box {
@@ -1212,14 +1242,12 @@ fun InAppAudioPlayerOverlay(
           selected = speed != 1.0f,
           onClick = {
             speed = when (speed) { 1.0f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2.0f; else -> 1.0f }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-              player?.let { mp ->
-                runCatching {
-                  val p = mp.playbackParams
-                  p.speed = speed
-                  mp.playbackParams = p
-                  if (!isPlaying) mp.pause()
-                }
+            player?.let { mp ->
+              runCatching {
+                val p = mp.playbackParams
+                p.speed = speed
+                mp.playbackParams = p
+                if (!isPlaying) mp.pause()
               }
             }
           },
@@ -1884,3 +1912,116 @@ private fun decodeViewerBitmap(file: File, maxDim: Int): Bitmap? {
     BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
   }.getOrNull()
 }
+
+@Composable
+private fun InAppFilePickerModal(
+  initialFile: File,
+  allowedExtensions: Set<String>,
+  title: String,
+  onFileSelected: (File) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var currentDir by remember { mutableStateOf(initialFile.parentFile?.takeIf { it.exists() && it.isDirectory } ?: initialFile) }
+  val files =
+    remember(currentDir) {
+      runCatching {
+        currentDir.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) ?: emptyList()
+      }.getOrDefault(emptyList())
+    }
+
+  Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Surface(
+      modifier = Modifier.fillMaxWidth(0.92f).heightIn(max = 520.dp).clip(RoundedCornerShape(20.dp)),
+      color = MaterialTheme.colorScheme.surface,
+      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+          IconButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+            Icon(Icons.Outlined.Close, contentDescription = "Close")
+          }
+        }
+        Text(
+          text = currentDir.absolutePath,
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.primary,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        HorizontalDivider()
+
+        LazyColumn(
+          modifier = Modifier.fillMaxWidth().weight(1f),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          if (currentDir.parentFile != null) {
+            item {
+              Surface(
+                onClick = { currentDir = currentDir.parentFile!! },
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Icon(Icons.Outlined.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                  Text(".. (Parent Folder)", style = MaterialTheme.typography.bodyMedium)
+                }
+              }
+            }
+          }
+          items(files, key = { it.absolutePath }) { f ->
+            val isDir = f.isDirectory
+            val ext = f.extension.lowercase()
+            val valid = isDir || ext in allowedExtensions
+            if (valid) {
+              Surface(
+                onClick = {
+                  if (isDir) {
+                    currentDir = f
+                  } else {
+                    onFileSelected(f)
+                    onDismiss()
+                  }
+                },
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Icon(
+                    imageVector = if (isDir) Icons.Outlined.Folder else Icons.Outlined.Description,
+                    contentDescription = null,
+                    tint = if (isDir) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                  )
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(f.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!isDir) {
+                      Text(BrowserPreferences.formatBytes(f.length()), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+

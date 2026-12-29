@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.BrightnessHigh
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -44,6 +45,8 @@ import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SdStorage
@@ -65,6 +68,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -1264,6 +1268,178 @@ fun LiveTransfersCard(
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.primary,
             )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun ResumableTransfersCard(
+  records: List<com.example.lanfilebox.ResumableTransferRecord>,
+  onPause: (String) -> Unit,
+  onResume: (String) -> Unit,
+  onRetry: (String) -> Unit,
+  onCancel: (String) -> Unit,
+  onCleanupPartials: () -> Unit,
+) {
+  if (records.isEmpty()) return
+
+  ElevatedCard(
+    modifier = Modifier.fillMaxWidth().testTag("resumable_transfers_card"),
+    shape = RoundedCornerShape(18.dp),
+    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Resumable Transfer Queue",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold,
+          )
+          Text(
+            text = "${records.size} tracked session(s) • Persisted across restarts",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        TextButton(
+          onClick = onCleanupPartials,
+          modifier = Modifier.minimumInteractiveComponentSize().testTag("resumable_transfers_cleanup"),
+        ) {
+          Text("Clean Partials")
+        }
+      }
+
+      records.take(6).forEachIndexed { idx, rec ->
+        if (idx > 0) {
+          HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+        }
+        val statusColor =
+          when (rec.status) {
+            com.example.lanfilebox.TransferStatus.COMPLETED -> EmeraldOnline
+            com.example.lanfilebox.TransferStatus.FAILED -> MaterialTheme.colorScheme.error
+            com.example.lanfilebox.TransferStatus.PAUSED -> AmberAccent
+            com.example.lanfilebox.TransferStatus.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
+            else -> MaterialTheme.colorScheme.primary
+          }
+        Column(
+          modifier = Modifier.fillMaxWidth().testTag("resumable_transfer_item_${rec.id}"),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+              Text(
+                text = rec.fileName,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text = "${rec.direction.name.lowercase()} • ${rec.status.name.lowercase()} • ${rec.clientLabel}",
+                style = MaterialTheme.typography.labelSmall,
+                color = statusColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            Text(
+              text = "${rec.progressPercent}%",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = statusColor,
+            )
+          }
+
+          LinearProgressIndicator(
+            progress = { (rec.progressPercent / 100f).coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp)),
+            color = statusColor,
+          )
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text =
+                if (rec.totalBytes > 0L) "${DeviceStats.formatBytes(rec.bytesTransferred)} / ${DeviceStats.formatBytes(rec.totalBytes)}"
+                else DeviceStats.formatBytes(rec.bytesTransferred),
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (rec.speedBytesPerSec > 0L && rec.status == com.example.lanfilebox.TransferStatus.RUNNING) {
+              Text(
+                text = DeviceStats.formatRateBytes(rec.speedBytesPerSec),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+              )
+            }
+          }
+
+          if (rec.failureReason.isNotBlank()) {
+            Text(
+              text = rec.failureReason,
+              style = MaterialTheme.typography.bodySmall,
+              color =
+                if (rec.status == com.example.lanfilebox.TransferStatus.FAILED) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+
+          if (!rec.isTerminal) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.End,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              if (rec.status == com.example.lanfilebox.TransferStatus.RUNNING || rec.status == com.example.lanfilebox.TransferStatus.QUEUED) {
+                IconButton(
+                  onClick = { onPause(rec.id) },
+                  modifier = Modifier.testTag("resumable_pause_${rec.id}"),
+                ) {
+                  Icon(Icons.Outlined.Pause, contentDescription = "Pause ${rec.fileName}")
+                }
+              }
+              if (rec.status == com.example.lanfilebox.TransferStatus.PAUSED) {
+                IconButton(
+                  onClick = { onResume(rec.id) },
+                  modifier = Modifier.testTag("resumable_resume_${rec.id}"),
+                ) {
+                  Icon(Icons.Outlined.PlayArrow, contentDescription = "Resume ${rec.fileName}", tint = MaterialTheme.colorScheme.primary)
+                }
+              }
+              if (rec.status == com.example.lanfilebox.TransferStatus.FAILED || rec.status == com.example.lanfilebox.TransferStatus.PAUSED) {
+                IconButton(
+                  onClick = { onRetry(rec.id) },
+                  modifier = Modifier.testTag("resumable_retry_${rec.id}"),
+                ) {
+                  Icon(Icons.Outlined.Refresh, contentDescription = "Retry ${rec.fileName}")
+                }
+              }
+              IconButton(
+                onClick = { onCancel(rec.id) },
+                modifier = Modifier.testTag("resumable_cancel_${rec.id}"),
+              ) {
+                Icon(Icons.Outlined.Close, contentDescription = "Cancel ${rec.fileName}", tint = MaterialTheme.colorScheme.error)
+              }
+            }
           }
         }
       }

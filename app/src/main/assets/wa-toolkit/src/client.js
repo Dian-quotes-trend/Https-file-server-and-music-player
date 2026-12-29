@@ -75,6 +75,11 @@ class WhatsApp extends EventEmitter {
     this._reconnectTimer = null;
     this._watchdogTimer = null;
     this._lastEventAt = 0;
+    this._lastWsFrameAt = 0;
+    this._lastBaileysEventAt = 0;
+    this._upsertQueue = [];
+    this._upsertDraining = false;
+    this._upsertQueueGen = 0;
     this._connectingSince = 0;
     this._closedSince = 0;
     this._watchdogFailCount = 0;
@@ -94,7 +99,11 @@ class WhatsApp extends EventEmitter {
     this.versionInfo = null;
     this._pairedFor = null;
     this.store = null;
-    this._syncDiag = {
+    this._syncDiag = this._freshSyncDiag();
+  }
+
+  _freshSyncDiag() {
+    return {
       upsertsSeen: 0,
       messagesStored: 0,
       messagesSkipped: 0,
@@ -108,7 +117,49 @@ class WhatsApp extends EventEmitter {
       lastStatusStoredAt: 0,
       stubEventsSeen: 0,
       appendWindowDropped: 0,
+      wsFramesSeen: 0,
+      lastWsFrameAt: 0,
+      baileysEventsSeen: 0,
+      lastBaileysEventAt: 0,
+      upsertBatchesSeen: 0,
+      upsertBatchesProcessed: 0,
+      lastUpsertBatchAt: 0,
+      lastUpsertProcessedAt: 0,
+      messagesEmitted: 0,
+      lastMessageEmittedAt: 0,
+      pendingUpsertBatches: 0,
+      pendingUpsertMessages: 0,
+      oldestPendingUpsertAt: 0,
+      lastUpsertBatchDurationMs: 0,
+      maxUpsertBatchDurationMs: 0,
+      lastUpsertQueueLagMs: 0,
+      maxUpsertQueueLagMs: 0,
+      receivedPendingNotifications: null,
+      historySyncCount: 0,
+      lastHistorySyncAt: 0,
+      lastHistorySyncProgress: null,
+      historySyncIsLatest: null,
     };
+  }
+
+  _updateQueueMetrics() {
+    const q = this._upsertQueue;
+    this._syncDiag.pendingUpsertBatches = q.length;
+    let msgCount = 0;
+    let oldest = 0;
+    for (let i = 0; i < q.length; i++) {
+      msgCount += q[i].msgCount;
+      if (oldest === 0 || q[i].queuedAt < oldest) oldest = q[i].queuedAt;
+    }
+    this._syncDiag.pendingUpsertMessages = msgCount;
+    this._syncDiag.oldestPendingUpsertAt = oldest;
+  }
+
+  _clearUpsertQueue() {
+    this._upsertQueueGen += 1;
+    this._upsertQueue.length = 0;
+    this._upsertDraining = false;
+    this._updateQueueMetrics();
   }
 
   log(...a) { if (this.cfg.logLevel !== 'silent' || a[0] === '!') console.log('[wa]', ...a.filter((x) => x !== '!')); }
@@ -219,6 +270,7 @@ class WhatsApp extends EventEmitter {
     this.stopped = true;
     this.connecting = false;
     this._clearReconnectTimer();
+    this._clearUpsertQueue();
     this._watchdogTimer = null;
     for (const t of this.timers) { clearTimeout(t); clearInterval(t); }
     this.timers.clear();
@@ -386,20 +438,35 @@ class WhatsApp extends EventEmitter {
   }
 
   _bind(sock, state, saveCreds, authGen) {
-    const touch = () => { this._lastEventAt = Date.now(); this._watchdogFailCount = 0; };
+    const touchWs = () => {
+      const now = Date.now();
+      this._lastWsFrameAt = now;
+      this._lastEventAt = now;
+      this._syncDiag.wsFramesSeen += 1;
+      this._syncDiag.lastWsFrameAt = now;
+      this._watchdogFailCount = 0;
+    };
+    const touchEvent = () => {
+      const now = Date.now();
+      this._lastBaileysEventAt = now;
+      this._lastEventAt = now;
+      this._syncDiag.baileysEventsSeen += 1;
+      this._syncDiag.lastBaileysEventAt = now;
+      this._watchdogFailCount = 0;
+    };
     const live = (fn) => (...a) => {
       if (sock === this.sock && !this.stopped) {
-        touch();
+        touchEvent();
         return fn(...a);
       }
     };
     const guard = (fn) => live((...a) => { try { const r = fn(...a); if (r && r.catch) r.catch((e) => this.log('!', `handler error: ${e.message}`)); } catch (e) { this.log('!', `handler error: ${e.message}`); } });
-    // Track low-level WebSocket frames so we know immediately when traffic stops or the socket closes.
+    // Track low-level WebSocket frames separately from Baileys application events and message upserts.
     try {
       const ws = sock.ws;
       if (ws && typeof ws.on === 'function') {
-        ws.on('message', () => { if (sock === this.sock && !this.stopped) touch(); });
-        ws.on('pong', () => { if (sock === this.sock && !this.stopped) touch(); });
+        ws.on('message', () => { if (sock === this.sock && !this.stopped) touchWs(); });
+        ws.on('pong', () => { if (sock === this.sock && !this.stopped) touchWs(); });
         ws.on('close', () => {
           if (sock !== this.sock || this.stopped || this.intentional.has(sock)) return;
           if (this.state === 'open') {
@@ -422,13 +489,84 @@ class WhatsApp extends EventEmitter {
     sock.ev.on('chats.upsert', guard((cs) => { for (const c of cs || []) this.store.noteChat(c.id, { lastMessageAt: Number(c.conversationTimestamp) || 0 }); }));
     sock.ev.on('messages.upsert', live((u) => {
       if (!u || !Array.isArray(u.messages)) return;
-      this.chain = this.chain.then(() => this._upsert(u)).catch((e) => this.log('!', `message handler: ${e.message}`));
+      this._enqueueUpsert(u);
     }));
     sock.ev.on('messages.update', guard((u) => this._receipts(u)));
     sock.ev.on('messages.reaction', guard((r) => this._reactionEvents(r)));
   }
 
+  _enqueueUpsert(u) {
+    if (this.stopped) return;
+    const now = Date.now();
+    const type = u.type || 'notify';
+    const msgCount = Array.isArray(u.messages) ? u.messages.length : 0;
+    const entry = { u, type, msgCount, queuedAt: now };
+    this._syncDiag.upsertBatchesSeen += 1;
+    this._syncDiag.lastUpsertBatchAt = now;
+    if (type === 'notify') {
+      // Process live 'notify' batches ahead of unstarted history 'append' backlog batches,
+      // while preserving FIFO ordering among 'notify' batches and never dropping any message.
+      let insertAt = this._upsertQueue.length;
+      for (let i = 0; i < this._upsertQueue.length; i++) {
+        if (this._upsertQueue[i].type !== 'notify') {
+          insertAt = i;
+          break;
+        }
+      }
+      this._upsertQueue.splice(insertAt, 0, entry);
+    } else {
+      this._upsertQueue.push(entry);
+    }
+    this._updateQueueMetrics();
+    this._drainUpserts();
+  }
+
+  _drainUpserts() {
+    if (this._upsertDraining || this.stopped || this._upsertQueue.length === 0) return;
+    this._upsertDraining = true;
+    const queueGen = this._upsertQueueGen;
+    Promise.resolve().then(async () => {
+      try {
+        while (!this.stopped && queueGen === this._upsertQueueGen && this._upsertQueue.length > 0) {
+          const entry = this._upsertQueue.shift();
+          this._updateQueueMetrics();
+          const startedAt = Date.now();
+          const lagMs = Math.max(0, startedAt - entry.queuedAt);
+          this._syncDiag.lastUpsertQueueLagMs = lagMs;
+          if (lagMs > this._syncDiag.maxUpsertQueueLagMs) {
+            this._syncDiag.maxUpsertQueueLagMs = lagMs;
+          }
+          try {
+            await this._upsert(entry.u);
+          } catch (e) {
+            this.log('!', `message handler: ${e.message}`);
+          }
+          const finishedAt = Date.now();
+          const durMs = Math.max(0, finishedAt - startedAt);
+          this._syncDiag.upsertBatchesProcessed += 1;
+          this._syncDiag.lastUpsertProcessedAt = finishedAt;
+          this._syncDiag.lastUpsertBatchDurationMs = durMs;
+          if (durMs > this._syncDiag.maxUpsertBatchDurationMs) {
+            this._syncDiag.maxUpsertBatchDurationMs = durMs;
+          }
+        }
+      } finally {
+        if (queueGen === this._upsertQueueGen) {
+          this._upsertDraining = false;
+          this._updateQueueMetrics();
+          if (!this.stopped && this._upsertQueue.length > 0) {
+            this._drainUpserts();
+          }
+        }
+      }
+    });
+  }
+
   async _onConnection(sock, state, u) {
+    if (typeof u.receivedPendingNotifications === 'boolean') {
+      this._syncDiag.receivedPendingNotifications = u.receivedPendingNotifications;
+      this._recordDiag('pending_notifications', String(u.receivedPendingNotifications));
+    }
     if (u.qr) {
       this._autoRecover401Count = 0;
       this._connectingSince = 0;
@@ -651,25 +789,13 @@ class WhatsApp extends EventEmitter {
     this.own = null; this.ownLid = null;
     this.qr = null; this.pairing = null; this._pairedFor = null;
     this._lastError = null; this._retried405 = false; this._retried405Count = 0; this._skipVersionSource = null; this._autoRecover401Count = 0;
-    this._syncDiag = {
-      upsertsSeen: 0,
-      messagesStored: 0,
-      messagesSkipped: 0,
-      lastMessageSkipReason: null,
-      lastUpsertAt: 0,
-      lastMessageStoredAt: 0,
-      statusesSeen: 0,
-      statusesStored: 0,
-      statusesSkipped: 0,
-      lastStatusSkipReason: null,
-      lastStatusStoredAt: 0,
-      stubEventsSeen: 0,
-      appendWindowDropped: 0,
-    };
+    this._clearUpsertQueue();
+    this._syncDiag = this._freshSyncDiag();
     this._setState('logged_out');
   }
 
   _forceReconnect(reason, err = null) {
+    if (this.stopped) return;
     const sock = this.sock;
     this._lastError = reason;
     this._lastDisconnect = {
@@ -742,7 +868,9 @@ class WhatsApp extends EventEmitter {
         this._forceReconnect(`WebSocket closed (readyState=${wsReady}) — reconnecting`);
         return;
       }
-      if (this._lastEventAt && now - this._lastEventAt < WATCHDOG_IDLE_PING_MS) {
+      // Use Baileys application events (not raw WS ping/pong frames) to decide whether to skip
+      // the active socket probe. A quiet chat passes sendPresenceUpdate and is never reconnected.
+      if (this._lastBaileysEventAt && now - this._lastBaileysEventAt < WATCHDOG_IDLE_PING_MS) {
         this._watchdogFailCount = 0;
         return;
       }
@@ -751,8 +879,10 @@ class WhatsApp extends EventEmitter {
           sock.ws.ping();
         }
         await withTimeout(sock.sendPresenceUpdate('unavailable'), 12_000, 'health check');
+        if (this.stopped || sock !== this.sock) return;
         this._watchdogFailCount = 0;
       } catch (e) {
+        if (this.stopped || sock !== this.sock) return;
         this._watchdogFailCount += 1;
         this.log('!', `watchdog ping failed (${this._watchdogFailCount}/2): ${e.message}`);
         if (this._watchdogFailCount >= 2 || (typeof wsReady === 'number' && wsReady > 1)) {
@@ -796,6 +926,9 @@ class WhatsApp extends EventEmitter {
       recentDiag: this._diagLog.slice(-15),
       syncDiag: { ...this._syncDiag },
       lastEventAt: this._lastEventAt || null,
+      lastWsFrameAt: this._lastWsFrameAt || null,
+      lastBaileysEventAt: this._lastBaileysEventAt || null,
+      receivedPendingNotifications: this._syncDiag.receivedPendingNotifications,
       wsReadyState: typeof this.sock?.ws?.readyState === 'number' ? this.sock.ws.readyState : null,
     };
   }
@@ -815,6 +948,10 @@ class WhatsApp extends EventEmitter {
   }
 
   _history(h) {
+    this._syncDiag.historySyncCount += 1;
+    this._syncDiag.lastHistorySyncAt = Date.now();
+    this._syncDiag.lastHistorySyncProgress = h.progress ?? null;
+    this._syncDiag.historySyncIsLatest = !!h.isLatest;
     for (const c of h.contacts || []) this.store.upsertContact(c);
     for (const c of h.chats || []) { if (J.isPersonal(c.id)) this.store.noteChat(c.id, { lastMessageAt: Number(c.conversationTimestamp) || 0 }); }
     for (const raw of h.messages || []) {
@@ -931,6 +1068,8 @@ class WhatsApp extends EventEmitter {
       return;                                        // older history backlog: stored & chat list refreshed
     }
     const n0 = M.normalize(raw, this.store, this.own);
+    this._syncDiag.messagesEmitted += 1;
+    this._syncDiag.lastMessageEmittedAt = Date.now();
     this.emit('message', n0);
     if (M.hasMedia(content) && this.cfg.autoDownloadMedia && (!n0.viewOnce || this.cfg.saveViewOnce)) {
       // Download media asynchronously so slow or failing transfers never block live message delivery.

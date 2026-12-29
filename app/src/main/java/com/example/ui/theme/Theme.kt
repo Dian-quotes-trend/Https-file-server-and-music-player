@@ -35,7 +35,12 @@ private val DarkColorScheme =
     surfaceContainer = DarkSurface,
     surfaceContainerHigh = DarkSurfaceElevated,
     surfaceContainerHighest = DarkSurfaceVariant,
+    tertiaryContainer = Color(0xFF451A03),
+    onTertiaryContainer = Color(0xFFFEF3C7),
     error = RoseError,
+    onError = Color(0xFF330612),
+    errorContainer = Color(0xFF4C0519),
+    onErrorContainer = Color(0xFFFFE4E6),
   )
 
 private val LightColorScheme =
@@ -91,21 +96,25 @@ private val HighContrastDarkHubColorScheme =
     onSecondaryContainer = Color(0xFFEFF6FF),
     tertiary = Color(0xFF34D399),
     onTertiary = Color(0xFF000000),
+    tertiaryContainer = Color(0xFF064E3B),
+    onTertiaryContainer = Color(0xFFD1FAE5),
     background = Color(0xFF000000),
     onBackground = Color(0xFFFFFFFF),
     surface = Color(0xFF0D0D0D),
     onSurface = Color(0xFFFFFFFF),
     surfaceVariant = Color(0xFF1F1F1F),
-    onSurfaceVariant = Color(0xFFE5E5E5),
-    outline = Color(0xFF737373),
-    outlineVariant = Color(0xFF525252),
+    onSurfaceVariant = Color(0xFFEDEDED),
+    outline = Color(0xFF8A8A8A),
+    outlineVariant = Color(0xFF5C5C5C),
     surfaceContainerLowest = Color(0xFF000000),
     surfaceContainerLow = Color(0xFF0D0D0D),
     surfaceContainer = Color(0xFF141414),
     surfaceContainerHigh = Color(0xFF1F1F1F),
     surfaceContainerHighest = Color(0xFF2B2B2B),
-    error = Color(0xFFFF5252),
+    error = Color(0xFFFF6B6B),
     onError = Color(0xFF000000),
+    errorContainer = Color(0xFF450A0A),
+    onErrorContainer = Color(0xFFFEE2E2),
   )
 
 private val RetroGreenHubColorScheme =
@@ -120,14 +129,16 @@ private val RetroGreenHubColorScheme =
     onSecondaryContainer = Color(0xFFE6FFFA),
     tertiary = Color(0xFF4ADE80),
     onTertiary = Color(0xFF022C0A),
+    tertiaryContainer = Color(0xFF064E1A),
+    onTertiaryContainer = Color(0xFFDCFCE7),
     background = Color(0xFF020A02),
     onBackground = Color(0xFF4ADE80),
     surface = Color(0xFF061A06),
     onSurface = Color(0xFF4ADE80),
     surfaceVariant = Color(0xFF0B290B),
-    onSurfaceVariant = Color(0xFF86EFAC),
-    outline = Color(0xFF15803D),
-    outlineVariant = Color(0xFF166534),
+    onSurfaceVariant = Color(0xFF9DF5BB),
+    outline = Color(0xFF16A34A),
+    outlineVariant = Color(0xFF15803D),
     surfaceContainerLowest = Color(0xFF020A02),
     surfaceContainerLow = Color(0xFF061A06),
     surfaceContainer = Color(0xFF082008),
@@ -135,6 +146,8 @@ private val RetroGreenHubColorScheme =
     surfaceContainerHighest = Color(0xFF0F380F),
     error = Color(0xFFF87171),
     onError = Color(0xFF330606),
+    errorContainer = Color(0xFF3A1010),
+    onErrorContainer = Color(0xFFFECACA),
   )
 
 private val ModernSlateHubColorScheme =
@@ -149,6 +162,8 @@ private val ModernSlateHubColorScheme =
     onSecondaryContainer = HubOnMagentaContainer,
     tertiary = EmeraldOnline,
     onTertiary = Color(0xFF042F1E),
+    tertiaryContainer = Color(0xFF064E3B),
+    onTertiaryContainer = Color(0xFFD1FAE5),
     background = HubBackground,
     onBackground = HubOnSurface,
     surface = HubSurface,
@@ -156,7 +171,7 @@ private val ModernSlateHubColorScheme =
     surfaceVariant = HubSurfaceVariant,
     onSurfaceVariant = HubOnSurfaceVariant,
     outline = HubOutline,
-    outlineVariant = HubOutline.copy(alpha = 0.7f),
+    outlineVariant = HubOutline.copy(alpha = 0.78f),
     surfaceContainerLowest = HubBackground,
     surfaceContainerLow = HubSurface,
     surfaceContainer = HubSurface,
@@ -164,6 +179,8 @@ private val ModernSlateHubColorScheme =
     surfaceContainerHighest = HubSurfaceVariant,
     error = RoseError,
     onError = Color(0xFF330612),
+    errorContainer = Color(0xFF4C0519),
+    onErrorContainer = Color(0xFFFFE4E6),
   )
 
 @Composable

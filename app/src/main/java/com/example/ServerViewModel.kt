@@ -357,6 +357,11 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     }
   }
 
+  fun setAllowWildcardBindFallback(enabled: Boolean) {
+    prefs.setAllowWildcardBindFallbackEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+  }
+
   fun selectRootPath(path: String) {
     prefs.setRootPath(path)
     val updated = prefs.load()

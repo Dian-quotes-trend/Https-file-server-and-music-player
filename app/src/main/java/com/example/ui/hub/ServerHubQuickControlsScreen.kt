@@ -703,11 +703,7 @@ fun ServerHubQuickControlsScreen(
             }
           val isDozeIdle =
             remember(sysState.batterySaverOn, sysState.batteryPct) {
-              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                runCatching { powerMgr?.isDeviceIdleMode == true }.getOrDefault(false)
-              } else {
-                false
-              }
+              runCatching { powerMgr?.isDeviceIdleMode == true }.getOrDefault(false)
             }
           Surface(
             shape = RoundedCornerShape(20.dp),
@@ -757,12 +753,7 @@ fun ServerHubQuickControlsScreen(
               )
               OutlinedButton(
                 onClick = {
-                  val optIntent =
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !ignoringDoze) {
-                      Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                    } else {
-                      Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                    }
+                  val optIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                   launchSettingsSafe(optIntent, Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), "Battery Optimization")
                 },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("qc_battery_optimization_button"),

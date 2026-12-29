@@ -35,6 +35,8 @@ data class BrowserDownloadResult(
   val relativePath: String = "",
   val bytesWritten: Long = 0L,
   val message: String = "",
+  val httpStatusCode: Int? = null,
+  val isExpiredOrDenied: Boolean = false,
 )
 
 object BrowserPreferences {
@@ -372,22 +374,38 @@ object BrowserPreferences {
             if (loc.isEmpty() || redirects >= 15) {
               return BrowserDownloadResult(ok = false, message = "Too many redirects while downloading.")
             }
-            currentUrl = URL(u, loc).toString()
+            val nextUrl = URL(u, loc)
+            val nextProto = nextUrl.protocol.lowercase(Locale.US)
+            if (nextProto !in setOf("http", "https")) {
+              return BrowserDownloadResult(ok = false, message = "Blocked unsafe redirect protocol ($nextProto).")
+            }
+            currentUrl = nextUrl.toString()
             redirects++
             continue
           }
+          if (code == 401 || code == 403 || code == 410) {
+            opened.disconnect()
+            return BrowserDownloadResult(
+              ok = false,
+              httpStatusCode = code,
+              isExpiredOrDenied = true,
+              message = "Download link expired or access denied (HTTP $code). Reload the page to try again.",
+            )
+          }
           if (code !in 200..299) {
             opened.disconnect()
-            return BrowserDownloadResult(ok = false, message = "Download failed (HTTP $code).")
+            return BrowserDownloadResult(
+              ok = false,
+              httpStatusCode = code,
+              message = "Download failed (HTTP $code).",
+            )
           }
         }
         break
       }
 
       val activeConn = conn
-      val respContentLen =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) activeConn.contentLengthLong
-        else activeConn.contentLength.toLong()
+      val respContentLen = activeConn.contentLengthLong
       if (maxBytes != Long.MAX_VALUE && respContentLen > maxBytes) {
         (activeConn as? HttpURLConnection)?.disconnect()
         return BrowserDownloadResult(
@@ -441,9 +459,10 @@ object BrowserPreferences {
       } catch (t: Throwable) {
         runCatching { tempFile.delete() }
         runCatching { targetFile.delete() }
+        val cleanMsg = BrowserDiagnostics.redactSensitiveText(t.message, 180)
         return BrowserDownloadResult(
           ok = false,
-          message = t.message?.takeIf { it.isNotBlank() } ?: "Download interrupted.",
+          message = cleanMsg.ifBlank { "Download interrupted." },
         )
       } finally {
         (activeConn as? HttpURLConnection)?.disconnect()
@@ -459,9 +478,10 @@ object BrowserPreferences {
       )
     } catch (t: Throwable) {
       runCatching { (conn as? HttpURLConnection)?.disconnect() }
+      val cleanMsg = BrowserDiagnostics.redactSensitiveText(t.message, 180)
       return BrowserDownloadResult(
         ok = false,
-        message = t.message?.takeIf { it.isNotBlank() } ?: "Could not download file.",
+        message = cleanMsg.ifBlank { "Could not download file." },
       )
     }
   }

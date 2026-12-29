@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.outlined.Chat
@@ -54,6 +55,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
@@ -98,14 +100,17 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.lanfilebox.DeveloperInfo
 import com.example.lanfilebox.HostBluetoothManager
+import com.example.lanfilebox.ResumableTransferManager
 import com.example.lanfilebox.SafDriveManager
 import com.example.lanfilebox.StorageVolumeInfo
 import com.example.lanfilebox.StorageVolumeType
 import com.example.lanfilebox.TelemetryAndReportManager
+import com.example.lanfilebox.TrustedDeviceManager
 import com.example.lanfilebox.whatsapp.WhatsAppViewModel
 import com.example.ui.AboutReleaseCard
 import com.example.ui.BackupRestoreCard
 import com.example.ui.WhatsAppTabScreen
+import com.example.ui.hub.HubClientsHistoryDialog
 import com.example.ui.BootDiagnosticsCard
 import com.example.ui.BrandFooter
 import com.example.ui.BugReportDialog
@@ -116,6 +121,7 @@ import com.example.ui.GuestModeAndSharesCard
 import com.example.ui.HostAudioPlayerCard
 import com.example.ui.LogoDrawSplashOverlay
 import com.example.ui.HostBluetoothCard
+import com.example.ui.ResumableTransfersCard
 import com.example.ui.HostCapabilitiesStatusCard
 import com.example.ui.HostContactsCard
 import com.example.ui.HostPhoneDialerCard
@@ -129,6 +135,7 @@ import com.example.ui.RemovableDriveAccessBanner
 import com.example.ui.StorageDrivesStatusCard
 import com.example.ui.OverviewHeroCard
 import com.example.ui.PermissionsAndBatteryCard
+import com.example.ui.PrivacyPermissionsCenterScreen
 import com.example.ui.QuickActionsSection
 import com.example.ui.ReliabilityTogglesCard
 import com.example.ui.RemoteHostAlertBanner
@@ -275,9 +282,19 @@ fun LanFileBoxScreen(
   onRequestedTabHandled: () -> Unit = {},
 ) {
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-  val resolvedWaVm = waViewModel ?: run {
-    val ctx = LocalContext.current
-    remember(ctx) { WhatsAppViewModel(ctx.applicationContext as android.app.Application) }
+  val ctx = LocalContext.current
+  val fallbackVmStore = remember(waViewModel, ctx) {
+    if (waViewModel == null) androidx.lifecycle.ViewModelStore() else null
+  }
+  val resolvedWaVm = waViewModel ?: remember(fallbackVmStore, ctx) {
+    val app = ctx.applicationContext as android.app.Application
+    androidx.lifecycle.ViewModelProvider(
+      fallbackVmStore!!,
+      androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(app),
+    )[WhatsAppViewModel::class.java]
+  }
+  androidx.compose.runtime.DisposableEffect(fallbackVmStore) {
+    onDispose { fallbackVmStore?.clear() }
   }
   val waUiState by resolvedWaVm.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
@@ -711,6 +728,15 @@ fun LanFileBoxScreen(
     }
   }
 
+  var showPrivacyCenter by remember { mutableStateOf(false) }
+  var showTrustedDevicesDialog by remember { mutableStateOf(false) }
+  val trustedDevices by TrustedDeviceManager.devices.collectAsStateWithLifecycle()
+  val transferManager = remember(context) { ResumableTransferManager.getInstance(context) }
+  val resumableQueue by transferManager.transfersState.collectAsStateWithLifecycle()
+  LaunchedEffect(Unit) {
+    TrustedDeviceManager.init(context)
+  }
+
   Box(modifier = Modifier.fillMaxSize()) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
       val useRail = maxWidth >= 600.dp
@@ -885,6 +911,18 @@ fun LanFileBoxScreen(
                 if (uiState.runtime.activeTransfers.isNotEmpty()) {
                   item {
                     LiveTransfersCard(transfers = uiState.runtime.activeTransfers)
+                  }
+                }
+                if (resumableQueue.isNotEmpty()) {
+                  item {
+                    ResumableTransfersCard(
+                      records = resumableQueue,
+                      onPause = { transferManager.pauseTransfer(it) },
+                      onResume = { transferManager.resumeTransfer(it) },
+                      onRetry = { transferManager.retryTransfer(it) },
+                      onCancel = { transferManager.cancelTransfer(it) },
+                      onCleanupPartials = { transferManager.cleanupAbandonedPartials() },
+                    )
                   }
                 }
                 item {
@@ -1189,6 +1227,13 @@ fun LanFileBoxScreen(
                               viewModel.selectRootPath(preset.path)
                               showToastMessage("Root set to ${preset.label}")
                             },
+                            onToggleWildcardFallback = { enabled ->
+                              viewModel.setAllowWildcardBindFallback(enabled)
+                              showToastMessage(
+                                if (enabled) "Wildcard fallback allowed on boot"
+                                else "Strict interface binding enforced",
+                              )
+                            },
                           )
                         }
                         item {
@@ -1378,6 +1423,8 @@ fun LanFileBoxScreen(
                             onBlockIp = { rawIp -> viewModel.blockClientIp(rawIp) },
                             onUnblockIp = { rawIp -> viewModel.unblockClientIp(rawIp) },
                             onToast = ::showToastMessage,
+                            rememberedDeviceCount = trustedDevices.count { !it.isLoopback },
+                            onManageTrustedDevices = { showTrustedDevicesDialog = true },
                           )
                         }
                         item {
@@ -1452,6 +1499,40 @@ fun LanFileBoxScreen(
                         if (!uiState.storagePermissionGranted) {
                           item {
                             StorageAccessBanner(onGrantAccess = ::requestStorageAccess)
+                          }
+                        }
+                        item {
+                          androidx.compose.material3.ElevatedCard(
+                            onClick = { showPrivacyCenter = true },
+                            modifier = Modifier.fillMaxWidth().testTag("open_privacy_center_card"),
+                            shape = RoundedCornerShape(16.dp),
+                            colors =
+                              androidx.compose.material3.CardDefaults.elevatedCardColors(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                              ),
+                          ) {
+                            Row(
+                              modifier = Modifier.fillMaxWidth().padding(16.dp),
+                              verticalAlignment = Alignment.CenterVertically,
+                              horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                              Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                  text = "Privacy & Permissions Center",
+                                  style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                  text = "Review permissions, active LAN sessions, capability switches & audit log",
+                                  style = MaterialTheme.typography.bodySmall,
+                                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                              }
+                              Icon(
+                                imageVector = Icons.Outlined.Security,
+                                contentDescription = "Open Privacy and Permissions Center",
+                                tint = MaterialTheme.colorScheme.primary,
+                              )
+                            }
                           }
                         }
                         item {
@@ -1603,6 +1684,69 @@ fun LanFileBoxScreen(
     if (uiState.showLaunchSplash) {
       LogoDrawSplashOverlay(
         onFinished = { viewModel.finishLaunchSplash() },
+      )
+    }
+    if (showPrivacyCenter) {
+      PrivacyPermissionsCenterScreen(
+        runtime = uiState.runtime,
+        onBack = { showPrivacyCenter = false },
+        onOpenStorageSettings = ::requestStorageAccess,
+        onOpenNotificationSettings = ::requestNotificationAccess,
+        onOpenNotificationListenerSettings = ::openNotificationListenerSettings,
+        onOpenAccessibilitySettings = ::openAccessibilitySettings,
+        onOpenSmsSettings = ::requestSmsPermissions,
+        onOpenLocationSettings = ::requestLocationPermissions,
+        onOpenWriteSettings = ::openWriteSettings,
+        onOpenCameraSettings = ::requestCameraAccess,
+        onOpenPhoneSettings = {
+          runCatching {
+            val intent =
+              Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null),
+              )
+            context.startActivity(intent)
+          }
+        },
+        onCopySummary = { summary ->
+          copyText("Privacy Summary", summary)
+        },
+      )
+    }
+    if (showTrustedDevicesDialog) {
+      HubClientsHistoryDialog(
+        activeConnections = uiState.runtime.activeConnections,
+        clients = uiState.runtime.clientHistory,
+        blockedIps = uiState.blockedClientIps,
+        onToggleBlockIp = { ip, shouldBlock ->
+          val (_, msg) =
+            if (shouldBlock) viewModel.blockClientIp(ip)
+            else viewModel.unblockClientIp(ip)
+          if (msg.isNotBlank()) showToastMessage(msg)
+        },
+        onClearHistory = { ServerRuntimeBus.clearClientHistory() },
+        onDismiss = { showTrustedDevicesDialog = false },
+        trustedDevices = trustedDevices,
+        onRenameDevice = { devId, label ->
+          val (_, msg) = TrustedDeviceManager.renameDevice(context, devId, label)
+          showToastMessage(msg)
+        },
+        onSetDeviceRole = { devId, role ->
+          val (_, msg) = TrustedDeviceManager.setDeviceRole(context, devId, role)
+          showToastMessage(msg)
+        },
+        onRevokeDeviceSession = { devId ->
+          val (_, msg) = TrustedDeviceManager.revokeDeviceSession(context, devId)
+          showToastMessage(msg)
+        },
+        onToggleBlockDevice = { devId, shouldBlock ->
+          val (_, msg) = TrustedDeviceManager.setDeviceBlocked(context, devId, shouldBlock)
+          showToastMessage(msg)
+        },
+        onForgetDevice = { devId ->
+          val (_, msg) = TrustedDeviceManager.forgetDevice(context, devId)
+          showToastMessage(msg)
+        },
       )
     }
   }

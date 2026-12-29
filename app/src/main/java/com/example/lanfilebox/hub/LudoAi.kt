@@ -1,0 +1,151 @@
+package com.example.lanfilebox.hub
+
+import kotlin.random.Random
+
+/**
+ * Pure, bounded Ludo AI move selector.
+ * Uses only public game state and the rules engine's legal moves;
+ * never alters dice odds or bypasses move validation.
+ */
+object LudoAi {
+
+  fun chooseMoveSafe(
+    state: LudoGameState,
+    difficulty: LudoDifficulty = state.aiDifficulty,
+    random: Random = Random.Default,
+  ): String? {
+    val die = state.currentDie ?: return null
+    val legal = LudoEngine.legalMoves(state, die)
+    if (legal.isEmpty()) return null
+    if (legal.size == 1) return legal.first()
+    return runCatching { chooseMove(state, die, legal, difficulty, random) }
+      .getOrElse { legal.first() }
+  }
+
+  internal fun chooseMove(
+    state: LudoGameState,
+    die: Int,
+    legal: List<String>,
+    difficulty: LudoDifficulty,
+    random: Random,
+  ): String {
+    val color = state.activePlayer.color
+    val tokenMap = state.tokens.associateBy { it.id }
+
+    return when (difficulty) {
+      LudoDifficulty.EASY -> {
+        // Light preference for finishing or entering; otherwise random legal move.
+        val finisher =
+          legal.firstOrNull { id ->
+            val t = tokenMap[id] ?: return@firstOrNull false
+            LudoEngine.computeDestination(color, t.position, die) is LudoPosition.Finished
+          }
+        if (finisher != null && random.nextFloat() < 0.7f) finisher
+        else legal[random.nextInt(legal.size)]
+      }
+
+      LudoDifficulty.NORMAL -> {
+        legal.maxByOrNull { id ->
+          val t = tokenMap[id] ?: return@maxByOrNull Int.MIN_VALUE
+          scoreMoveNormal(state, t, die) + random.nextInt(0, 4)
+        } ?: legal.first()
+      }
+
+      LudoDifficulty.HARD -> {
+        legal.maxByOrNull { id ->
+          val t = tokenMap[id] ?: return@maxByOrNull Int.MIN_VALUE
+          scoreMoveHard(state, t, die) + random.nextInt(0, 2)
+        } ?: legal.first()
+      }
+    }
+  }
+
+  private fun scoreMoveNormal(state: LudoGameState, token: LudoToken, die: Int): Int {
+    val color = token.owner
+    val dest = LudoEngine.computeDestination(color, token.position, die) ?: return -1000
+    var score = 0
+    if (dest is LudoPosition.Finished) score += 120
+    if (token.position is LudoPosition.Yard && dest is LudoPosition.Track) score += 55
+    if (dest is LudoPosition.HomeLane) score += 45 + dest.step * 6
+    if (dest is LudoPosition.Track) {
+      val globalDest = LudoEngine.globalTrackIndex(color, dest.progress)
+      if (isCaptureAt(state, color, globalDest)) score += 90
+      if (LudoEngine.isSafeGlobalCell(globalDest)) score += 35
+      score += dest.progress / 2
+    }
+    return score
+  }
+
+  private fun scoreMoveHard(state: LudoGameState, token: LudoToken, die: Int): Int {
+    val color = token.owner
+    val dest = LudoEngine.computeDestination(color, token.position, die) ?: return -1000
+    var score = scoreMoveNormal(state, token, die)
+
+    val fromDanger =
+      (token.position as? LudoPosition.Track)?.let { p ->
+        val g = LudoEngine.globalTrackIndex(color, p.progress)
+        !LudoEngine.isSafeGlobalCell(g) && opponentThreatCount(state, color, g) > 0
+      } ?: false
+    if (fromDanger) score += 40 // Reward escaping immediate capture threat.
+
+    if (dest is LudoPosition.Track) {
+      val globalDest = LudoEngine.globalTrackIndex(color, dest.progress)
+      val alliesAlreadyHere =
+        state.tokens.count {
+          it.id != token.id &&
+            it.owner == color &&
+            it.position is LudoPosition.Track &&
+            LudoEngine.globalTrackIndex(color, it.position.progress) == globalDest
+        }
+      if (alliesAlreadyHere >= 1) {
+        score += 32 // Forming a blockade protects both tokens and slows opponents.
+      }
+      if (!LudoEngine.isSafeGlobalCell(globalDest) && alliesAlreadyHere == 0) {
+        val threats = opponentThreatCount(state, color, globalDest)
+        score -= threats * 28 // Penalize exposing a single token within 1..6 of opponents.
+      }
+      // Bonus for staying in front of opponent entry cells less often when alone.
+      if (alliesAlreadyHere == 0 && LudoEngine.START_CELLS.any { it != color.startIndex && it == globalDest }) {
+        score += 10
+      }
+    }
+
+    // Avoid breaking an existing blockade unnecessarily if exposed.
+    if (token.position is LudoPosition.Track) {
+      val fromGlobal = LudoEngine.globalTrackIndex(color, token.position.progress)
+      val alliesLeftBehind =
+        state.tokens.count {
+          it.id != token.id &&
+            it.owner == color &&
+            it.position is LudoPosition.Track &&
+            LudoEngine.globalTrackIndex(color, it.position.progress) == fromGlobal
+        }
+      if (alliesLeftBehind == 1 && !LudoEngine.isSafeGlobalCell(fromGlobal) && opponentThreatCount(state, color, fromGlobal) > 0) {
+        score -= 22
+      }
+    }
+
+    return score
+  }
+
+  private fun isCaptureAt(state: LudoGameState, color: LudoColor, globalCell: Int): Boolean {
+    if (LudoEngine.isSafeGlobalCell(globalCell)) return false
+    val opponents =
+      state.tokens.count {
+        it.owner != color &&
+          it.position is LudoPosition.Track &&
+          LudoEngine.globalTrackIndex(it.owner, it.position.progress) == globalCell
+      }
+    return opponents == 1
+  }
+
+  private fun opponentThreatCount(state: LudoGameState, color: LudoColor, globalCell: Int): Int {
+    return state.tokens.count { opp ->
+      if (opp.owner == color) return@count false
+      val p = opp.position as? LudoPosition.Track ?: return@count false
+      val oppGlobal = LudoEngine.globalTrackIndex(opp.owner, p.progress)
+      val dist = ((globalCell - oppGlobal) + LudoGameState.TRACK_SIZE) % LudoGameState.TRACK_SIZE
+      dist in 1..6 && p.progress + dist <= LudoGameState.MAX_TRACK_PROGRESS
+    }
+  }
+}
