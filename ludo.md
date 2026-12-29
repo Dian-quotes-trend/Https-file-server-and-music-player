@@ -2,7 +2,7 @@
 
 > **Purpose:** Add a complete, polished Ludo game to the existing **Games** tab alongside the existing Chess game. This is an implementation contract for Google AI Studio or another coding agent working in this repository.
 >
-> **Scope:** Implement Ludo for **2, 3, or 4 local players** on the same device, with complete turn-based rules, a responsive board, sound effects, accessible controls, and reliable game-state handling.
+> **Scope:** Implement Ludo for **2, 3, or 4 players**, supporting local human pass-and-play and games against computer-controlled opponents. Include complete turn-based rules, a responsive board, sound effects, accessible controls, and reliable game-state handling.
 >
 > **Important:** Chess already exists. Preserve it and its current behavior. Add Ludo as a separate game entry and screen; do not replace, rewrite, or visually break Chess.
 
@@ -11,7 +11,7 @@
 ## 1. Product requirements
 
 1. Add a **Ludo** game card/entry in the existing Games tab, next to the existing Chess entry.
-2. Support 2, 3, and 4 human players in local pass-and-play mode on one device.
+2. Support 2, 3, and 4 total players in either local human pass-and-play mode or computer mode. Allow mixed human/computer matches, including one human playing against computer opponents.
 3. Each player controls four tokens. Use the four standard colors: Red, Green, Yellow, and Blue.
 4. Provide a complete Ludo board, animated dice, selectable tokens, turn indicator, player status, move feedback, sound effects, rules/help, pause/resume where appropriate, and a new-game flow.
 5. Work offline after the app is installed. Do not require a remote server, account, network connection, or third-party game service.
@@ -53,8 +53,13 @@ For fewer than four players, use the standard opposite-corner layout for two pla
 - Provide a clear ready/start action.
 - Optionally allow the first player to be selected by an initial roll: each participant rolls once, highest result starts, ties are rerolled among tied players. If this setup flow is omitted, start with the first active seat and document that choice.
 - The turn order follows the board's clockwise player order, skipping inactive seats.
-- This is local hot-seat play: show a brief hand-over/privacy prompt between players, but do not hide or reset the board state.
-- No online multiplayer, matchmaking, chat, accounts, or remote synchronization is required for this release.
+- This is local hot-seat play: show a brief hand-over/privacy prompt between human players, but do not hide or reset the board state.
+- **Computer mode is required.** At setup, let the user choose the number of total seats (2, 3, or 4) and assign each active seat as either **Human** or **Computer**. Require at least one human player. Provide a one-tap preset such as **Play vs Computer** (one human plus one computer) and allow any remaining seats to be configured individually.
+- Computer seats use the same four colors, token rules, dice, turn order, legal-move generator, and win conditions as human seats. Do not give the computer extra rolls, hidden information, loaded dice, or rule exceptions.
+- Provide selectable AI difficulty: **Easy**, **Normal**, and **Hard**. Difficulty changes move selection only, never dice probabilities or game rules. Easy should choose a valid move with simple/randomized preferences; Normal should prioritize captures, safe squares, entering tokens, progress toward home, and finishing tokens; Hard should evaluate a short list of candidate moves using those priorities, opponent threats, blockade opportunities, and exposure risk. Keep decision time bounded and responsive on low-end devices.
+- Computer turns must run automatically after the previous move/animation completes. Show a clear “Computer thinking…” indicator and disable human input until the AI has selected and committed a legal move. The AI must call the same rules engine and submit a legal action through the same validated state transition used by human moves.
+- Add a small, natural delay before the computer moves so its action is understandable, but do not stall indefinitely. If the AI decision fails or times out, select a fallback from the already calculated legal actions; never skip a turn or invent an illegal move.
+- Support a human-vs-computer match, human-vs-human, and mixed human/computer matches. Do not require online multiplayer, matchmaking, chat, accounts, or remote synchronization.
 
 ## 4. Board and token model
 
@@ -167,6 +172,8 @@ Suggested state fields:
 - move history / event log
 - winner and optional finishing order
 - sound enabled flag
+- per-player controller type (`human` or `computer`) and selected AI difficulty
+- AI decision metadata only if needed for debugging; never persist hidden or unvalidated actions
 - phase and timestamps if needed for persistence
 
 ### State transition requirements
@@ -183,6 +190,10 @@ Suggested state fields:
 10. Disable all gameplay input while the state is in an incompatible phase.
 11. Provide undo only if it can restore the complete previous state, including dice, turn, token positions, capture, consecutive six count, and move history. If undo is not implemented, do not show a nonfunctional undo button.
 12. A restart must create a clean new game and ask for confirmation if a game is already in progress.
+13. When the active seat is computer-controlled, trigger the AI turn automatically after the game enters `waitingForRoll`; the AI must use the same dice-roll/state-machine pathway as a human. It must not call UI-only shortcuts to move tokens.
+14. AI move selection receives only public game state and the active player's legal actions. Validate the chosen action again immediately before applying it.
+15. Cancel or invalidate pending AI work when a match is restarted, restored, paused, or ended. Use a game/turn identifier to reject stale asynchronous AI results.
+16. Never block the Android main/UI thread while the AI evaluates moves. Keep evaluation deterministic under tests by injecting random seeds and a controllable scheduler.
 
 The rules engine should be pure/testable where practical. Keep random dice generation, persistence, sound playback, and rendering outside the core move-validation functions.
 
@@ -239,6 +250,9 @@ Sound requirements:
 - Player count selector: 2 / 3 / 4.
 - Player name fields with defaults.
 - Display assigned colors and seat order.
+- For each seat, provide a Human/Computer selector. Require at least one human seat.
+- Provide Easy / Normal / Hard difficulty when one or more computer seats are selected; show a short explanation of the selected level.
+- Include a quick-start “Play vs Computer” preset.
 - Start Game button.
 - Rules/help link or expandable section.
 - Sound preference control.
@@ -246,6 +260,7 @@ Sound requirements:
 ### Gameplay screen
 
 - Header: game title, active player/color, turn number if useful, sound toggle, pause/menu.
+- For computer turns, show a distinct but unobtrusive “Computer thinking…” status and identify which seat is controlled by the computer. Do not show this state on human turns.
 - Board: square, centered, crisp, legible, and scaled to available screen width. Preserve a 1:1 board aspect ratio.
 - Place the four bases in their correct corners, with a visually clear 52-cell outer path, colored home lanes, safe stars, and central home.
 - Token shapes must be distinguishable even without color (number, letter, or subtle pattern).
@@ -326,6 +341,13 @@ Add automated tests using the repository's existing test framework. Keep the rul
 - Once a winner exists, no additional roll or move can be committed.
 - Random generator can be replaced by deterministic test rolls.
 - Invalid player, token, phase, and stale-action inputs are rejected.
+- Computer mode can start with one human and one computer, and supports mixed 2-, 3-, and 4-seat configurations.
+- Computer players only choose from legal actions and never move another player's token.
+- Easy, Normal, and Hard all obey identical rules and use fair dice.
+- AI prefers finishing a token when possible and can identify legal captures, safe moves, and blockade risks according to its difficulty.
+- AI fallback handles evaluation timeout/error without hanging or skipping a turn.
+- Stale AI results are ignored after pause, restart, restore, or game over.
+- AI evaluation does not block the UI thread.
 
 ### UI / lifecycle / audio tests
 
@@ -340,6 +362,8 @@ Add automated tests using the repository's existing test framework. Keep the rul
 - App background/foreground and screen recreation preserve the committed state.
 - Board fits narrow portrait and landscape layouts without clipping.
 - Screen-reader labels identify the die, tokens, players, and controls.
+- Human-vs-computer and mixed matches correctly alternate between human input and automatic computer turns.
+- The computer-thinking indicator appears only during AI turns and disappears after the move resolves.
 
 ### Manual acceptance test
 
@@ -350,10 +374,12 @@ Add automated tests using the repository's existing test framework. Keep the rul
 5. Verify six grants an extra roll and the third consecutive six ends the turn as specified.
 6. Verify an exact roll is required to finish.
 7. Repeat setup for 3 and 4 players and confirm turn order skips unused seats.
-8. Toggle sound off and on; verify each sound event and silent fallback.
-9. Background and reopen the app during a match; confirm state restoration.
-10. Finish a game and verify the winner screen, Play Again, and Back to Games.
-11. Reopen Chess and confirm it remains intact.
+8. Start a human-vs-computer game at each AI difficulty; verify the computer rolls and moves automatically, legally, and without blocking the UI.
+9. Start a mixed match with at least two human/computer seats and verify the correct controller acts on every turn.
+10. Toggle sound off and on; verify each sound event and silent fallback.
+11. Background and reopen the app during a match; confirm state restoration, including computer seat configuration.
+12. Finish a game and verify the winner screen, Play Again, and Back to Games.
+13. Reopen Chess and confirm it remains intact.
 
 ## 14. Implementation sequence
 
@@ -368,9 +394,11 @@ Implement in small, reviewable phases:
 - Implement player setup, 52-cell track mapping, home lanes, legal move generation, dice/turn state machine, captures, safe cells, blockades, six rules, and victory.
 - Add deterministic unit tests before UI work.
 
-**Phase C — Board and gameplay UI**
+**Phase C — Board, gameplay UI, and computer opponents**
 - Implement board rendering and touch selection.
 - Add legal-move highlights, dice, turn/player indicators, contextual feedback, and responsive layout.
+- Implement Easy / Normal / Hard AI decision policies using the same legal-action model and state transition as human players.
+- Add automatic computer turns, bounded evaluation, fallback handling, and stale-result cancellation.
 - Integrate as a new Games entry without changing Chess.
 
 **Phase D — Sound and persistence**
@@ -388,7 +416,7 @@ Implement in small, reviewable phases:
 
 - Do not rewrite or remove Chess.
 - Do not replace the Games tab or create duplicate game navigation.
-- Do not add online multiplayer, remote game servers, accounts, chat, ads, or in-app purchases.
+- Do not add online multiplayer, remote game servers, accounts, chat, ads, or in-app purchases. Computer opponents must run locally on-device.
 - Do not download assets at runtime.
 - Do not add unnecessary permissions.
 - Do not alter WhatsApp/Baileys code, authentication, services, SSE, proxy, or storage.
@@ -399,4 +427,4 @@ Implement in small, reviewable phases:
 
 ## Definition of done
 
-Ludo is successfully integrated when a user can open it from the existing Games tab, configure 2–4 local players, play a complete rule-correct match with all 16 possible tokens, hear and control sound effects, leave and resume safely, and finish with a clear winner screen—while the existing Chess game and all unrelated LAN FileBox features continue working.
+Ludo is successfully integrated when a user can open it from the existing Games tab, configure 2–4 human and/or computer-controlled players (with at least one human), play a complete rule-correct match with all 16 possible tokens, choose an AI difficulty, hear and control sound effects, leave and resume safely, and finish with a clear winner screen—while the existing Chess game and all unrelated LAN FileBox features continue working.
