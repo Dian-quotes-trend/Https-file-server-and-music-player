@@ -605,20 +605,27 @@ fun LudoPlayerCornerPanel(
             testTag = "ludo_die_face_${cornerColor.id}",
             contentDescOverride = dieA11yLabel,
           )
-          Text(
-            text =
-              when {
-                isRollingThisPlayer -> "ROLLING"
-                rollEnabled -> "ROLL"
-                isActive && phase == LudoPhase.AWAITING_TOKEN_SELECTION -> "MOVE"
-                else -> "DICE"
-              },
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.ExtraBold,
-            color = if (rollEnabled) tokens.highlightBlue else tokens.secondaryText,
-            maxLines = 1,
-            modifier = Modifier.testTag("ludo_roll_label_${cornerColor.id}"),
-          )
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = if (rollEnabled) tokens.primaryBlue else tokens.secondaryBg,
+            border = if (rollEnabled) null else BorderStroke(1.dp, tokens.border),
+          ) {
+            Text(
+              text =
+                when {
+                  isRollingThisPlayer -> "ROLLING"
+                  rollEnabled -> "ROLL"
+                  isActive && phase == LudoPhase.AWAITING_TOKEN_SELECTION -> "MOVE"
+                  else -> "DICE"
+                },
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.ExtraBold,
+              color = if (rollEnabled) Color.White else tokens.secondaryText,
+              maxLines = 1,
+              modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                .testTag("ludo_roll_label_${cornerColor.id}"),
+            )
+          }
         }
       }
 
