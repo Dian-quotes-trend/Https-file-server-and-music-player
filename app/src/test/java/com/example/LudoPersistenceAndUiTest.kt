@@ -122,6 +122,11 @@ class LudoPersistenceAndUiTest {
     composeRule.onNodeWithTag("ludo_player_panel_yellow").assertIsDisplayed()
     composeRule.onNodeWithTag("ludo_die_face_red").assertIsDisplayed()
     composeRule.onNodeWithTag("ludo_die_face_yellow").assertIsDisplayed()
+    // Each die has a visible action/state label; only the active player's label says ROLL.
+    composeRule.onNodeWithTag("ludo_roll_label_red").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_roll_label_green").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_roll_label_blue").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_roll_label_yellow").assertIsDisplayed()
     // Only active player's (Red) roll control is enabled; others stay visible but disabled.
     composeRule.onNodeWithTag("ludo_roll_btn_red").assertIsDisplayed().assertIsEnabled()
     composeRule.onNodeWithTag("ludo_roll_btn_green").assertIsDisplayed().assertIsNotEnabled()
