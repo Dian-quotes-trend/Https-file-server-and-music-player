@@ -571,10 +571,12 @@ fun LudoPlayerCornerPanel(
       }
 
       val diceControl: @Composable () -> Unit = {
-        Box(
-          contentAlignment = Alignment.Center,
+        // Keep the die and its action together as one generous, accessible hit target.
+        // The explicit ROLL label removes the ambiguity of a die that only works when tapped.
+        Column(
           modifier =
-            Modifier.size(maxOf(48.dp, dieSize + 4.dp))
+            Modifier.width(if (compact) 54.dp else 60.dp)
+              .height(if (compact) 62.dp else 68.dp)
               .testTag("ludo_roll_btn_${cornerColor.id}")
               .semantics {
                 contentDescription = dieA11yLabel
@@ -586,6 +588,8 @@ fun LudoPlayerCornerPanel(
                 onClickLabel = "Roll ${cornerColor.displayName.lowercase()} player's dice",
                 onClick = onRoll,
               ),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.Center,
         ) {
           LudoDieFace(
             value = dieValue,
@@ -596,11 +600,25 @@ fun LudoPlayerCornerPanel(
                 isActive && isOccupied -> pColor
                 else -> tokens.border
               },
-            size = dieSize,
+            size = if (compact) 40.dp else 44.dp,
             rollSequence = rollSequence,
             isActiveHighlight = rollEnabled || (isActive && isOccupied && isRollingThisPlayer),
             testTag = "ludo_die_face_${cornerColor.id}",
             contentDescOverride = dieA11yLabel,
+          )
+          Text(
+            text =
+              when {
+                isRollingThisPlayer -> "ROLLING"
+                rollEnabled -> "ROLL"
+                isActive && phase == LudoPhase.AWAITING_TOKEN_SELECTION -> "MOVE"
+                else -> "DICE"
+              },
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.ExtraBold,
+            color = if (rollEnabled) tokens.highlightBlue else tokens.secondaryText,
+            maxLines = 1,
+            modifier = Modifier.testTag("ludo_roll_label_${cornerColor.id}"),
           )
         }
       }
