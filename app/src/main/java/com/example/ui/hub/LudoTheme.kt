@@ -71,6 +71,14 @@ data class LudoThemeTokens(
       LudoColor.BLUE -> bluePlayer
     }
 
+  fun playerPale(color: LudoColor): Color =
+    when (color) {
+      LudoColor.RED -> Color(0xFFFDE8EA)
+      LudoColor.GREEN -> Color(0xFFE2F7EB)
+      LudoColor.YELLOW -> Color(0xFFFEF6DC)
+      LudoColor.BLUE -> Color(0xFFE5F0FE)
+    }
+
   fun onPlayerColor(color: LudoColor): Color =
     if (color == LudoColor.YELLOW) Color(0xFF111827) else Color.White
 }
