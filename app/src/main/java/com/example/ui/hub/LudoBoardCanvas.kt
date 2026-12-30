@@ -252,20 +252,39 @@ fun LudoBoardCanvas(
       val ox = geom.ox
       val oy = geom.oy
 
-      // Subtle recessed outer frame shadow for tabletop depth
+      // Premium tabletop construction: soft contact shadow, stone-colour rim,
+      // fine lower-right bevel, then a warm ivory playing surface.
       drawRoundRect(
-        color = Color.Black.copy(alpha = 0.28f),
-        topLeft = Offset(ox - 1f, oy + 2f),
-        size = Size(boardDim + 2f, boardDim + 2f),
-        cornerRadius = CornerRadius(cell * 0.48f, cell * 0.48f),
+        color = tokens.boardRimShadow.copy(alpha = 0.72f),
+        topLeft = Offset(ox + cell * 0.035f, oy + cell * 0.12f),
+        size = Size(boardDim - cell * 0.01f, boardDim - cell * 0.01f),
+        cornerRadius = CornerRadius(cell * 0.46f, cell * 0.46f),
       )
-
-      // Crisp off-white playing field inside navy bezel
       drawRoundRect(
-        color = tokens.boardSurface,
+        brush = androidx.compose.ui.graphics.Brush.linearGradient(
+          colors = listOf(Color.White, tokens.boardRim, tokens.boardRimShadow.copy(alpha = 0.72f)),
+          start = Offset(ox, oy),
+          end = Offset(ox + boardDim, oy + boardDim),
+        ),
         topLeft = Offset(ox, oy),
         size = Size(boardDim, boardDim),
-        cornerRadius = CornerRadius(cell * 0.45f, cell * 0.45f),
+        cornerRadius = CornerRadius(cell * 0.46f, cell * 0.46f),
+      )
+      drawRoundRect(
+        color = tokens.boardTrackEdge.copy(alpha = 0.9f),
+        topLeft = Offset(ox + cell * 0.075f, oy + cell * 0.075f),
+        size = Size(boardDim - cell * 0.15f, boardDim - cell * 0.15f),
+        cornerRadius = CornerRadius(cell * 0.38f, cell * 0.38f),
+      )
+      drawRoundRect(
+        brush = androidx.compose.ui.graphics.Brush.linearGradient(
+          colors = listOf(Color(0xFFFFFDF7), tokens.boardSurface, Color(0xFFECE8DE)),
+          start = Offset(ox + cell * 0.1f, oy + cell * 0.1f),
+          end = Offset(ox + boardDim - cell * 0.1f, oy + boardDim - cell * 0.1f),
+        ),
+        topLeft = Offset(ox + cell * 0.11f, oy + cell * 0.11f),
+        size = Size(boardDim - cell * 0.22f, boardDim - cell * 0.22f),
+        cornerRadius = CornerRadius(cell * 0.34f, cell * 0.34f),
       )
 
       // Four 6x6 corner yards
@@ -278,32 +297,41 @@ fun LudoBoardCanvas(
       LudoEngine.TRACK_COORDS.forEachIndexed { globalIdx, coord ->
         val startOwner = LudoColor.entries.firstOrNull { it.startIndex == globalIdx }
         val isStarSafe = globalIdx in LudoEngine.STAR_SAFE_CELLS
-        val fill =
-          when {
-            startOwner != null -> Color(startOwner.tintHex)
-            isStarSafe -> tokens.boardSafeCellTint
-            else -> tokens.boardSurface
-          }
+        val fill = if (isStarSafe) tokens.boardSafeCellTint else tokens.boardTrackTile
         val left = ox + coord.col * cell
         val top = oy + coord.row * cell
-        // Slightly inset tiles create crisp separation without changing logical cell geometry.
-        val tileInset = cell * 0.035f
+        // Every tile has a tiny lower-right side wall and a bright upper face.
+        val tileInset = cell * 0.055f
+        val tileSize = Size(cell - tileInset * 2f, cell - tileInset * 2f)
+        val tileTopLeft = Offset(left + tileInset, top + tileInset)
         drawRoundRect(
-          brush = androidx.compose.ui.graphics.Brush.linearGradient(
-            colors = listOf(fill, fill.copy(alpha = 0.90f)),
-            start = Offset(left, top),
-            end = Offset(left + cell, top + cell),
-          ),
-          topLeft = Offset(left + tileInset, top + tileInset),
-          size = Size(cell - tileInset * 2f, cell - tileInset * 2f),
+          color = tokens.boardTrackShadow.copy(alpha = 0.55f),
+          topLeft = Offset(tileTopLeft.x + cell * 0.025f, tileTopLeft.y + cell * 0.045f),
+          size = tileSize,
           cornerRadius = CornerRadius(cell * 0.10f, cell * 0.10f),
         )
         drawRoundRect(
-          color = tokens.boardGridLine.copy(alpha = 0.88f),
-          topLeft = Offset(left + tileInset, top + tileInset),
-          size = Size(cell - tileInset * 2f, cell - tileInset * 2f),
+          color = tokens.boardTrackEdge,
+          topLeft = tileTopLeft,
+          size = tileSize,
           cornerRadius = CornerRadius(cell * 0.10f, cell * 0.10f),
-          style = Stroke(width = 1.15f),
+        )
+        drawRoundRect(
+          brush = androidx.compose.ui.graphics.Brush.linearGradient(
+            colors = listOf(Color.White, fill, Color(0xFFF0EDE5)),
+            start = Offset(left, top),
+            end = Offset(left + cell, top + cell),
+          ),
+          topLeft = Offset(tileTopLeft.x, tileTopLeft.y - cell * 0.018f),
+          size = Size(tileSize.width - cell * 0.015f, tileSize.height - cell * 0.015f),
+          cornerRadius = CornerRadius(cell * 0.095f, cell * 0.095f),
+        )
+        drawRoundRect(
+          color = Color.White.copy(alpha = 0.82f),
+          topLeft = Offset(tileTopLeft.x + cell * 0.035f, tileTopLeft.y + cell * 0.035f),
+          size = Size(tileSize.width - cell * 0.07f, tileSize.height - cell * 0.07f),
+          cornerRadius = CornerRadius(cell * 0.075f, cell * 0.075f),
+          style = Stroke(width = (cell * 0.018f).coerceAtLeast(0.7f)),
         )
         if (startOwner != null) {
           val cx = left + cell / 2f
@@ -331,12 +359,25 @@ fun LudoBoardCanvas(
           val c = LudoEngine.homeLaneCoord(color, step)
           val left = ox + c.col * cell
           val top = oy + c.row * cell
-          drawRect(color = laneColor.copy(alpha = 0.88f), topLeft = Offset(left, top), size = Size(cell, cell))
-          drawRect(color = Color.White.copy(alpha = 0.72f), topLeft = Offset(left, top), size = Size(cell, cell), style = Stroke(width = 1.2f))
-          // Subtle inner progress pip so lanes remain readable on any display
+          drawRoundRect(
+            color = tokens.boardTrackShadow.copy(alpha = 0.42f),
+            topLeft = Offset(left + cell * 0.045f, top + cell * 0.065f),
+            size = Size(cell * 0.91f, cell * 0.91f),
+            cornerRadius = CornerRadius(cell * 0.08f, cell * 0.08f),
+          )
+          drawRoundRect(
+            color = laneColor.copy(alpha = 0.20f),
+            topLeft = Offset(left + cell * 0.035f, top + cell * 0.035f),
+            size = Size(cell * 0.93f, cell * 0.93f),
+            cornerRadius = CornerRadius(cell * 0.08f, cell * 0.08f),
+          )
           drawCircle(
-            color = Color.White.copy(alpha = 0.32f),
-            radius = cell * 0.11f,
+            brush = androidx.compose.ui.graphics.Brush.radialGradient(
+              colors = listOf(Color.White, laneColor, Color(color.darkHex)),
+              center = Offset(left + cell * 0.43f, top + cell * 0.42f),
+              radius = cell * 0.31f,
+            ),
+            radius = cell * 0.19f,
             center = Offset(left + cell / 2f, top + cell / 2f),
           )
         }
@@ -500,26 +541,29 @@ private fun DrawScope.drawYard(
     val sc = LudoEngine.yardCoord(color, slot)
     val cx = ox + (sc.col + 0.5f) * cell
     val cy = oy + (sc.row + 0.5f) * cell
-    val socketRadius = cell * 0.39f
-    drawCircle(
-      color = dark.copy(alpha = 0.16f),
-      radius = socketRadius,
-      center = Offset(cx, cy + cell * 0.035f),
-    )
+    val socketRadius = cell * 0.69f
+    // Broad recessed socket ring (token footprint remains substantially smaller).
+    drawCircle(color = dark.copy(alpha = 0.20f), radius = socketRadius, center = Offset(cx + cell * 0.025f, cy + cell * 0.055f))
     drawCircle(
       brush = androidx.compose.ui.graphics.Brush.radialGradient(
-        colors = listOf(Color.White, Color(0xFFE2E8F0), fill.copy(alpha = 0.18f)),
-        center = Offset(cx - cell * 0.10f, cy - cell * 0.10f),
-        radius = socketRadius * 1.7f,
+        colors = listOf(Color.White, Color(0xFFE8E4DA), fill.copy(alpha = 0.24f)),
+        center = Offset(cx - cell * 0.20f, cy - cell * 0.22f),
+        radius = socketRadius * 1.65f,
       ),
       radius = socketRadius,
       center = Offset(cx, cy),
     )
     drawCircle(
-      color = dark.copy(alpha = 0.48f),
-      radius = socketRadius,
+      color = dark.copy(alpha = 0.34f),
+      radius = socketRadius * 0.91f,
       center = Offset(cx, cy),
       style = Stroke(width = (cell * 0.045f).coerceAtLeast(1.1f)),
+    )
+    drawCircle(
+      color = Color.White.copy(alpha = 0.58f),
+      radius = socketRadius * 0.78f,
+      center = Offset(cx - cell * 0.045f, cy - cell * 0.045f),
+      style = Stroke(width = (cell * 0.025f).coerceAtLeast(0.8f)),
     )
   }
 }
@@ -665,33 +709,41 @@ private fun DrawScope.drawToken(
     )
   }
 
-  // Grounded drop shadow for subtle depth
+  // Contact shadow and dark moulded side wall, both offset to lower-right.
   drawCircle(
-    color = Color.Black.copy(alpha = 0.36f),
-    radius = r * 1.04f,
-    center = Offset(cx + r * 0.04f, cy + r * 0.18f),
+    color = Color.Black.copy(alpha = if (item.isPressed) 0.42f else 0.32f),
+    radius = r * 1.03f,
+    center = Offset(cx + r * 0.12f, cy + r * 0.23f),
   )
-  // Crisp white outer bevel ring
-  drawCircle(color = Color.White, radius = r, center = item.center)
-  // Tactile radial-shaded color dome
+  drawCircle(color = rim, radius = r * 0.98f, center = Offset(cx + r * 0.035f, cy + r * 0.075f))
+  drawCircle(color = Color.White.copy(alpha = 0.94f), radius = r * 0.94f, center = Offset(cx - r * 0.015f, cy - r * 0.025f))
+  // Glossy moulded top face with upper-left key-light reflection.
   drawCircle(
-    brush =
-      androidx.compose.ui.graphics.Brush.radialGradient(
-        colors = listOf(Color.White.copy(alpha = 0.38f), fill, rim),
-        center = Offset(cx - r * 0.24f, cy - r * 0.28f),
-        radius = r * 1.25f,
-      ),
-    radius = r * 0.84f,
-    center = item.center,
+    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+      colors = listOf(Color.White.copy(alpha = 0.50f), fill, rim),
+      center = Offset(cx - r * 0.34f, cy - r * 0.38f),
+      radius = r * 1.42f,
+    ),
+    radius = r * 0.86f,
+    center = Offset(cx - r * 0.015f, cy - r * 0.035f),
   )
-  // Subtle top specular dot for polished physical piece look
   drawCircle(
-    color = Color.White.copy(alpha = 0.28f),
-    radius = r * 0.34f,
-    center = Offset(cx - r * 0.20f, cy - r * 0.26f),
+    color = Color.White.copy(alpha = 0.30f),
+    radius = r * 0.23f,
+    center = Offset(cx - r * 0.28f, cy - r * 0.36f),
   )
-  // Contrast rim stroke
-  drawCircle(color = rim, radius = r * 0.84f, center = item.center, style = Stroke(width = 1.6f))
+  // Small raised centre boss gives each piece a physical, recognisable mould.
+  drawCircle(color = rim.copy(alpha = 0.62f), radius = r * 0.25f, center = Offset(cx + r * 0.015f, cy + r * 0.025f))
+  drawCircle(
+    brush = androidx.compose.ui.graphics.Brush.radialGradient(
+      colors = listOf(Color.White.copy(alpha = 0.72f), fill, rim.copy(alpha = 0.72f)),
+      center = Offset(cx - r * 0.08f, cy - r * 0.10f),
+      radius = r * 0.34f,
+    ),
+    radius = r * 0.20f,
+    center = Offset(cx - r * 0.005f, cy - r * 0.005f),
+  )
+  drawCircle(color = rim.copy(alpha = 0.72f), radius = r * 0.86f, center = item.center, style = Stroke(width = (r * 0.045f).coerceAtLeast(0.8f)))
 
   // Accessible numeric identity ("1".."4") so tokens never rely on color alone
   labelPaint.textSize = (r * 1.05f).coerceAtLeast(10f)
