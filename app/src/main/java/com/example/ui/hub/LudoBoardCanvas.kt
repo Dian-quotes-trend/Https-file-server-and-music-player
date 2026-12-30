@@ -814,7 +814,7 @@ private fun computeRenderedTokens(
           RenderedTokenPos(
             token = t,
             center = baseCenter,
-            radius = cell * if (isYard) 0.35f else 0.40f,
+            radius = cell * (if (isYard) 0.35f else 0.40f),
             isLegal = t.id in legalSet,
             isPressed = t.id == pressedTokenId,
             isReturningHome = false,
