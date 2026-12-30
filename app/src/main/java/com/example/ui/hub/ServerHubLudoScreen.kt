@@ -336,12 +336,27 @@ private fun ServerHubLudoScreenContent(
       }
 
     scope.launch {
-      val stepDelay = (tokens.tokenStepBaseMs / path.size.coerceAtLeast(1)).coerceIn(38L, 85L)
+      // Animate continuously between adjacent cell centres. The old implementation
+      // jumped directly to each square and waited only 38–85 ms, which looked like
+      // teleporting rather than a physical token moving around the board.
+      val framesPerCell = 12
+      val frameDelayMs = 16L
+      val first = path.first()
+      animatingCoord = Offset(first.col + 0.5f, first.row + 0.5f)
       path.drop(1).forEach { coord ->
         if (actionGeneration != gen) return@launch
-        animatingCoord = Offset(coord.col + 0.5f, coord.row + 0.5f)
+        val from = animatingCoord ?: Offset(first.col + 0.5f, first.row + 0.5f)
+        val to = Offset(coord.col + 0.5f, coord.row + 0.5f)
         soundEngine.play(LudoSoundEvent.TOKEN_STEP)
-        delay(stepDelay)
+        for (frame in 1..framesPerCell) {
+          if (actionGeneration != gen) return@launch
+          val fraction = frame / framesPerCell.toFloat()
+          animatingCoord = Offset(
+            from.x + (to.x - from.x) * fraction,
+            from.y + (to.y - from.y) * fraction,
+          )
+          delay(frameDelayMs)
+        }
       }
       if (actionGeneration != gen) return@launch
       animatingTokenId = null
