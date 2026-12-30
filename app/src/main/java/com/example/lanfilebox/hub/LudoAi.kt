@@ -72,7 +72,7 @@ object LudoAi {
     if (legal.isEmpty()) return null
     if (legal.size == 1) return legal.first()
     return runCatching { chooseMove(state, die, legal, difficulty, random) }
-      .getOrElse { legal.first() }
+      .getOrElse { legal[random.nextInt(legal.size)] }
   }
 
   internal fun chooseMove(
@@ -87,14 +87,18 @@ object LudoAi {
 
     return when (difficulty) {
       LudoDifficulty.EASY -> {
-        // Light preference for finishing or entering; otherwise random legal move.
-        val finisher =
-          legal.firstOrNull { id ->
-            val t = tokenMap[id] ?: return@firstOrNull false
+        // Light preference for finishing, but randomize across every legal finisher.
+        // Never let list order permanently privilege the first token ID.
+        val finishers =
+          legal.filter { id ->
+            val t = tokenMap[id] ?: return@filter false
             LudoEngine.computeDestination(color, t.position, die) is LudoPosition.Finished
           }
-        if (finisher != null && random.nextFloat() < 0.7f) finisher
-        else legal[random.nextInt(legal.size)]
+        if (finishers.isNotEmpty() && random.nextFloat() < 0.7f) {
+          finishers[random.nextInt(finishers.size)]
+        } else {
+          legal[random.nextInt(legal.size)]
+        }
       }
 
       LudoDifficulty.NORMAL -> {
