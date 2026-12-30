@@ -42,6 +42,7 @@ open class ChessGameManager {
   private var mode: WebChessMode = WebChessMode.AI
   private var playerColor: ChessColor = ChessColor.WHITE
   private var difficulty: ChessDifficulty = ChessDifficulty.MEDIUM
+  private var targetElo: Int = ChessDifficulty.MEDIUM.approxElo
   private var useOpeningBook: Boolean = true
   private var humanStyle: Boolean = true
   private var state: ChessState = ChessEngine.initialState()
@@ -85,6 +86,13 @@ open class ChessGameManager {
     val modeRaw = bodyParams["mode"] ?: queryParams["mode"]
     val colorRaw = bodyParams["playerColor"] ?: bodyParams["color"] ?: queryParams["playerColor"]
     val diffRaw = bodyParams["difficulty"] ?: queryParams["difficulty"]
+    val eloRaw =
+      bodyParams["targetElo"]
+        ?: bodyParams["aiElo"]
+        ?: bodyParams["elo"]
+        ?: queryParams["targetElo"]
+        ?: queryParams["aiElo"]
+        ?: queryParams["elo"]
     val bookRaw = bodyParams["useBook"] ?: queryParams["useBook"]
     val humanRaw = bodyParams["humanStyle"] ?: queryParams["humanStyle"]
     val customFen = bodyParams["fen"] ?: queryParams["fen"]
@@ -111,7 +119,14 @@ open class ChessGameManager {
             else -> ChessColor.WHITE
           }
       }
-      if (!diffRaw.isNullOrBlank()) difficulty = ChessDifficulty.fromId(diffRaw)
+      val parsedElo = eloRaw?.trim()?.toIntOrNull()
+      if (parsedElo != null) {
+        targetElo = parsedElo.coerceIn(ChessStrengthProfile.MIN_ELO, ChessStrengthProfile.MAX_ELO)
+        difficulty = ChessDifficulty.fromTargetElo(targetElo)
+      } else if (!diffRaw.isNullOrBlank()) {
+        difficulty = ChessDifficulty.fromId(diffRaw)
+        targetElo = difficulty.approxElo
+      }
       if (!bookRaw.isNullOrBlank()) useOpeningBook = bookRaw != "0" && bookRaw != "false"
       if (!humanRaw.isNullOrBlank()) humanStyle = humanRaw != "0" && humanRaw != "false"
 
@@ -131,10 +146,24 @@ open class ChessGameManager {
     bodyParams: Map<String, String> = emptyMap(),
   ): Pair<Int, String> {
     val diffRaw = bodyParams["difficulty"] ?: queryParams["difficulty"]
+    val eloRaw =
+      bodyParams["targetElo"]
+        ?: bodyParams["aiElo"]
+        ?: bodyParams["elo"]
+        ?: queryParams["targetElo"]
+        ?: queryParams["aiElo"]
+        ?: queryParams["elo"]
     val bookRaw = bodyParams["useBook"] ?: queryParams["useBook"]
     val humanRaw = bodyParams["humanStyle"] ?: queryParams["humanStyle"]
     synchronized(lock) {
-      if (!diffRaw.isNullOrBlank()) difficulty = ChessDifficulty.fromId(diffRaw)
+      val parsedElo = eloRaw?.trim()?.toIntOrNull()
+      if (parsedElo != null) {
+        targetElo = parsedElo.coerceIn(ChessStrengthProfile.MIN_ELO, ChessStrengthProfile.MAX_ELO)
+        difficulty = ChessDifficulty.fromTargetElo(targetElo)
+      } else if (!diffRaw.isNullOrBlank()) {
+        difficulty = ChessDifficulty.fromId(diffRaw)
+        targetElo = difficulty.approxElo
+      }
       if (!bookRaw.isNullOrBlank()) useOpeningBook = bookRaw != "0" && bookRaw != "false"
       if (!humanRaw.isNullOrBlank()) humanStyle = humanRaw != "0" && humanRaw != "false"
       version++
@@ -188,14 +217,22 @@ open class ChessGameManager {
     bodyParams: Map<String, String> = emptyMap(),
   ): Pair<Int, String> {
     val snapshot: ChessState
+    val snapshotFen: String
     val snapshotVersion: Long
-    val snapshotDifficulty: ChessDifficulty
+    val snapshotTargetElo: Int
     val snapshotMode: WebChessMode
     val snapshotUseBook: Boolean
     val snapshotHumanStyle: Boolean
 
     val bookOverride = bodyParams["useBook"] ?: queryParams["useBook"]
     val humanOverride = bodyParams["humanStyle"] ?: queryParams["humanStyle"]
+    val eloOverride =
+      (bodyParams["targetElo"]
+        ?: bodyParams["aiElo"]
+        ?: bodyParams["elo"]
+        ?: queryParams["targetElo"]
+        ?: queryParams["aiElo"]
+        ?: queryParams["elo"])?.trim()?.toIntOrNull()
     val expectedReqVersion = (bodyParams["version"] ?: queryParams["version"])?.trim()?.toLongOrNull()
 
     synchronized(lock) {
@@ -212,9 +249,14 @@ open class ChessGameManager {
       }
       if (!bookOverride.isNullOrBlank()) useOpeningBook = bookOverride != "0" && bookOverride != "false"
       if (!humanOverride.isNullOrBlank()) humanStyle = humanOverride != "0" && humanOverride != "false"
+      if (eloOverride != null) {
+        targetElo = eloOverride.coerceIn(ChessStrengthProfile.MIN_ELO, ChessStrengthProfile.MAX_ELO)
+        difficulty = ChessDifficulty.fromTargetElo(targetElo)
+      }
       snapshot = state
+      snapshotFen = ChessEngine.toFen(snapshot)
       snapshotVersion = version
-      snapshotDifficulty = difficulty
+      snapshotTargetElo = targetElo
       snapshotMode = mode
       snapshotUseBook = useOpeningBook
       snapshotHumanStyle = humanStyle
@@ -230,15 +272,25 @@ open class ChessGameManager {
     }
 
     try {
+      val searchStartMs = System.currentTimeMillis()
       val result =
         ChessEngine.searchBestMove(
           state = snapshot,
-          difficulty = snapshotDifficulty,
+          targetElo = snapshotTargetElo,
           allowBook = snapshotUseBook,
           humanStyle = snapshotHumanStyle,
+          isCancelled = {
+            synchronized(lock) {
+              version != snapshotVersion || mode != snapshotMode
+            }
+          },
         )
+      val searchElapsedMs = (System.currentTimeMillis() - searchStartMs).coerceAtLeast(0L)
+      val complexity = ChessThinkingPacer.classifyComplexity(snapshot, result)
+      val targetThinkMs = ChessThinkingPacer.sampleTargetDurationMs(complexity)
+      val pacingHintMs = ChessThinkingPacer.remainingDelayMs(targetThinkMs, searchElapsedMs)
       synchronized(lock) {
-        if (version != snapshotVersion || mode != snapshotMode) {
+        if (version != snapshotVersion || mode != snapshotMode || ChessEngine.toFen(state) != snapshotFen) {
           val obj = buildStateJsonLocked()
           obj.put("stale", true)
           return 200 to obj.toString()
@@ -262,6 +314,18 @@ open class ChessGameManager {
         obj.put("aiReason", result.reason)
         obj.put("aiDepth", result.depthReached)
         obj.put("isBook", result.isBook)
+        obj.put("aiComplexity", complexity.name.lowercase())
+        obj.put("aiTargetThinkMs", targetThinkMs)
+        obj.put("aiPacingHintMs", pacingHintMs)
+        result.diagnostics?.let { diag ->
+          val dObj = JSONObject()
+          dObj.put("targetElo", diag.targetElo)
+          dObj.put("depthReached", diag.depthReached)
+          dObj.put("nodesSearched", diag.nodesSearched)
+          dObj.put("elapsedMs", diag.elapsedMs)
+          dObj.put("cutoffReason", diag.cutoffReason)
+          obj.put("aiDiagnostics", dObj)
+        }
         return 200 to obj.toString()
       }
     } finally {
@@ -396,6 +460,9 @@ open class ChessGameManager {
     obj.put("mode", mode.id)
     obj.put("playerColor", if (playerColor == ChessColor.WHITE) "w" else "b")
     obj.put("difficulty", difficulty.id)
+    obj.put("targetElo", targetElo)
+    obj.put("targetEloBand", difficulty.label)
+    obj.put("targetEloIsEstimate", true)
     obj.put("useBook", useOpeningBook)
     obj.put("humanStyle", humanStyle)
     obj.put("fen", ChessEngine.toFen(cur))

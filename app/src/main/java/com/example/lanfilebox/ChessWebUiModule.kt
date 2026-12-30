@@ -506,6 +506,11 @@ object ChessWebUiModule {
                 <button type="button" class="btn btn-sm btn-slate" id="chessDiffHardBtn">Hard</button>
                 <button type="button" class="btn btn-sm btn-slate" id="chessDiffGrandmasterBtn">Grandmaster</button>
               </div>
+              <div class="chess-ctrl-lbl" style="margin-top:6px;">Target Strength (est., unverified): <span id="chessTargetEloLabel">~1200</span></div>
+              <div class="chess-btn-row">
+                <button type="button" class="btn btn-sm btn-slate" id="chessEloDownBtn">-50</button>
+                <button type="button" class="btn btn-sm btn-slate" id="chessEloUpBtn">+50</button>
+              </div>
               <div class="chess-ctrl-lbl" style="margin-top:6px;">Play As</div>
               <div class="chess-btn-row">
                 <button type="button" class="btn btn-sm btn-slate" id="chessColorWhiteBtn">White</button>
@@ -610,8 +615,34 @@ object ChessWebUiModule {
     humanStyle: true,
     thinkingPace: true,
     autoQueen: false,
-    autoFlip: true
+    autoFlip: true,
+    targetElo: 1200
   };
+
+  function chessClampElo(val) {
+    var n = parseInt(val, 10);
+    if (isNaN(n)) { return 1200; }
+    if (n < 300) { return 300; }
+    if (n > 2400) { return 2400; }
+    return Math.round(n / 50) * 50;
+  }
+
+  function chessDefaultEloForDiff(diff) {
+    if (diff === "beginner") { return 400; }
+    if (diff === "easy") { return 700; }
+    if (diff === "medium") { return 1200; }
+    if (diff === "hard") { return 1700; }
+    if (diff === "grandmaster") { return 2300; }
+    return 1200;
+  }
+
+  function chessBandForElo(elo) {
+    if (elo <= 550) { return "beginner"; }
+    if (elo <= 950) { return "easy"; }
+    if (elo <= 1450) { return "medium"; }
+    if (elo <= 1950) { return "hard"; }
+    return "grandmaster";
+  }
 
   function chessLoadPrefs() {
     try {
@@ -628,6 +659,7 @@ object ChessWebUiModule {
           if (typeof obj.thinkingPace === "boolean") { chessPrefs.thinkingPace = obj.thinkingPace; }
           if (typeof obj.autoQueen === "boolean") { chessPrefs.autoQueen = obj.autoQueen; }
           if (typeof obj.autoFlip === "boolean") { chessPrefs.autoFlip = obj.autoFlip; }
+          if (typeof obj.targetElo === "number") { chessPrefs.targetElo = chessClampElo(obj.targetElo); }
         }
       }
     } catch (e) {}
@@ -713,6 +745,12 @@ object ChessWebUiModule {
     chessSetBtnActive("chessDiffMediumBtn", data.difficulty === "medium");
     chessSetBtnActive("chessDiffHardBtn", data.difficulty === "hard");
     chessSetBtnActive("chessDiffGrandmasterBtn", data.difficulty === "grandmaster");
+    var eloVal = (typeof data.targetElo === "number") ? chessClampElo(data.targetElo) : chessDefaultEloForDiff(data.difficulty);
+    chessPrefs.targetElo = eloVal;
+    var eloLbl = el("chessTargetEloLabel");
+    if (eloLbl) {
+      eloLbl.innerHTML = "~" + eloVal + " (" + escapeHtml(data.targetEloBand || data.difficulty || "medium") + ")";
+    }
     chessSetBtnActive("chessColorWhiteBtn", data.playerColor === "w");
     chessSetBtnActive("chessColorBlackBtn", data.playerColor === "b");
     chessSyncThemeUi();
@@ -1014,6 +1052,31 @@ object ChessWebUiModule {
     });
   }
 
+  function chessSampleRangeMs(minMs, maxMs) {
+    return minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
+  }
+
+  function chessEstimateThinkTargetMs(state, serverResp) {
+    if (!chessPrefs.thinkingPace) {
+      return 0;
+    }
+    if (serverResp && typeof serverResp.aiTargetThinkMs === "number" && serverResp.aiTargetThinkMs > 0) {
+      return serverResp.aiTargetThinkMs;
+    }
+    var legalCount = 0;
+    if (state && state.legalMoves) {
+      for (var k in state.legalMoves) {
+        if (state.legalMoves.hasOwnProperty(k) && state.legalMoves[k]) {
+          legalCount += state.legalMoves[k].length;
+        }
+      }
+    }
+    if (legalCount <= 1) { return chessSampleRangeMs(500, 1000); }
+    if (serverResp && serverResp.isBook) { return chessSampleRangeMs(800, 1400); }
+    if (state && state.inCheck) { return chessSampleRangeMs(1500, 3000); }
+    return chessSampleRangeMs(1000, 2000);
+  }
+
   function chessRequestAiMove(expectedVersion) {
     if (chessAiPending) { return; }
     if (chessAiTimerId) {
@@ -1021,44 +1084,63 @@ object ChessWebUiModule {
       chessAiTimerId = null;
     }
     var myGen = chessReqGen;
+    var reqSnapshot = chessState;
+    var reqStartMs = new Date().getTime();
     chessAiPending = true;
     chessClearError();
     if (chessState) {
       chessRenderStatus(chessState);
       chessSyncControls(chessState);
     }
-    var pauseMs = chessPrefs.thinkingPace ? 440 : 60;
-    chessAiTimerId = window.setTimeout(function() {
-      chessAiTimerId = null;
-      if (myGen !== chessReqGen) { chessAiPending = false; return; }
-      var body = "version=" + encodeURIComponent(String(expectedVersion || "")) +
-        "&useBook=" + (chessPrefs.useBook ? "1" : "0") +
-        "&humanStyle=" + (chessPrefs.humanStyle ? "1" : "0");
-      xhrRequest("POST", "/api/games/chess/ai-move", body,
-        "application/x-www-form-urlencoded", function(text) {
-          if (myGen !== chessReqGen) { return; }
+    var body = "version=" + encodeURIComponent(String(expectedVersion || "")) +
+      "&targetElo=" + encodeURIComponent(String(chessClampElo(chessPrefs.targetElo))) +
+      "&useBook=" + (chessPrefs.useBook ? "1" : "0") +
+      "&humanStyle=" + (chessPrefs.humanStyle ? "1" : "0");
+    xhrRequest("POST", "/api/games/chess/ai-move", body,
+      "application/x-www-form-urlencoded", function(text) {
+        if (myGen !== chessReqGen) { return; }
+        var parsed = null;
+        try { parsed = JSON.parse(text); } catch (e) {}
+        if (!parsed || !parsed.ok) {
           chessAiPending = false;
-          try {
-            var parsed = JSON.parse(text);
-            if (parsed && parsed.ok) {
-              chessClearError();
-              chessSelectedSq = null;
-              chessLegalTargets = {};
-              chessApplyState(parsed, true);
-              return;
-            }
-          } catch (e) {}
           chessFetchState(true);
-        }, function(code, resp) {
-          if (myGen !== chessReqGen) { return; }
+          return;
+        }
+        if (parsed.stale) {
           chessAiPending = false;
-          chessShowError(chessParseErrMsg(resp, "AI move failed (HTTP " + code + ")."));
-          chessFetchState(true);
-        });
-    }, pauseMs);
+          chessApplyState(parsed, true);
+          return;
+        }
+        var elapsedMs = new Date().getTime() - reqStartMs;
+        var targetMs = chessEstimateThinkTargetMs(reqSnapshot, parsed);
+        var remainMs = targetMs - elapsedMs;
+        if (remainMs < 0) { remainMs = 0; }
+        if (remainMs > 30) {
+          chessAiTimerId = window.setTimeout(function() {
+            chessAiTimerId = null;
+            if (myGen !== chessReqGen) { return; }
+            chessAiPending = false;
+            chessClearError();
+            chessSelectedSq = null;
+            chessLegalTargets = {};
+            chessApplyState(parsed, true);
+          }, remainMs);
+        } else {
+          chessAiPending = false;
+          chessClearError();
+          chessSelectedSq = null;
+          chessLegalTargets = {};
+          chessApplyState(parsed, true);
+        }
+      }, function(code, resp) {
+        if (myGen !== chessReqGen) { return; }
+        chessAiPending = false;
+        chessShowError(chessParseErrMsg(resp, "AI move failed (HTTP " + code + ")."));
+        chessFetchState(true);
+      });
   }
 
-  function chessNewGame(mode, playerColor, difficulty) {
+  function chessNewGame(mode, playerColor, difficulty, explicitElo) {
     chessReqGen += 1;
     var myGen = chessReqGen;
     if (chessAiTimerId) {
@@ -1080,7 +1162,19 @@ object ChessWebUiModule {
       if (playerColor === "b") { chessFlipped = !!chessPrefs.autoFlip; }
       else if (playerColor === "w") { chessFlipped = false; }
     }
-    if (difficulty) { params.push("difficulty=" + encodeURIComponent(difficulty)); }
+    if (typeof explicitElo === "number") {
+      var clamped = chessClampElo(explicitElo);
+      chessPrefs.targetElo = clamped;
+      chessSavePrefs();
+      params.push("targetElo=" + encodeURIComponent(String(clamped)));
+      params.push("difficulty=" + encodeURIComponent(chessBandForElo(clamped)));
+    } else if (difficulty) {
+      var mappedElo = chessDefaultEloForDiff(difficulty);
+      chessPrefs.targetElo = mappedElo;
+      chessSavePrefs();
+      params.push("difficulty=" + encodeURIComponent(difficulty));
+      params.push("targetElo=" + encodeURIComponent(String(mappedElo)));
+    }
     params.push("useBook=" + (chessPrefs.useBook ? "1" : "0"));
     params.push("humanStyle=" + (chessPrefs.humanStyle ? "1" : "0"));
 
@@ -1303,6 +1397,28 @@ object ChessWebUiModule {
         var col = chessState ? chessState.playerColor : "w";
         chessNewGame("ai", col, "grandmaster");
       };
+    }
+    function chessAdjustTargetElo(delta) {
+      var curElo = (chessState && typeof chessState.targetElo === "number") ? chessState.targetElo : chessPrefs.targetElo;
+      var nextElo = chessClampElo(curElo + delta);
+      chessPrefs.targetElo = nextElo;
+      chessSavePrefs();
+      var band = chessBandForElo(nextElo);
+      var lbl = el("chessTargetEloLabel");
+      if (lbl) { lbl.innerHTML = "~" + nextElo + " (" + band + ")"; }
+      var sBody = "targetElo=" + encodeURIComponent(String(nextElo)) + "&difficulty=" + encodeURIComponent(band);
+      xhrRequest("POST", "/api/games/chess/settings", sBody, "application/x-www-form-urlencoded", function(text) {
+        try {
+          var parsed = JSON.parse(text);
+          if (parsed && parsed.ok) { chessApplyState(parsed, true); }
+        } catch (e) {}
+      }, function() {});
+    }
+    if (el("chessEloDownBtn")) {
+      el("chessEloDownBtn").onclick = function() { chessAdjustTargetElo(-50); };
+    }
+    if (el("chessEloUpBtn")) {
+      el("chessEloUpBtn").onclick = function() { chessAdjustTargetElo(50); };
     }
     if (el("chessColorWhiteBtn")) {
       el("chessColorWhiteBtn").onclick = function() {

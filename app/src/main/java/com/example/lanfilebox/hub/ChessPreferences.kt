@@ -121,10 +121,18 @@ class ChessPreferences(context: Context) {
   private val prefs =
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-  fun load(): ChessAppSettings =
-    ChessAppSettings(
-      difficulty = ChessDifficulty.fromId(prefs.getString(KEY_DIFFICULTY, ChessDifficulty.EASY.id)),
-      aiElo = prefs.getInt(KEY_AI_ELO, 700).coerceIn(300, 2500),
+  fun load(): ChessAppSettings {
+    val diff = ChessDifficulty.fromId(prefs.getString(KEY_DIFFICULTY, ChessDifficulty.EASY.id))
+    val defaultElo = diff.approxElo.coerceIn(ChessStrengthProfile.MIN_ELO, ChessStrengthProfile.MAX_ELO)
+    val elo =
+      if (prefs.contains(KEY_AI_ELO)) {
+        prefs.getInt(KEY_AI_ELO, defaultElo).coerceIn(ChessStrengthProfile.MIN_ELO, ChessStrengthProfile.MAX_ELO)
+      } else {
+        defaultElo
+      }
+    return ChessAppSettings(
+      difficulty = ChessDifficulty.fromTargetElo(elo),
+      aiElo = elo,
       colorChoice = ChessColorChoice.fromId(prefs.getString(KEY_COLOR_CHOICE, ChessColorChoice.WHITE.id)),
       boardTheme = ChessBoardTheme.fromId(prefs.getString(KEY_BOARD_THEME, ChessBoardTheme.MIDNIGHT_SLATE.id)),
       showCoordinates = prefs.getBoolean(KEY_SHOW_COORDS, true),
@@ -140,12 +148,15 @@ class ChessPreferences(context: Context) {
       autoFlipBlack = prefs.getBoolean(KEY_AUTO_FLIP_BLACK, true),
       timeControl = ChessTimeControl.fromId(prefs.getString(KEY_TIME_CONTROL, ChessTimeControl.UNTIMED.id)),
     )
+  }
 
   fun save(settings: ChessAppSettings) {
+    val clampedElo = settings.aiElo.coerceIn(ChessStrengthProfile.MIN_ELO, ChessStrengthProfile.MAX_ELO)
+    val syncedDiff = ChessDifficulty.fromTargetElo(clampedElo)
     prefs
       .edit()
-      .putString(KEY_DIFFICULTY, settings.difficulty.id)
-      .putInt(KEY_AI_ELO, settings.aiElo.coerceIn(300, 2500))
+      .putString(KEY_DIFFICULTY, syncedDiff.id)
+      .putInt(KEY_AI_ELO, clampedElo)
       .putString(KEY_COLOR_CHOICE, settings.colorChoice.id)
       .putString(KEY_BOARD_THEME, settings.boardTheme.id)
       .putBoolean(KEY_SHOW_COORDS, settings.showCoordinates)

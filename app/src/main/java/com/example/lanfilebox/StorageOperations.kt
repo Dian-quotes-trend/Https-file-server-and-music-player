@@ -981,12 +981,12 @@ object StorageOperations {
     return when (ext) {
       "jpg", "jpeg", "png", "gif", "bmp", "webp" -> "image"
       "mp4", "m4v", "mov", "mkv", "webm", "3gp" -> "video"
-      "mp3", "m4a", "aac", "wav", "ogg", "flac", "opus" -> "audio"
+      "mp3", "m4a", "aac", "wav", "ogg", "flac", "opus", "wma", "amr", "mid", "midi", "3ga", "weba" -> "audio"
       "pdf" -> "pdf"
-      "zip", "rar", "7z", "tar", "gz" -> "archive"
-      "apk" -> "apk"
-      "txt", "log", "md", "csv", "json", "xml", "kt", "java", "py", "js", "html", "css", "yml",
-      "yaml", "srt", "vtt" -> "code"
+      "zip", "rar", "7z", "tar", "gz", "jar", "apk", "aab" -> "archive"
+      "txt", "log", "md", "csv", "json", "xml", "kt", "kts", "java", "py", "js", "mjs", "ts", "tsx", "jsx",
+      "html", "htm", "xhtml", "css", "scss", "yml", "yaml", "ini", "toml", "sql", "conf", "cfg", "env",
+      "sh", "bat", "properties", "gradle", "svg", "srt", "vtt", "ass", "ssa", "sub", "lrc", "sbv", "ttml" -> "code"
       "doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf" -> "doc"
       else -> "file"
     }

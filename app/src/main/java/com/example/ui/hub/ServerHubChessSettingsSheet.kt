@@ -89,8 +89,15 @@ fun ServerHubChessSettingsSheet(
         }
       }
 
-      // Difficulty & AI Elo Scroller
-      SettingsSectionLabel("AI Skill & Elo Rating (${settings.aiElo} Elo)")
+      // Difficulty & Target Strength Slider (unverified target estimate until benchmark-calibrated)
+      SettingsSectionLabel(
+        "AI Target Strength — ${settings.aiElo} est. (${settings.difficulty.label})",
+      )
+      Text(
+        text = "Estimated target band only — not a verified or measured Elo rating.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
       FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -101,7 +108,7 @@ fun ServerHubChessSettingsSheet(
             onClick = {
               onUpdateSettings(settings.copy(difficulty = diff, aiElo = diff.approxElo), false)
             },
-            label = { Text("${diff.label} (${diff.approxElo})") },
+            label = { Text("${diff.label} (~${diff.approxElo})") },
             modifier = Modifier.heightIn(min = 48.dp).testTag("chess_setting_diff_${diff.id}"),
             colors =
               FilterChipDefaults.filterChipColors(
@@ -112,20 +119,14 @@ fun ServerHubChessSettingsSheet(
         }
       }
       androidx.compose.material3.Slider(
-        value = settings.aiElo.toFloat(),
+        value = settings.aiElo.toFloat().coerceIn(300f, 2400f),
         onValueChange = { newElo ->
-          val eloInt = newElo.toInt().coerceIn(300, 2500)
-          val matchedDiff = when {
-            eloInt <= 500 -> ChessDifficulty.BEGINNER
-            eloInt <= 900 -> ChessDifficulty.EASY
-            eloInt <= 1500 -> ChessDifficulty.MEDIUM
-            eloInt <= 2000 -> ChessDifficulty.HARD
-            else -> ChessDifficulty.GRANDMASTER
-          }
-          onUpdateSettings(settings.copy(aiElo = eloInt, difficulty = matchedDiff), false)
+          val snapped = (Math.round(newElo / 50f) * 50).coerceIn(300, 2400)
+          val matchedDiff = ChessDifficulty.fromTargetElo(snapped)
+          onUpdateSettings(settings.copy(aiElo = snapped, difficulty = matchedDiff), false)
         },
-        valueRange = 300f..2500f,
-        steps = 21,
+        valueRange = 300f..2400f,
+        steps = 41,
         modifier = Modifier.fillMaxWidth().testTag("chess_elo_slider"),
       )
 

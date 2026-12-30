@@ -96,10 +96,11 @@ object BrowserDownloadManager {
     mimeType: String? = null,
     cookieHeader: String? = null,
     referer: String? = null,
+    suggestedFileName: String? = null,
   ): BrowserDownloadItem {
     val initialName =
       BrowserPreferences.sanitizeDownloadFilename(
-        rawFileName = null,
+        rawFileName = suggestedFileName,
         url = url,
         mimeType = mimeType,
         contentDisposition = contentDisposition,
@@ -466,6 +467,10 @@ object BrowserDownloadManager {
           mimeType = item.mimeType,
           cookieHeader = snapshot?.cookieHeader,
           referer = snapshot?.referer,
+          suggestedFileName = item.fileName.takeIf { it.isNotBlank() && !it.startsWith("download_") },
+          cookieLookup = { hopUrl ->
+            runCatching { android.webkit.CookieManager.getInstance().getCookie(hopUrl) }.getOrNull()
+          },
           maxBytes = Long.MAX_VALUE,
           isCanceled = { cancelFlags[id] == true },
           onProgress = { downloaded, total ->

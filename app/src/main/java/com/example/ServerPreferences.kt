@@ -339,6 +339,7 @@ data class ServerSettings(
   val allowWildcardBindFallback: Boolean = false,
   val rootPath: String = ServerPreferences.defaultRootDirectory().absolutePath,
   val startOnBoot: Boolean = true,
+  val announceServerAddress: Boolean = true,
   val keepCpuAwake: Boolean = true,
   val keepWifiHighPerf: Boolean = true,
   val keepScreenAwake: Boolean = false,
@@ -380,6 +381,7 @@ class ServerPreferences(context: Context) {
       allowWildcardBindFallback = isAllowWildcardBindFallbackEnabled(),
       rootPath = getRootDirectory().absolutePath,
       startOnBoot = isStartOnBootEnabled(),
+      announceServerAddress = isAnnounceServerAddressEnabled(),
       keepCpuAwake = isKeepCpuAwakeEnabled(),
       keepWifiHighPerf = isKeepWifiHighPerfEnabled(),
       keepScreenAwake = isKeepScreenAwakeEnabled(),
@@ -473,6 +475,12 @@ class ServerPreferences(context: Context) {
 
   fun setStartOnBootEnabled(enabled: Boolean) {
     prefs.edit().putBoolean(KEY_START_ON_BOOT, enabled).apply()
+  }
+
+  fun isAnnounceServerAddressEnabled(): Boolean = prefs.getBoolean(KEY_ANNOUNCE_SERVER_ADDRESS, true)
+
+  fun setAnnounceServerAddressEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_ANNOUNCE_SERVER_ADDRESS, enabled).apply()
   }
 
   fun isKeepCpuAwakeEnabled(): Boolean {
@@ -936,6 +944,7 @@ class ServerPreferences(context: Context) {
     private const val KEY_ALLOW_WILDCARD_FALLBACK = "allow_wildcard_bind_fallback"
     private const val KEY_ROOT_PATH = "root_path"
     private const val KEY_START_ON_BOOT = "start_on_boot"
+    private const val KEY_ANNOUNCE_SERVER_ADDRESS = "announce_server_address"
     private const val KEY_WAKE_LOCK_ENABLED = "wake_lock_enabled"
     private const val KEY_KEEP_WIFI_HIGH_PERF = "keep_wifi_high_perf"
     private const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"

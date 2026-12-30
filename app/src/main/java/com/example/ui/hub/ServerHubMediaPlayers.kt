@@ -24,6 +24,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import android.annotation.SuppressLint
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -92,6 +97,12 @@ import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.TextDecrease
 import androidx.compose.material.icons.outlined.TextIncrease
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.WrapText
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
@@ -154,6 +165,7 @@ import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.ThumbnailManager
 import com.example.lanfilebox.hub.BrowserPreferences
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.Locale
@@ -315,25 +327,6 @@ fun InAppVideoPlayerOverlay(
   var showSubtitleMenu by remember { mutableStateOf(false) }
   var showInAppSubtitlePicker by remember { mutableStateOf(false) }
 
-  val subtitlePicker =
-    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-      if (uri == null) return@rememberLauncherForActivityResult
-      scope.launch {
-        val loaded =
-          withContext(Dispatchers.IO) {
-            runCatching {
-              context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull()
-          }
-        if (!loaded.isNullOrBlank()) {
-          val parsed = parseSubtitles(loaded)
-          subtitleCues = parsed
-          subtitleName = uri.lastPathSegment?.substringAfterLast('/') ?: "Subtitles"
-          subtitlesEnabled = true
-        }
-      }
-    }
-
   // Auto-detect matching .srt or .vtt beside the video file
   LaunchedEffect(file) {
     val autoSub =
@@ -468,6 +461,29 @@ fun InAppVideoPlayerOverlay(
               positionMs = next.toLong()
               doubleTapFeedback = if (delta < 0) "−10s" else "+10s"
               bumpControls()
+            },
+          )
+        }
+        .pointerInput(controlsLocked, playlist.size, currentIndex) {
+          if (controlsLocked || playlist.size <= 1) return@pointerInput
+          var dragAccum = 0f
+          detectHorizontalDragGestures(
+            onDragStart = { dragAccum = 0f },
+            onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
+            onDragEnd = {
+              when {
+                dragAccum < -110f && currentIndex < playlist.lastIndex -> {
+                  currentIndex++
+                  doubleTapFeedback = "Next ▶"
+                  bumpControls()
+                }
+                dragAccum > 110f && currentIndex > 0 -> {
+                  currentIndex--
+                  doubleTapFeedback = "◀ Previous"
+                  bumpControls()
+                }
+              }
+              dragAccum = 0f
             },
           )
         },
@@ -1156,7 +1172,21 @@ fun InAppAudioPlayerOverlay(
       Surface(
         shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.size(220.dp),
+        modifier =
+          Modifier.size(220.dp)
+            .pointerInput(playlist.size, currentIndex) {
+              if (playlist.size <= 1) return@pointerInput
+              var dragAccum = 0f
+              detectHorizontalDragGestures(
+                onDragStart = { dragAccum = 0f },
+                onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
+                onDragEnd = {
+                  if (dragAccum < -90f && currentIndex < playlist.lastIndex) currentIndex++
+                  else if (dragAccum > 90f && currentIndex > 0) currentIndex--
+                  dragAccum = 0f
+                },
+              )
+            },
       ) {
         val art = artwork
         if (art != null) {
@@ -1684,11 +1714,19 @@ fun InAppZipViewerOverlay(
   file: File,
   onShareLink: (StorageOperations.FileEntry) -> Unit,
   onDelete: (StorageOperations.FileEntry) -> Unit,
+  onExtracted: ((String) -> Unit)? = null,
   onClose: () -> Unit,
 ) {
+  val scope = rememberCoroutineScope()
   var zipEntries by remember { mutableStateOf<List<Pair<String, Long>>>(emptyList()) }
   var isLoading by remember { mutableStateOf(true) }
   var errorText by remember { mutableStateOf<String?>(null) }
+  var showExtractDialog by remember { mutableStateOf(false) }
+  var extractFolderName by remember(file) {
+    mutableStateOf(file.nameWithoutExtension.ifBlank { "extracted" })
+  }
+  var isExtracting by remember { mutableStateOf(false) }
+  var statusMessage by remember { mutableStateOf<String?>(null) }
 
   LaunchedEffect(file) {
     val res =
@@ -1703,18 +1741,48 @@ fun InAppZipViewerOverlay(
     isLoading = false
   }
 
-  BackHandler { onClose() }
+  BackHandler { if (!isExtracting) onClose() }
 
   Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
     Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
       Row(modifier = Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close archive") }
+        IconButton(onClick = { if (!isExtracting) onClose() }) {
+          Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close archive")
+        }
         Column(modifier = Modifier.weight(1f)) {
           Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
           Text("${zipEntries.size} entries • ${BrowserPreferences.formatBytes(entry.size)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (onExtracted != null && !isLoading && errorText == null) {
+          IconButton(
+            onClick = { showExtractDialog = true },
+            enabled = !isExtracting,
+            modifier = Modifier.testTag("hub_zip_extract_button"),
+          ) {
+            Icon(Icons.Outlined.Unarchive, contentDescription = "Unarchive / Extract ZIP", tint = MaterialTheme.colorScheme.primary)
+          }
+        }
         IconButton(onClick = { onShareLink(entry) }) { Icon(Icons.Outlined.Link, contentDescription = "Share link") }
         IconButton(onClick = { onDelete(entry); onClose() }) { Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error) }
+      }
+      if (isExtracting) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          CircularProgressIndicator(modifier = Modifier.size(18.dp))
+          Text("Extracting archive…", style = MaterialTheme.typography.bodySmall)
+        }
+      }
+      statusMessage?.let { msg ->
+        Surface(
+          color = MaterialTheme.colorScheme.primaryContainer,
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+          shape = RoundedCornerShape(10.dp),
+        ) {
+          Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(10.dp))
+        }
       }
       HorizontalDivider()
       Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -1736,46 +1804,227 @@ fun InAppZipViewerOverlay(
       }
     }
   }
+
+  if (showExtractDialog) {
+    AlertDialog(
+      onDismissRequest = { if (!isExtracting) showExtractDialog = false },
+      title = { Text("Unarchive / Extract ZIP") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Extract contents into a folder beside this archive:", style = MaterialTheme.typography.bodySmall)
+          OutlinedTextField(
+            value = extractFolderName,
+            onValueChange = { extractFolderName = it },
+            label = { Text("Destination folder") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("hub_zip_extract_folder_input"),
+          )
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            val cleanFolder =
+              extractFolderName.trim()
+                .replace('/', '_')
+                .replace('\\', '_')
+                .replace("..", "_")
+                .ifBlank { file.nameWithoutExtension.ifBlank { "extracted" } }
+            val parent = file.parentFile ?: return@Button
+            showExtractDialog = false
+            isExtracting = true
+            statusMessage = null
+            scope.launch {
+              val res = withContext(Dispatchers.IO) { extractZipSafely(file, File(parent, cleanFolder)) }
+              isExtracting = false
+              res.onSuccess { count ->
+                val msg = "Extracted $count item(s) to \"$cleanFolder\"."
+                statusMessage = msg
+                onExtracted?.invoke(msg)
+              }.onFailure { err ->
+                statusMessage = "Extract failed: ${err.message ?: "Unknown error"}"
+              }
+            }
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("hub_zip_extract_confirm"),
+        ) {
+          Text("Extract")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showExtractDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+          Text("Cancel")
+        }
+      },
+    )
+  }
+}
+
+private fun extractZipSafely(zipFile: File, destDir: File): Result<Int> = runCatching {
+  if (!destDir.exists() && !destDir.mkdirs()) {
+    throw IllegalStateException("Cannot create destination folder.")
+  }
+  val destCanonical = destDir.canonicalPath + File.separator
+  val maxEntries = 5_000
+  val maxTotalBytes = 2L * 1024L * 1024L * 1024L
+  var count = 0
+  var totalWritten = 0L
+  val buf = ByteArray(32 * 1024)
+  ZipFile(zipFile).use { zf ->
+    val iter = zf.entries()
+    while (iter.hasMoreElements()) {
+      val ze = iter.nextElement()
+      if (count >= maxEntries) break
+      val outFile = File(destDir, ze.name)
+      val outCanon = outFile.canonicalPath
+      // Strict Zip Slip guard: refuse entries escaping destination directory.
+      if (outCanon != destDir.canonicalPath && !outCanon.startsWith(destCanonical)) {
+        continue
+      }
+      if (ze.isDirectory) {
+        outFile.mkdirs()
+        continue
+      }
+      outFile.parentFile?.mkdirs()
+      zf.getInputStream(ze).use { input ->
+        FileOutputStream(outFile).use { output ->
+          while (true) {
+            val n = input.read(buf)
+            if (n == -1) break
+            totalWritten += n.toLong()
+            if (totalWritten > maxTotalBytes) {
+              throw IllegalStateException("Archive exceeds 2 GB safety limit.")
+            }
+            output.write(buf, 0, n)
+          }
+          output.flush()
+        }
+      }
+      count++
+    }
+  }
+  count
 }
 
 @Composable
 fun InAppTextReaderOverlay(
   entry: StorageOperations.FileEntry,
   content: String,
+  file: File? = null,
+  startInEditMode: Boolean = false,
+  onSave: ((StorageOperations.FileEntry, File, String) -> Unit)? = null,
+  onOpenAsHtml: ((StorageOperations.FileEntry, File, String) -> Unit)? = null,
   onShareLink: (StorageOperations.FileEntry) -> Unit,
   onDelete: (StorageOperations.FileEntry) -> Unit,
   onClose: () -> Unit,
 ) {
   val context = LocalContext.current
+  val canEdit = file != null && onSave != null
+  var savedText by remember(content) { mutableStateOf(content) }
+  var editedText by remember(content) { mutableStateOf(content) }
+  var editMode by remember(content, startInEditMode) { mutableStateOf(startInEditMode && canEdit) }
+  var showDiscardConfirm by remember { mutableStateOf(false) }
   var fontSizeSp by remember { mutableFloatStateOf(13f) }
   var wrapLines by remember { mutableStateOf(true) }
   var searchOpen by remember { mutableStateOf(false) }
   var searchText by remember { mutableStateOf("") }
+  var statusNote by remember { mutableStateOf<String?>(null) }
+
+  val isDirty = editMode && editedText != savedText
+  val isHtmlFile =
+    remember(entry.name) {
+      val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.US)
+      ext == "html" || ext == "htm" || ext == "xhtml"
+    }
 
   val displayed =
-    remember(content, searchText) {
-      if (searchText.isBlank()) content
-      else content.lines().filter { it.contains(searchText, ignoreCase = true) }.joinToString("\n")
+    remember(savedText, searchText) {
+      if (searchText.isBlank()) savedText
+      else savedText.lines().filter { it.contains(searchText, ignoreCase = true) }.joinToString("\n")
         .ifBlank { "No lines match \"$searchText\"." }
     }
 
-  BackHandler { onClose() }
+  fun requestClose() {
+    if (isDirty) showDiscardConfirm = true else onClose()
+  }
+
+  BackHandler { requestClose() }
 
   Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
     Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
       Row(modifier = Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close reader") }
-        Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        IconButton(onClick = { searchOpen = !searchOpen }) { Icon(Icons.Outlined.Search, contentDescription = "Search text") }
-        IconButton(onClick = { wrapLines = !wrapLines }) { Icon(Icons.Outlined.WrapText, contentDescription = "Toggle line wrap") }
+        IconButton(onClick = { requestClose() }) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close reader") }
+        Text(
+          text = if (isDirty) "${entry.name} *" else entry.name,
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.Bold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+        if (isHtmlFile && file != null && onOpenAsHtml != null) {
+          IconButton(
+            onClick = { onOpenAsHtml(entry, file, editedText) },
+            modifier = Modifier.testTag("hub_text_preview_html"),
+          ) {
+            Icon(Icons.Outlined.Language, contentDescription = "Preview HTML", tint = MaterialTheme.colorScheme.primary)
+          }
+        }
+        if (canEdit) {
+          if (editMode) {
+            IconButton(
+              onClick = {
+                val targetFile = file ?: return@IconButton
+                savedText = editedText
+                onSave?.invoke(entry, targetFile, editedText)
+                statusNote = "Saved changes."
+              },
+              enabled = editedText != savedText,
+              modifier = Modifier.testTag("hub_text_save_button"),
+            ) {
+              Icon(
+                Icons.Outlined.Save,
+                contentDescription = "Save file",
+                tint = if (editedText != savedText) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+          IconButton(
+            onClick = {
+              editMode = !editMode
+              searchOpen = false
+            },
+            modifier = Modifier.testTag("hub_text_edit_toggle"),
+          ) {
+            Icon(
+              imageVector = if (editMode) Icons.Outlined.Visibility else Icons.Outlined.Edit,
+              contentDescription = if (editMode) "Switch to read view" else "Edit file",
+              tint = if (editMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            )
+          }
+        }
+        if (!editMode) {
+          IconButton(onClick = { searchOpen = !searchOpen }) { Icon(Icons.Outlined.Search, contentDescription = "Search text") }
+          IconButton(onClick = { wrapLines = !wrapLines }) { Icon(Icons.Outlined.WrapText, contentDescription = "Toggle line wrap") }
+        }
         IconButton(onClick = { fontSizeSp = (fontSizeSp - 2f).coerceAtLeast(9f) }) { Icon(Icons.Outlined.TextDecrease, contentDescription = "Decrease text size") }
         IconButton(onClick = { fontSizeSp = (fontSizeSp + 2f).coerceAtMost(24f) }) { Icon(Icons.Outlined.TextIncrease, contentDescription = "Increase text size") }
         IconButton(onClick = {
           val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-          cm.setPrimaryClip(ClipData.newPlainText(entry.name, content))
+          cm.setPrimaryClip(ClipData.newPlainText(entry.name, if (editMode) editedText else savedText))
+          statusNote = "Copied to clipboard."
         }) { Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy text") }
       }
-      if (searchOpen) {
+      statusNote?.let { note ->
+        Surface(
+          color = MaterialTheme.colorScheme.primaryContainer,
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+          shape = RoundedCornerShape(8.dp),
+        ) {
+          Text(note, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+        }
+      }
+      if (!editMode && searchOpen) {
         OutlinedTextField(
           value = searchText,
           onValueChange = { searchText = it },
@@ -1785,22 +2034,184 @@ fun InAppTextReaderOverlay(
         )
       }
       HorizontalDivider()
-      val vScroll = rememberScrollState()
-      val hScroll = rememberScrollState()
-      Text(
-        text = displayed,
-        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = fontSizeSp.sp),
-        modifier =
-          Modifier.weight(1f)
-            .fillMaxWidth()
-            .verticalScroll(vScroll)
-            .let { if (wrapLines) it else it.horizontalScroll(hScroll) }
-            .padding(12.dp),
-      )
-      Row(modifier = Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.End) {
-        TextButton(onClick = { onShareLink(entry) }) { Text("Share Link") }
-        TextButton(onClick = { onDelete(entry); onClose() }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+      if (editMode) {
+        OutlinedTextField(
+          value = editedText,
+          onValueChange = {
+            editedText = it
+            statusNote = null
+          },
+          textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = fontSizeSp.sp),
+          modifier =
+            Modifier.weight(1f)
+              .fillMaxWidth()
+              .padding(8.dp)
+              .testTag("hub_text_editor_field"),
+        )
+      } else {
+        val vScroll = rememberScrollState()
+        val hScroll = rememberScrollState()
+        Text(
+          text = displayed,
+          style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, fontSize = fontSizeSp.sp),
+          modifier =
+            Modifier.weight(1f)
+              .fillMaxWidth()
+              .verticalScroll(vScroll)
+              .let { if (wrapLines) it else it.horizontalScroll(hScroll) }
+              .padding(12.dp),
+        )
       }
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        if (editMode && editedText != savedText) {
+          TextButton(onClick = { editedText = savedText; statusNote = "Reverted unsaved changes." }) {
+            Text("Revert")
+          }
+        } else {
+          Spacer(modifier = Modifier.width(4.dp))
+        }
+        Row {
+          TextButton(onClick = { onShareLink(entry) }) { Text("Share Link") }
+          TextButton(onClick = { onDelete(entry); onClose() }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+        }
+      }
+    }
+  }
+
+  if (showDiscardConfirm) {
+    AlertDialog(
+      onDismissRequest = { showDiscardConfirm = false },
+      title = { Text("Unsaved changes") },
+      text = { Text("Save your edits to \"${entry.name}\" before closing?") },
+      confirmButton = {
+        Button(
+          onClick = {
+            val targetFile = file
+            if (targetFile != null && onSave != null) {
+              onSave(entry, targetFile, editedText)
+            }
+            showDiscardConfirm = false
+            onClose()
+          },
+        ) { Text("Save & Close") }
+      },
+      dismissButton = {
+        Row {
+          TextButton(onClick = { showDiscardConfirm = false; onClose() }) {
+            Text("Discard", color = MaterialTheme.colorScheme.error)
+          }
+          TextButton(onClick = { showDiscardConfirm = false }) { Text("Cancel") }
+        }
+      },
+    )
+  }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun InAppHtmlViewerOverlay(
+  entry: StorageOperations.FileEntry,
+  file: File,
+  initialHtml: String,
+  onEditSource: (StorageOperations.FileEntry, File, String) -> Unit,
+  onShareLink: (StorageOperations.FileEntry) -> Unit,
+  onDelete: (StorageOperations.FileEntry) -> Unit,
+  onClose: () -> Unit,
+) {
+  var jsEnabled by remember { mutableStateOf(false) }
+  var reloadTick by remember { mutableIntStateOf(0) }
+  var currentHtml by remember(initialHtml) { mutableStateOf(initialHtml) }
+  var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      runCatching {
+        webViewRef?.stopLoading()
+        webViewRef?.destroy()
+      }
+      webViewRef = null
+    }
+  }
+
+  BackHandler { onClose() }
+
+  Surface(modifier = Modifier.fillMaxSize().testTag("hub_html_viewer_overlay"), color = MaterialTheme.colorScheme.background) {
+    Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        IconButton(onClick = onClose) {
+          Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close HTML viewer")
+        }
+        Column(modifier = Modifier.weight(1f)) {
+          Text(entry.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(if (jsEnabled) "In-FSI HTML Preview (JS on)" else "In-FSI HTML Preview (Safe mode)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        FilterChip(
+          selected = jsEnabled,
+          onClick = { jsEnabled = !jsEnabled; reloadTick++ },
+          label = { Text("JS", maxLines = 1) },
+          modifier = Modifier.heightIn(min = 48.dp),
+        )
+        IconButton(onClick = {
+          currentHtml = runCatching { file.readText() }.getOrDefault(currentHtml)
+          reloadTick++
+        }) {
+          Icon(Icons.Outlined.Refresh, contentDescription = "Reload HTML")
+        }
+        IconButton(
+          onClick = { onEditSource(entry, file, currentHtml) },
+          modifier = Modifier.testTag("hub_html_edit_source_button"),
+        ) {
+          Icon(Icons.Outlined.Edit, contentDescription = "Edit HTML source", tint = MaterialTheme.colorScheme.primary)
+        }
+        IconButton(onClick = { onShareLink(entry) }) {
+          Icon(Icons.Outlined.Link, contentDescription = "Share link")
+        }
+        IconButton(onClick = { onDelete(entry); onClose() }) {
+          Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+        }
+      }
+      HorizontalDivider()
+      AndroidView(
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+        factory = { ctx ->
+          WebView(ctx).apply {
+            settings.apply {
+              allowFileAccess = false
+              allowContentAccess = false
+              @Suppress("DEPRECATION")
+              allowFileAccessFromFileURLs = false
+              @Suppress("DEPRECATION")
+              allowUniversalAccessFromFileURLs = false
+              javaScriptEnabled = jsEnabled
+              domStorageEnabled = false
+              loadWithOverviewMode = true
+              useWideViewPort = true
+              builtInZoomControls = true
+              displayZoomControls = false
+              cacheMode = WebSettings.LOAD_NO_CACHE
+            }
+            webViewClient = object : WebViewClient() {}
+            loadDataWithBaseURL("https://local.fsi/", currentHtml, "text/html", "UTF-8", null)
+            tag = "$reloadTick|$jsEnabled|${currentHtml.hashCode()}"
+            webViewRef = this
+          }
+        },
+        update = { wv ->
+          val key = "$reloadTick|$jsEnabled|${currentHtml.hashCode()}"
+          if (wv.tag != key) {
+            wv.tag = key
+            wv.settings.javaScriptEnabled = jsEnabled
+            wv.loadDataWithBaseURL("https://local.fsi/", currentHtml, "text/html", "UTF-8", null)
+          }
+        },
+      )
     }
   }
 }

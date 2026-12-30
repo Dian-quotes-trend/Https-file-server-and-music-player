@@ -179,8 +179,11 @@ import com.example.ui.hub.ServerHubFilesScreen
 import com.example.ui.hub.ServerHubLudoScreen
 import com.example.ui.hub.ServerHubPhoneScreen
 import com.example.ui.hub.ServerHubQuickControlsScreen
+import com.example.ui.hub.FsiFileChooserRequest
+import com.example.ui.hub.InAppFsiFileSelectorDialog
 import com.example.ui.hub.ServerHubWhatsAppScreen
 import com.example.ui.theme.ServerHubTheme
+import com.example.ui.theme.ServerHubThemeOptions
 import java.net.NetworkInterface
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -1131,6 +1134,23 @@ private fun ServerHubScreen(
                 )
             }
           }
+
+          // Reminder controls + Snooze & Dismiss cards placed cleanly at the bottom of the scroll list
+          FsiControlsBar(
+            selectedIntervalMinutes = selectedInterval,
+            nextTriggerMs = nextTriggerMs,
+            exactAlarmGranted = canExactAlarm,
+            pauseReason = pauseReason,
+            onSelectInterval = { minutes ->
+              selectedInterval = minutes
+              nextTriggerMs = FsiScheduler.setIntervalMinutes(context, minutes)
+              fsiRules = FsiScheduler.getRules(context)
+              pauseReason = FsiScheduler.getCurrentPauseReason(context)
+            },
+            onOpenRules = { runSensitiveAction("FSI Reminder Rules") { showRulesDialog = true } },
+            onDismiss = onDismissAndClose,
+            onSnooze = onSnoozeAndClose,
+          )
         }
         HubFloatingAssistantOverlay(
           isServerRunning = isRunning || isStarting,
@@ -1164,23 +1184,6 @@ private fun ServerHubScreen(
           },
         )
         }
-
-        // Fixed Bottom FSI Controls Bar
-        FsiControlsBar(
-          selectedIntervalMinutes = selectedInterval,
-          nextTriggerMs = nextTriggerMs,
-          exactAlarmGranted = canExactAlarm,
-          pauseReason = pauseReason,
-          onSelectInterval = { minutes ->
-            selectedInterval = minutes
-            nextTriggerMs = FsiScheduler.setIntervalMinutes(context, minutes)
-            fsiRules = FsiScheduler.getRules(context)
-            pauseReason = FsiScheduler.getCurrentPauseReason(context)
-          },
-          onOpenRules = { runSensitiveAction("FSI Reminder Rules") { showRulesDialog = true } },
-          onDismiss = onDismissAndClose,
-          onSnooze = onSnoozeAndClose,
-        )
       }
     }
   }
@@ -2253,28 +2256,77 @@ private fun HubCustomizeLayoutDialog(
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         Text(
-          text = "COLOR SCHEME",
+          text = "COLOR SCHEME (${ServerHubThemeOptions.size})",
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.primary,
           fontWeight = FontWeight.Bold,
         )
-        Row(
+        Column(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          val themes =
-            listOf(
-              "modern_slate" to "Modern Slate",
-              "high_contrast_dark" to "High Contrast",
-              "retro_green" to "Retro Green",
-            )
-          themes.forEach { (id, label) ->
-            FilterChip(
-              selected = currentThemePreset == id,
-              onClick = { onSelectTheme(id) },
-              label = { Text(label, maxLines = 1) },
-              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_theme_chip_$id"),
-            )
+          ServerHubThemeOptions.chunked(2).forEach { pair ->
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              pair.forEach { opt ->
+                val selected = currentThemePreset == opt.id
+                Surface(
+                  onClick = { onSelectTheme(opt.id) },
+                  shape = RoundedCornerShape(14.dp),
+                  color =
+                    if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                    else MaterialTheme.colorScheme.surfaceContainer,
+                  border =
+                    BorderStroke(
+                      width = if (selected) 1.5.dp else 1.dp,
+                      color =
+                        if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                    ),
+                  modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_theme_chip_${opt.id}"),
+                ) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                      Box(
+                        modifier =
+                          Modifier.size(12.dp)
+                            .clip(CircleShape)
+                            .background(opt.backgroundSwatch),
+                      )
+                      Box(
+                        modifier =
+                          Modifier.size(12.dp)
+                            .clip(CircleShape)
+                            .background(opt.primarySwatch),
+                      )
+                      Box(
+                        modifier =
+                          Modifier.size(12.dp)
+                            .clip(CircleShape)
+                            .background(opt.secondarySwatch),
+                      )
+                    }
+                    Text(
+                      text = opt.label,
+                      style = MaterialTheme.typography.labelMedium,
+                      fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.weight(1f),
+                    )
+                  }
+                }
+              }
+              if (pair.size == 1) {
+                Spacer(modifier = Modifier.weight(1f))
+              }
+            }
           }
         }
 
@@ -2377,25 +2429,32 @@ private fun FsiControlsBar(
       FsiScheduler.PauseReason.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-  Surface(
+  Column(
     modifier = Modifier.fillMaxWidth().testTag("hub_fsi_controls_bar"),
-    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
   ) {
-    Column(
-      modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+    Text(
+      text = "REMINDER & HUB ACTIONS",
+      style = MaterialTheme.typography.labelMedium,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      letterSpacing = 1.2.sp,
+    )
+
+    // Compact reminder status + interval selector card
+    Surface(
+      modifier = Modifier.fillMaxWidth(),
+      color = MaterialTheme.colorScheme.surfaceContainer,
+      shape = RoundedCornerShape(18.dp),
+      border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+      Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         Row(
-          modifier = Modifier.weight(1f),
+          modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
         ) {
           Surface(
             shape = RoundedCornerShape(8.dp),
@@ -2412,78 +2471,78 @@ private fun FsiControlsBar(
               modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             )
           }
+          TextButton(
+            onClick = onOpenRules,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("hub_rules_button"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Tune,
+              contentDescription = stringResource(R.string.cd_hub_rules),
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(stringResource(R.string.fsi_hub_rules), maxLines = 1)
+          }
         }
-        TextButton(
-          onClick = onOpenRules,
-          modifier = Modifier.heightIn(min = 48.dp).testTag("hub_rules_button"),
+        Row(
+          modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Icon(
-            imageVector = Icons.Outlined.Tune,
-            contentDescription = stringResource(R.string.cd_hub_rules),
-            modifier = Modifier.size(16.dp),
-          )
-          Spacer(modifier = Modifier.width(4.dp))
-          Text(stringResource(R.string.fsi_hub_rules), maxLines = 1)
-        }
-      }
-
-      Row(
-        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        FsiScheduler.VALID_INTERVALS_MINUTES.forEach { minutes ->
-          val selected = selectedIntervalMinutes == minutes
-          val label = FsiScheduler.formatIntervalLabel(minutes)
-          FilterChip(
-            selected = selected,
-            onClick = { onSelectInterval(minutes) },
-            label = { Text(label) },
-            modifier = Modifier.heightIn(min = 48.dp).testTag("hub_interval_chip_$label"),
-            colors =
-              FilterChipDefaults.filterChipColors(
-                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                selectedLabelColor = MaterialTheme.colorScheme.primary,
-              ),
-          )
-        }
-      }
-
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        OutlinedButton(
-          onClick = onDismiss,
-          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_dismiss_button"),
-          shape = RoundedCornerShape(12.dp),
-        ) {
-          Text(stringResource(R.string.fsi_hub_dismiss), fontWeight = FontWeight.SemiBold)
-        }
-        Button(
-          onClick = onSnooze,
-          enabled = selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF,
-          modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_snooze_button"),
-          shape = RoundedCornerShape(12.dp),
-          colors =
-            ButtonDefaults.buttonColors(
-              containerColor = MaterialTheme.colorScheme.primary,
-              contentColor = MaterialTheme.colorScheme.onPrimary,
-            ),
-        ) {
-          Text(
-            text =
-              if (selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF) {
-                "${stringResource(R.string.fsi_hub_snooze)} (${selectedIntervalMinutes}m)"
-              } else {
-                stringResource(R.string.fsi_hub_snooze)
-              },
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
+          FsiScheduler.VALID_INTERVALS_MINUTES.forEach { minutes ->
+            val selected = selectedIntervalMinutes == minutes
+            val label = FsiScheduler.formatIntervalLabel(minutes)
+            FilterChip(
+              selected = selected,
+              onClick = { onSelectInterval(minutes) },
+              label = { Text(label) },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("hub_interval_chip_$label"),
+              colors =
+                FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                  selectedLabelColor = MaterialTheme.colorScheme.primary,
+                ),
+            )
+          }
         }
       }
     }
+
+    // Snooze & Dismiss styled as bottom wide cards matching Open Browser / ES5 Web UI
+    HubBottomWideCard(
+      modifier = Modifier.testTag("hub_snooze_button"),
+      icon = Icons.Outlined.AccessAlarm,
+      accentColor = MaterialTheme.colorScheme.primary,
+      title =
+        if (selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF) {
+          "${stringResource(R.string.fsi_hub_snooze)} (${selectedIntervalMinutes}m)"
+        } else {
+          stringResource(R.string.fsi_hub_snooze)
+        },
+      subtitle =
+        if (selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF) {
+          "Pause alerts & close Hub for ${selectedIntervalMinutes} minute(s)"
+        } else {
+          "Select an interval above to enable snooze"
+        },
+      contentDescription = stringResource(R.string.fsi_hub_snooze),
+      highlighted = selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF,
+      onClick = {
+        if (selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF) {
+          onSnooze()
+        }
+      },
+    )
+
+    HubBottomWideCard(
+      modifier = Modifier.testTag("hub_dismiss_button"),
+      icon = Icons.Outlined.Close,
+      accentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+      title = stringResource(R.string.fsi_hub_dismiss),
+      subtitle = "Close Server Hub and return to your screen",
+      contentDescription = stringResource(R.string.fsi_hub_dismiss),
+      highlighted = false,
+      onClick = onDismiss,
+    )
   }
 }
 
@@ -2512,6 +2571,7 @@ private fun LazyEmbeddedWebUiPane(
   var lastVisibility by remember { mutableStateOf(visible) }
   var alreadyDestroyed by remember { mutableStateOf(false) }
   var pendingFileChooserCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+  var pendingFsiFileChooserRequest by remember { mutableStateOf<FsiFileChooserRequest?>(null) }
   var customFullscreenView by remember { mutableStateOf<View?>(null) }
   var customFullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
@@ -2530,26 +2590,6 @@ private fun LazyEmbeddedWebUiPane(
       onBackToHub()
     }
   }
-
-  val fileChooserLauncher =
-    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-      val callback = pendingFileChooserCallback
-      pendingFileChooserCallback = null
-      if (callback == null) return@rememberLauncherForActivityResult
-      val data = result.data
-      val uris =
-        if (result.resultCode == android.app.Activity.RESULT_OK && data != null) {
-          val clip = data.clipData
-          if (clip != null && clip.itemCount > 0) {
-            Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
-          } else {
-            WebChromeClient.FileChooserParams.parseResult(result.resultCode, data)
-          }
-        } else {
-          null
-        }
-      callback.onReceiveValue(uris)
-    }
 
   DisposableEffect(Unit) {
     onDispose {
@@ -2681,20 +2721,9 @@ private fun LazyEmbeddedWebUiPane(
                   ): Boolean {
                     pendingFileChooserCallback?.onReceiveValue(null)
                     pendingFileChooserCallback = filePathCallback
-                    val intent =
-                      runCatching { fileChooserParams?.createIntent() }.getOrNull()
-                        ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                          addCategory(Intent.CATEGORY_OPENABLE)
-                          type = "*/*"
-                        }
-                    return runCatching {
-                      fileChooserLauncher.launch(intent)
-                      true
-                    }.getOrElse {
-                      pendingFileChooserCallback = null
-                      filePathCallback?.onReceiveValue(null)
-                      false
-                    }
+                    pendingFsiFileChooserRequest =
+                      FsiFileChooserRequest.fromWebViewParams(fileChooserParams)
+                    return true
                   }
                 }
               webViewClient =
@@ -2883,6 +2912,24 @@ private fun LazyEmbeddedWebUiPane(
             color = MaterialTheme.colorScheme.primary,
           )
         }
+      }
+
+      pendingFsiFileChooserRequest?.let { req ->
+        InAppFsiFileSelectorDialog(
+          request = req,
+          onFilesSelected = { uris ->
+            val cb = pendingFileChooserCallback
+            pendingFileChooserCallback = null
+            pendingFsiFileChooserRequest = null
+            cb?.onReceiveValue(uris)
+          },
+          onCancel = {
+            val cb = pendingFileChooserCallback
+            pendingFileChooserCallback = null
+            pendingFsiFileChooserRequest = null
+            cb?.onReceiveValue(null)
+          },
+        )
       }
 
       if (visible) {

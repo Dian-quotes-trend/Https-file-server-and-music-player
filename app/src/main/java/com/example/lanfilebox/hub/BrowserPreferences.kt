@@ -239,6 +239,60 @@ object BrowserPreferences {
       .apply()
   }
 
+  fun resolveExtensionFromMimeType(mimeType: String?): String? {
+    val clean = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+    if (clean.isEmpty()) return null
+    val custom =
+      when (clean) {
+        "application/x-subrip", "text/srt", "application/srt", "text/x-srt" -> "srt"
+        "text/vtt", "application/vtt" -> "vtt"
+        "text/x-ass", "application/x-ass", "text/ass" -> "ass"
+        "text/x-ssa", "application/x-ssa", "text/ssa" -> "ssa"
+        "text/x-sub", "text/x-microdvd", "application/x-sub" -> "sub"
+        "application/ttml+xml" -> "ttml"
+        "text/lrc", "application/x-lrc" -> "lrc"
+        "video/mp4", "application/mp4" -> "mp4"
+        "video/webm" -> "webm"
+        "video/quicktime" -> "mov"
+        "video/x-matroska" -> "mkv"
+        "video/x-flv" -> "flv"
+        "video/3gpp" -> "3gp"
+        "audio/mpeg", "audio/mp3" -> "mp3"
+        "audio/mp4", "audio/x-m4a", "audio/m4a" -> "m4a"
+        "audio/ogg", "application/ogg" -> "ogg"
+        "audio/opus" -> "opus"
+        "audio/flac", "audio/x-flac" -> "flac"
+        "audio/wav", "audio/x-wav", "audio/wave" -> "wav"
+        "audio/aac", "audio/x-aac" -> "aac"
+        "application/zip", "application/x-zip-compressed" -> "zip"
+        "application/x-rar-compressed", "application/vnd.rar" -> "rar"
+        "application/x-7z-compressed" -> "7z"
+        "application/gzip", "application/x-gzip" -> "gz"
+        else -> null
+      }
+    if (custom != null) return custom
+    return runCatching { MimeTypeMap.getSingleton().getExtensionFromMimeType(clean) }
+      .getOrNull()
+      ?.takeIf { it.isNotBlank() }
+  }
+
+  private val DIRECT_SUBTITLE_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa", "sub", "sbv", "ttml", "lrc")
+  private val KNOWN_DOWNLOAD_EXTENSIONS =
+    DIRECT_SUBTITLE_EXTENSIONS + setOf(
+      "mp4", "m4v", "mov", "mkv", "webm", "flv", "3gp", "avi",
+      "mp3", "m4a", "aac", "wav", "ogg", "opus", "flac",
+      "zip", "rar", "7z", "tar", "gz", "pdf", "apk", "epub", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+    )
+
+  fun isDirectDownloadSubtitleUrl(url: String): Boolean {
+    val parsed = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return false
+    val scheme = parsed.scheme?.lowercase(Locale.US).orEmpty()
+    if (scheme != "http" && scheme != "https") return false
+    val path = parsed.encodedPath.orEmpty().lowercase(Locale.US)
+    val ext = path.substringAfterLast('/', "").substringAfterLast('.', "")
+    return ext in DIRECT_SUBTITLE_EXTENSIONS
+  }
+
   fun sanitizeDownloadFilename(
     rawFileName: String?,
     url: String,
@@ -247,7 +301,8 @@ object BrowserPreferences {
   ): String {
     val dispName = parseContentDispositionFilename(contentDisposition)
     val urlLastSeg = runCatching {
-      Uri.parse(url).lastPathSegment?.substringAfterLast('/')
+      val seg = Uri.parse(url).lastPathSegment?.substringAfterLast('/')
+      seg?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
     }.getOrNull()
     val chosen =
       listOfNotNull(rawFileName, dispName, urlLastSeg)
@@ -274,10 +329,17 @@ object BrowserPreferences {
           sanitized.take(140)
         }
     }
-    if (!sanitized.contains('.') && !mimeType.isNullOrBlank()) {
-      val guessedExt = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType.substringBefore(';').trim())
-      if (!guessedExt.isNullOrBlank()) {
-        sanitized = "$sanitized.$guessedExt"
+    val currentExt = sanitized.substringAfterLast('.', "").lowercase(Locale.US)
+    val hasKnownExt = sanitized.contains('.') && currentExt in KNOWN_DOWNLOAD_EXTENSIONS
+    if (!hasKnownExt && !mimeType.isNullOrBlank()) {
+      val guessedExt = resolveExtensionFromMimeType(mimeType)
+      if (!guessedExt.isNullOrBlank() && (!sanitized.contains('.') || currentExt in setOf("bin", "php", "aspx", "jsp", "cgi"))) {
+        val base = if (sanitized.contains('.') && currentExt in setOf("bin", "php", "aspx", "jsp", "cgi")) {
+          sanitized.substringBeforeLast('.')
+        } else {
+          sanitized
+        }
+        sanitized = "$base.$guessedExt"
       }
     }
     return sanitized
@@ -317,6 +379,8 @@ object BrowserPreferences {
     mimeType: String? = null,
     cookieHeader: String? = null,
     referer: String? = null,
+    suggestedFileName: String? = null,
+    cookieLookup: ((String) -> String?)? = null,
     maxBytes: Long = MAX_DOWNLOAD_BYTES,
     isCanceled: (() -> Boolean)? = null,
     onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null,
@@ -345,6 +409,15 @@ object BrowserPreferences {
         message = "Shared Downloads folder is not accessible or writable.",
       )
 
+    val initialOrigin = runCatching {
+      val ref = referer?.takeIf { it.isNotBlank() } ?: return@runCatching null
+      val ru = URL(ref)
+      if (ru.protocol.lowercase(Locale.US) in setOf("http", "https")) {
+        val portPart = if (ru.port > 0 && ru.port != ru.defaultPort) ":${ru.port}" else ""
+        "${ru.protocol}://${ru.host}$portPart"
+      } else null
+    }.getOrNull()
+
     var currentUrl = trimmed
     var conn: java.net.URLConnection? = null
     try {
@@ -360,9 +433,17 @@ object BrowserPreferences {
         opened.connectTimeout = 20_000
         opened.readTimeout = 45_000
         if (!userAgent.isNullOrBlank()) opened.setRequestProperty("User-Agent", userAgent)
-        if (!cookieHeader.isNullOrBlank()) opened.setRequestProperty("Cookie", cookieHeader)
+        val hopCookies =
+          if (redirects == 0) {
+            cookieHeader?.takeIf { it.isNotBlank() } ?: cookieLookup?.invoke(currentUrl)
+          } else {
+            cookieLookup?.invoke(currentUrl)
+          }
+        if (!hopCookies.isNullOrBlank()) opened.setRequestProperty("Cookie", hopCookies)
         if (!referer.isNullOrBlank()) opened.setRequestProperty("Referer", referer)
+        if (!initialOrigin.isNullOrBlank()) opened.setRequestProperty("Origin", initialOrigin)
         opened.setRequestProperty("Accept", "*/*")
+        opened.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
 
         if (opened is HttpURLConnection) {
           opened.instanceFollowRedirects = false
@@ -417,7 +498,7 @@ object BrowserPreferences {
       val serverDisposition = activeConn.getHeaderField("Content-Disposition") ?: contentDisposition
       val serverMime = activeConn.contentType ?: mimeType
       val safeName = sanitizeDownloadFilename(
-        rawFileName = null,
+        rawFileName = suggestedFileName,
         url = currentUrl,
         mimeType = serverMime,
         contentDisposition = serverDisposition,

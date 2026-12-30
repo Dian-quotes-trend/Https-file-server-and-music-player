@@ -44,6 +44,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.lanfilebox.hub.LudoAi
+import com.example.lanfilebox.hub.LudoColor
 import com.example.lanfilebox.hub.LudoControllerType
 import com.example.lanfilebox.hub.LudoDifficulty
 import com.example.lanfilebox.hub.LudoEngine
@@ -51,10 +52,12 @@ import com.example.lanfilebox.hub.LudoGameState
 import com.example.lanfilebox.hub.LudoPersistence
 import com.example.lanfilebox.hub.LudoPhase
 import com.example.lanfilebox.hub.LudoPlayerSetup
+import com.example.lanfilebox.hub.LudoPosition
 import com.example.lanfilebox.hub.LudoRestoreResult
 import com.example.lanfilebox.hub.LudoSoundEngine
 import com.example.lanfilebox.hub.LudoSoundEvent
 import com.example.lanfilebox.hub.LudoStepResult
+import com.example.lanfilebox.hub.LudoTurnPacer
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -65,11 +68,13 @@ import kotlinx.coroutines.withContext
 fun ServerHubLudoScreen(
   onBackToHub: () -> Unit,
   soundEngineOverride: LudoSoundEngine? = null,
+  turnPacerRandom: Random = Random.Default,
 ) {
   LudoDesignTheme {
     ServerHubLudoScreenContent(
       onBackToHub = onBackToHub,
       soundEngineOverride = soundEngineOverride,
+      turnPacerRandom = turnPacerRandom,
     )
   }
 }
@@ -78,6 +83,7 @@ fun ServerHubLudoScreen(
 private fun ServerHubLudoScreenContent(
   onBackToHub: () -> Unit,
   soundEngineOverride: LudoSoundEngine?,
+  turnPacerRandom: Random,
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -99,12 +105,16 @@ private fun ServerHubLudoScreenContent(
   var corruptRestoreReason by remember { mutableStateOf<String?>(null) }
 
   var isRollingAnim by remember { mutableStateOf(false) }
+  var rollingPlayerColor by remember { mutableStateOf<LudoColor?>(null) }
+  var rollSequence by remember { mutableIntStateOf(0) }
   var displayDieValue by remember { mutableStateOf<Int?>(null) }
+  var lastDiceByColor by remember { mutableStateOf<Map<LudoColor, Int>>(emptyMap()) }
   var animatingTokenId by remember { mutableStateOf<String?>(null) }
   var animatingCoord by remember { mutableStateOf<Offset?>(null) }
   var returningCaptureTokenId by remember { mutableStateOf<String?>(null) }
   var returningCaptureCoord by remember { mutableStateOf<Offset?>(null) }
   var pendingResult by remember { mutableStateOf<LudoStepResult?>(null) }
+  var postMovePausePendingMs by remember { mutableStateOf(0L) }
 
   var isAiThinking by remember { mutableStateOf(false) }
   var actionGeneration by remember { mutableIntStateOf(0) }
@@ -123,8 +133,11 @@ private fun ServerHubLudoScreenContent(
    */
   fun flushPendingAnimationsAndClear(): LudoGameState? {
     actionGeneration++
+    val flushRollerColor = rollingPlayerColor
     isRollingAnim = false
+    rollingPlayerColor = null
     isAiThinking = false
+    postMovePausePendingMs = 0L
     animatingTokenId = null
     animatingCoord = null
     returningCaptureTokenId = null
@@ -132,7 +145,11 @@ private fun ServerHubLudoScreenContent(
     val pending = pendingResult
     pendingResult = null
     if (pending != null) {
-      displayDieValue = pending.state.currentDie
+      val finalDie = pending.state.currentDie ?: pending.state.lastMove?.dieValue
+      displayDieValue = finalDie
+      if (flushRollerColor != null && finalDie != null) {
+        lastDiceByColor = lastDiceByColor + (flushRollerColor to finalDie)
+      }
       commitAndSave(pending.state)
       return pending.state
     }
@@ -148,6 +165,10 @@ private fun ServerHubLudoScreenContent(
         val loaded = restored.state.copy(soundEnabled = soundEnabled)
         gameState = loaded
         displayDieValue = loaded.currentDie
+        val seeded = mutableMapOf<LudoColor, Int>()
+        loaded.lastMove?.let { seeded[it.color] = it.dieValue }
+        loaded.currentDie?.let { seeded[loaded.activePlayer.color] = it }
+        lastDiceByColor = seeded
       }
       is LudoRestoreResult.Corrupted -> {
         corruptRestoreReason = restored.reason
@@ -201,6 +222,7 @@ private fun ServerHubLudoScreenContent(
     flushPendingAnimationsAndClear()
     showMenu = false
     displayDieValue = null
+    lastDiceByColor = emptyMap()
     val created = LudoEngine.createGame(playerCount, setups, difficulty, soundEnabled = soundEnabled)
     commitAndSave(created)
   }
@@ -237,35 +259,34 @@ private fun ServerHubLudoScreenContent(
   fun handleRoll(expectedGameId: String) {
     val current = gameState ?: return
     if (current.gameId != expectedGameId || current.phase != LudoPhase.WAITING_FOR_ROLL || isRollingAnim || animatingTokenId != null) return
+    val rollerColor = current.activePlayer.color
     val result = LudoEngine.rollDie(current)
     if (!result.accepted) {
       soundEngine.playAll(result.soundEvents)
       return
     }
-    val finalDie = result.state.currentDie ?: 1
-    if (reducedMotion) {
-      displayDieValue = finalDie
-      soundEngine.play(LudoSoundEvent.DICE_ROLL)
-      soundEngine.playAll(result.soundEvents)
-      commitAndSave(result.state)
-      return
-    }
-
+    val finalDie = result.state.currentDie ?: result.state.lastMove?.dieValue ?: 1
     val gen = ++actionGeneration
+    rollSequence++
     isRollingAnim = true
+    rollingPlayerColor = rollerColor
+    displayDieValue = finalDie
+    lastDiceByColor = lastDiceByColor + (rollerColor to finalDie)
     pendingResult = result
     soundEngine.play(LudoSoundEvent.DICE_ROLL)
 
+    val rollDuration =
+      if (reducedMotion) tokens.diceReducedMotionDurationMs
+      else tokens.diceRollDurationMs
+
     scope.launch {
-      repeat(tokens.diceRollSteps) { idx ->
-        if (actionGeneration != gen) return@launch
-        displayDieValue = ((finalDie + idx * 2) % 6) + 1
-        delay(tokens.diceRollStepMs)
-      }
+      delay(rollDuration)
       if (actionGeneration != gen) return@launch
       pendingResult = null
       displayDieValue = finalDie
+      lastDiceByColor = lastDiceByColor + (rollerColor to finalDie)
       isRollingAnim = false
+      rollingPlayerColor = null
       soundEngine.playAll(result.soundEvents)
       commitAndSave(result.state)
     }
@@ -274,14 +295,28 @@ private fun ServerHubLudoScreenContent(
   fun handleSelectToken(tokenId: String, expectedGameId: String) {
     val current = gameState ?: return
     if (current.gameId != expectedGameId || current.phase != LudoPhase.AWAITING_TOKEN_SELECTION || isRollingAnim || animatingTokenId != null) return
+    val prevPos = current.tokens.firstOrNull { it.id == tokenId }?.position
     val result = LudoEngine.applyMove(current, tokenId)
     if (!result.accepted) {
       soundEngine.playAll(result.soundEvents)
       gameState = current.copy(lastMessage = result.message)
       return
     }
+    val nextPos = result.state.tokens.firstOrNull { it.id == tokenId }?.position
+    val enteredHomeLane = prevPos !is LudoPosition.HomeLane && nextPos is LudoPosition.HomeLane
+    val finishedToken = prevPos !is LudoPosition.Finished && nextPos is LudoPosition.Finished
+    val wasCapture = result.capturedTokenId != null
+    val pauseAfterMove =
+      LudoTurnPacer.postMovePauseMs(
+        wasCapture = wasCapture,
+        enteredHomeLane = enteredHomeLane,
+        finishedToken = finishedToken,
+        reducedMotion = reducedMotion,
+        random = turnPacerRandom,
+      )
     val path = result.animationPath
     if (reducedMotion || path.size < 2) {
+      postMovePausePendingMs = pauseAfterMove
       soundEngine.playAll(result.soundEvents)
       commitAndSave(result.state)
       return
@@ -312,6 +347,7 @@ private fun ServerHubLudoScreenContent(
       animatingTokenId = null
       animatingCoord = null
       pendingResult = null
+      postMovePausePendingMs = pauseAfterMove
       soundEngine.playAll(result.soundEvents.filter { it != LudoSoundEvent.TOKEN_STEP })
       commitAndSave(result.state)
 
@@ -337,7 +373,7 @@ private fun ServerHubLudoScreenContent(
     }
   }
 
-  // Generation-guarded Computer turn runner (only on active AI turns, never when paused/over).
+  // Generation-guarded Computer turn runner with bounded human-like randomized pacing.
   val currentState = gameState
   LaunchedEffect(
     currentState?.gameId,
@@ -356,6 +392,7 @@ private fun ServerHubLudoScreenContent(
     }
     if (s.activePlayer.controller != LudoControllerType.COMPUTER) {
       isAiThinking = false
+      postMovePausePendingMs = 0L
       return@LaunchedEffect
     }
     if (isRollingAnim || animatingTokenId != null) return@LaunchedEffect
@@ -363,14 +400,29 @@ private fun ServerHubLudoScreenContent(
     val genAtStart = actionGeneration
     val gameId = s.gameId
     val turn = s.turnNumber
+    val playerIdx = s.activePlayerIndex
 
     when (s.phase) {
       LudoPhase.WAITING_FOR_ROLL -> {
         isAiThinking = true
-        delay(if (reducedMotion) 220L else 480L)
+        val carryPause = postMovePausePendingMs
+        postMovePausePendingMs = 0L
+        if (carryPause > 0L) {
+          delay(carryPause)
+          if (actionGeneration != genAtStart) return@LaunchedEffect
+        }
+        val thinkMs = LudoTurnPacer.rollDecisionDelayMs(reducedMotion = reducedMotion, random = turnPacerRandom)
+        delay(thinkMs)
         if (actionGeneration != genAtStart) return@LaunchedEffect
         val latest = gameState ?: return@LaunchedEffect
-        if (showMenu || latest.gameId != gameId || latest.turnNumber != turn || latest.phase != LudoPhase.WAITING_FOR_ROLL || latest.activePlayer.controller != LudoControllerType.COMPUTER) {
+        if (
+          showMenu ||
+            latest.gameId != gameId ||
+            latest.turnNumber != turn ||
+            latest.activePlayerIndex != playerIdx ||
+            latest.phase != LudoPhase.WAITING_FOR_ROLL ||
+            latest.activePlayer.controller != LudoControllerType.COMPUTER
+        ) {
           isAiThinking = false
           return@LaunchedEffect
         }
@@ -379,14 +431,27 @@ private fun ServerHubLudoScreenContent(
       }
       LudoPhase.AWAITING_TOKEN_SELECTION -> {
         isAiThinking = true
+        val startNs = System.nanoTime()
         val chosen =
           withContext(Dispatchers.Default) {
-            LudoAi.chooseMoveSafe(s, s.aiDifficulty, Random.Default)
+            LudoAi.chooseMoveSafe(s, s.aiDifficulty, turnPacerRandom)
           }
-        delay(if (reducedMotion) 180L else 380L)
+        val targetThinkMs = LudoTurnPacer.tokenSelectionDelayMs(reducedMotion = reducedMotion, random = turnPacerRandom)
+        val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+        val remainMs = (targetThinkMs - elapsedMs).coerceAtLeast(0L)
+        if (remainMs > 0L) {
+          delay(remainMs)
+        }
         if (actionGeneration != genAtStart) return@LaunchedEffect
         val latest = gameState ?: return@LaunchedEffect
-        if (showMenu || latest.gameId != gameId || latest.turnNumber != turn || latest.phase != LudoPhase.AWAITING_TOKEN_SELECTION || latest.activePlayer.controller != LudoControllerType.COMPUTER) {
+        if (
+          showMenu ||
+            latest.gameId != gameId ||
+            latest.turnNumber != turn ||
+            latest.activePlayerIndex != playerIdx ||
+            latest.phase != LudoPhase.AWAITING_TOKEN_SELECTION ||
+            latest.activePlayer.controller != LudoControllerType.COMPUTER
+        ) {
           isAiThinking = false
           return@LaunchedEffect
         }
@@ -477,126 +542,144 @@ private fun ServerHubLudoScreenContent(
             animatingTokenId == null &&
             !showMenu
 
+        @Composable
+        fun cornerPanel(
+          color: LudoColor,
+          alignEnd: Boolean,
+          compact: Boolean,
+          modifier: Modifier = Modifier,
+        ) {
+          val player = active.players.firstOrNull { it.color == color }
+          val isActiveSeat = player != null && active.activePlayer.color == color && active.winner == null
+          val dieForPlayer =
+            when {
+              isRollingAnim && rollingPlayerColor == color -> displayDieValue
+              else -> lastDiceByColor[color] ?: (if (isActiveSeat) active.currentDie else null)
+            }
+          LudoPlayerCornerPanel(
+            cornerColor = color,
+            player = player,
+            isActive = isActiveSeat,
+            isThinking = isActiveSeat && isAiThinking,
+            isRollingThisPlayer = isRollingAnim && rollingPlayerColor == color,
+            dieValue = dieForPlayer,
+            finishedCount = if (player != null) active.finishedCount(color) else 0,
+            consecutiveSixes = if (isActiveSeat) active.consecutiveSixes else 0,
+            phase = active.phase,
+            canRoll = canRoll,
+            alignEnd = alignEnd,
+            compact = compact,
+            rollSequence = if (rollingPlayerColor == color) rollSequence else 0,
+            onRoll = { handleRoll(active.gameId) },
+            modifier = modifier,
+          )
+        }
+
         Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
           BoxWithConstraints(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp),
           ) {
             val isLandscape = maxWidth > maxHeight && maxWidth >= 500.dp
             if (isLandscape) {
-              val wideThreePane = maxWidth >= 820.dp
-              if (wideThreePane) {
-                // 3-pane landscape: [Players & Status] - [Square Centered Board] - [Dice & Roll]
-                val boardSide = minOf(maxHeight, (maxWidth - 440.dp).coerceAtLeast(220.dp))
-                Row(
-                  modifier = Modifier.fillMaxSize(),
-                  horizontalArrangement = Arrangement.spacedBy(14.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Column(
-                    modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-                  ) {
-                    LudoTurnStatusBanner(
-                      state = active,
-                      isAiThinking = isAiThinking,
-                      onDismissHandover = { commitAndSave(LudoEngine.dismissHandover(active)) },
-                    )
-                    LudoPlayerStrip(state = active, isAiThinking = isAiThinking, verticalList = true, compact = true)
-                  }
-                  Box(modifier = Modifier.size(boardSide), contentAlignment = Alignment.Center) {
-                    LudoBoardCanvas(
-                      state = active,
-                      animatingTokenId = animatingTokenId,
-                      animatingCoord = animatingCoord,
-                      returningCaptureTokenId = returningCaptureTokenId,
-                      returningCaptureCoord = returningCaptureCoord,
-                      interactive = canSelectToken,
-                      onTokenTap = { id -> handleSelectToken(id, active.gameId) },
-                      modifier = Modifier.fillMaxSize(),
-                    )
-                  }
-                  Column(
-                    modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.Center,
-                  ) {
-                    LudoDiceActionPanel(
-                      state = active,
-                      displayDieValue = displayDieValue,
-                      isRollingAnim = isRollingAnim,
-                      isAiThinking = isAiThinking,
-                      canRoll = canRoll,
-                      onRoll = { handleRoll(active.gameId) },
-                    )
-                  }
-                }
-              } else {
-                // Compact 2-pane landscape for phones
-                val boardSide = minOf(maxHeight, (maxWidth * 0.56f).coerceAtLeast(210.dp))
-                Row(
-                  modifier = Modifier.fillMaxSize(),
-                  horizontalArrangement = Arrangement.spacedBy(12.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Box(modifier = Modifier.size(boardSide), contentAlignment = Alignment.Center) {
-                    LudoBoardCanvas(
-                      state = active,
-                      animatingTokenId = animatingTokenId,
-                      animatingCoord = animatingCoord,
-                      returningCaptureTokenId = returningCaptureTokenId,
-                      returningCaptureCoord = returningCaptureCoord,
-                      interactive = canSelectToken,
-                      onTokenTap = { id -> handleSelectToken(id, active.gameId) },
-                      modifier = Modifier.fillMaxSize(),
-                    )
-                  }
-                  Column(
-                    modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-                  ) {
-                    LudoTurnStatusBanner(
-                      state = active,
-                      isAiThinking = isAiThinking,
-                      onDismissHandover = { commitAndSave(LudoEngine.dismissHandover(active)) },
-                    )
-                    LudoPlayerStrip(state = active, isAiThinking = isAiThinking, verticalList = false, compact = true)
-                    LudoDiceActionPanel(
-                      state = active,
-                      displayDieValue = displayDieValue,
-                      isRollingAnim = isRollingAnim,
-                      isAiThinking = isAiThinking,
-                      canRoll = canRoll,
-                      onRoll = { handleRoll(active.gameId) },
-                      compact = true,
-                    )
-                  }
-                }
-              }
-            } else {
-              // Portrait: Order = Turn Indicator -> Large 1:1 Board -> Player Strip -> Dice & Roll Panel.
-              // Sizes the board cleanly so normal phones fit everything simultaneously without scrolling,
-              // while keeping verticalScroll fallback for tiny viewports / huge font scales.
-              val playerRowsHeight = if (active.players.size <= 2) 60.dp else 114.dp
-              val turnBannerHeight = 46.dp
-              val dicePanelHeight = 112.dp
-              val spacingReserve = 30.dp
-              val availableForBoard = maxHeight - turnBannerHeight - playerRowsHeight - dicePanelHeight - spacingReserve
-              val widthCap = minOf(maxWidth, 500.dp)
+              // Balanced board-centered landscape/tablet layout:
+              // Left rail matches left yards (RED top, BLUE bottom);
+              // Right rail matches right yards (GREEN top, YELLOW bottom).
+              val railMinWidth = if (maxWidth >= 820.dp) 200.dp else 156.dp
               val boardSide =
-                if (availableForBoard >= 220.dp) minOf(widthCap, availableForBoard)
-                else minOf(widthCap, maxOf(220.dp, maxHeight * 0.48f))
-              val compactControls = maxHeight < 640.dp
+                minOf(
+                  maxHeight - 40.dp,
+                  (maxWidth - railMinWidth * 2 - 24.dp).coerceAtLeast(180.dp),
+                ).coerceAtLeast(180.dp)
+              val compactCorners = maxHeight < 460.dp || maxWidth < 760.dp
 
               Column(
-                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (compactControls) 6.dp else 8.dp),
               ) {
                 LudoTurnStatusBanner(
                   state = active,
                   isAiThinking = isAiThinking,
                   onDismissHandover = { commitAndSave(LudoEngine.dismissHandover(active)) },
-                  modifier = Modifier.widthIn(max = 540.dp),
+                  modifier = Modifier.fillMaxWidth(),
                 )
+                Row(
+                  modifier = Modifier.weight(1f).fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Column(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    cornerPanel(LudoColor.RED, alignEnd = false, compact = compactCorners, modifier = Modifier.fillMaxWidth())
+                    cornerPanel(LudoColor.BLUE, alignEnd = false, compact = compactCorners, modifier = Modifier.fillMaxWidth())
+                  }
+                  Box(
+                    modifier = Modifier.size(boardSide).aspectRatio(1f),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    LudoBoardCanvas(
+                      state = active,
+                      animatingTokenId = animatingTokenId,
+                      animatingCoord = animatingCoord,
+                      returningCaptureTokenId = returningCaptureTokenId,
+                      returningCaptureCoord = returningCaptureCoord,
+                      interactive = canSelectToken,
+                      onTokenTap = { id -> handleSelectToken(id, active.gameId) },
+                      modifier = Modifier.fillMaxSize(),
+                    )
+                  }
+                  Column(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                  ) {
+                    cornerPanel(LudoColor.GREEN, alignEnd = true, compact = compactCorners, modifier = Modifier.fillMaxWidth())
+                    cornerPanel(LudoColor.YELLOW, alignEnd = true, compact = compactCorners, modifier = Modifier.fillMaxWidth())
+                  }
+                }
+              }
+            } else {
+              // Portrait: maximize the square board directly between the two corner player rows:
+              // [RED top-left]   [GREEN top-right]
+              //          [1:1 Ludo Board]
+              // [BLUE bot-left]  [YELLOW bot-right]
+              // Fits cleanly in one viewport without vertical scrolling on normal phones.
+              val compactCorners = maxHeight < 700.dp || maxWidth < 380.dp
+              val statusHeight = 40.dp
+              val cornerRowHeight = if (compactCorners) 68.dp else 78.dp
+              val verticalReserve = statusHeight + cornerRowHeight * 2 + 22.dp
+              val boardSide =
+                minOf(maxWidth, (maxHeight - verticalReserve).coerceAtLeast(220.dp))
+              val needsScroll = maxHeight < 560.dp
+              val colModifier =
+                if (needsScroll) Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                else Modifier.fillMaxSize()
+
+              Column(
+                modifier = colModifier,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column(
+                  modifier = Modifier.fillMaxWidth(),
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  LudoTurnStatusBanner(
+                    state = active,
+                    isAiThinking = isAiThinking,
+                    onDismissHandover = { commitAndSave(LudoEngine.dismissHandover(active)) },
+                    modifier = Modifier.fillMaxWidth(),
+                  )
+                  Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    cornerPanel(LudoColor.RED, alignEnd = false, compact = compactCorners, modifier = Modifier.weight(1f))
+                    cornerPanel(LudoColor.GREEN, alignEnd = true, compact = compactCorners, modifier = Modifier.weight(1f))
+                  }
+                }
+
                 Box(
                   modifier = Modifier.size(boardSide).aspectRatio(1f),
                   contentAlignment = Alignment.Center,
@@ -612,22 +695,14 @@ private fun ServerHubLudoScreenContent(
                     modifier = Modifier.fillMaxSize(),
                   )
                 }
-                LudoPlayerStrip(
-                  state = active,
-                  isAiThinking = isAiThinking,
-                  compact = compactControls,
-                  modifier = Modifier.widthIn(max = 540.dp),
-                )
-                LudoDiceActionPanel(
-                  state = active,
-                  displayDieValue = displayDieValue,
-                  isRollingAnim = isRollingAnim,
-                  isAiThinking = isAiThinking,
-                  canRoll = canRoll,
-                  onRoll = { handleRoll(active.gameId) },
-                  compact = compactControls,
-                  modifier = Modifier.widthIn(max = 540.dp),
-                )
+
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  cornerPanel(LudoColor.BLUE, alignEnd = false, compact = compactCorners, modifier = Modifier.weight(1f))
+                  cornerPanel(LudoColor.YELLOW, alignEnd = true, compact = compactCorners, modifier = Modifier.weight(1f))
+                }
               }
             }
           }
@@ -671,6 +746,7 @@ private fun ServerHubLudoScreenContent(
         showMenu = false
         flushPendingAnimationsAndClear()
         displayDieValue = null
+        lastDiceByColor = emptyMap()
         LudoPersistence.clearSavedState(context)
         gameState = null
       },

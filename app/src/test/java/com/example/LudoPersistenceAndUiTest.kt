@@ -116,10 +116,17 @@ class LudoPersistenceAndUiTest {
     composeRule.onNodeWithTag("ludo_quick_vs_computer_btn").assertIsDisplayed().performClick()
     composeRule.onNodeWithTag("ludo_top_header").assertIsDisplayed()
     composeRule.onNodeWithTag("ludo_board_canvas").assertIsDisplayed()
-    composeRule.onNodeWithTag("ludo_player_card_red").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ludo_player_card_yellow").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ludo_die_face").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ludo_roll_btn").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_player_panel_red").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_player_panel_green").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_player_panel_blue").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_player_panel_yellow").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_die_face_red").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_die_face_yellow").assertIsDisplayed()
+    // Only active player's (Red) roll control is enabled; others stay visible but disabled.
+    composeRule.onNodeWithTag("ludo_roll_btn_red").assertIsDisplayed().assertIsEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_green").assertIsDisplayed().assertIsNotEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_blue").assertIsDisplayed().assertIsNotEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_yellow").assertIsDisplayed().assertIsNotEnabled()
     fakeSound.release()
   }
 
@@ -149,9 +156,14 @@ class LudoPersistenceAndUiTest {
     composeRule.onNodeWithTag("ludo_ai_difficulty_section").performScrollTo().assertIsDisplayed()
     composeRule.onNodeWithTag("ludo_start_game_btn").performScrollTo().performClick()
 
-    composeRule.onNodeWithTag("ludo_player_card_red").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ludo_player_card_green").performScrollTo().assertIsDisplayed()
-    composeRule.onNodeWithTag("ludo_player_card_yellow").performScrollTo().assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_player_panel_red").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_player_panel_green").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_player_panel_yellow").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_player_panel_blue").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_roll_btn_red").assertIsEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_green").assertIsNotEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_yellow").assertIsNotEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_blue").assertIsNotEnabled()
     fakeSound.release()
   }
 
@@ -239,12 +251,16 @@ class LudoPersistenceAndUiTest {
     composeRule.waitUntil(3_000L) {
       composeRule.onAllNodesWithTag("ludo_game_over_card").fetchSemanticsNodes().isNotEmpty()
     }
-    composeRule.onNodeWithTag("ludo_roll_btn").assertIsNotEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_red").assertIsNotEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_green").assertIsNotEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_blue").assertIsNotEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_yellow").assertIsNotEnabled()
     composeRule.onNodeWithTag("ludo_play_again_btn").assertIsEnabled().performClick()
     composeRule.waitUntil(2_000L) {
       composeRule.onAllNodesWithTag("ludo_game_over_card").fetchSemanticsNodes().isEmpty()
     }
-    composeRule.onNodeWithTag("ludo_roll_btn").performScrollTo().assertIsEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_red").assertIsEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_yellow").assertIsNotEnabled()
     fakeSound.release()
   }
 
@@ -273,10 +289,40 @@ class LudoPersistenceAndUiTest {
       composeRule.onAllNodesWithTag("ludo_board_canvas").fetchSemanticsNodes().isNotEmpty()
     }
     composeRule.onNodeWithTag("ludo_board_canvas").assertIsDisplayed()
-    composeRule.onNodeWithTag("ludo_player_card_red").assertIsDisplayed()
-    composeRule.onNodeWithTag("ludo_player_card_blue").assertIsDisplayed()
-    composeRule.onNodeWithTag("ludo_die_face").assertIsDisplayed()
-    composeRule.onNodeWithTag("ludo_roll_btn").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_player_panel_red").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_player_panel_green").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_player_panel_blue").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_player_panel_yellow").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_die_face_red").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_roll_btn_red").assertIsDisplayed().assertIsEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_green").assertIsDisplayed().assertIsNotEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_blue").assertIsDisplayed().assertIsNotEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_yellow").assertIsDisplayed().assertIsNotEnabled()
+    fakeSound.release()
+  }
+
+  @Test
+  fun diceRoll_gatesRepeatTapsDuringTumbleAndRecoversAfterSettle() {
+    val fakeSound = LudoSoundEngine(enabled = false)
+    composeRule.setContent {
+      ServerHubTheme {
+        ServerHubLudoScreen(onBackToHub = {}, soundEngineOverride = fakeSound)
+      }
+    }
+    composeRule.waitUntil(3_000L) {
+      composeRule.onAllNodesWithTag("ludo_quick_vs_computer_btn").fetchSemanticsNodes().isNotEmpty()
+    }
+    composeRule.onNodeWithTag("ludo_quick_vs_computer_btn").performClick()
+    composeRule.onNodeWithTag("ludo_roll_btn_red").assertIsEnabled().performClick()
+    // Immediately after tap, repeat rolls are blocked while the 3D die tumbles.
+    composeRule.onNodeWithTag("ludo_roll_btn_red").assertIsNotEnabled()
+    composeRule.onNodeWithTag("ludo_roll_btn_yellow").assertIsNotEnabled()
+    // After the 800ms tumble completes and state commits, die stays visible with settled value.
+    composeRule.waitUntil(2_500L) {
+      val state = LudoPersistence.restoreState(context)
+      state is LudoRestoreResult.Restored && state.state.turnNumber >= 1 && state.state.lastMove != null
+    }
+    composeRule.onNodeWithTag("ludo_die_face_red").assertIsDisplayed()
     fakeSound.release()
   }
 }

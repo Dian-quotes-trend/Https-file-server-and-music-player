@@ -52,6 +52,31 @@ import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sin
 
+/**
+ * Single shared coordinate model for drawing, hit-testing, token placement,
+ * destination previews, and animation paths on the 15x15 Ludo board.
+ */
+data class LudoBoardGeometry(
+  val canvasWidth: Float,
+  val canvasHeight: Float,
+) {
+  val boardDim: Float = min(canvasWidth, canvasHeight)
+  val cell: Float = boardDim / 15f
+  val ox: Float = (canvasWidth - boardDim) / 2f
+  val oy: Float = (canvasHeight - boardDim) / 2f
+
+  fun cellTopLeft(coord: LudoGridCoord): Offset =
+    Offset(ox + coord.col * cell, oy + coord.row * cell)
+
+  fun cellCenter(coord: LudoGridCoord): Offset =
+    Offset(ox + (coord.col + 0.5f) * cell, oy + (coord.row + 0.5f) * cell)
+
+  fun gridPointCenter(gridOffset: Offset): Offset =
+    Offset(ox + gridOffset.x * cell, oy + gridOffset.y * cell)
+
+  fun hitRadius(): Float = cell * 1.35f
+}
+
 private data class RenderedTokenPos(
   val token: LudoToken,
   val center: Offset,
@@ -175,15 +200,11 @@ fun LudoBoardCanvas(
             }
             detectTapGestures(
               onPress = { tapOffset ->
-                val cellSize = min(size.width, size.height) / 15f
-                val ox = (size.width - cellSize * 15f) / 2f
-                val oy = (size.height - cellSize * 15f) / 2f
+                val geom = LudoBoardGeometry(size.width.toFloat(), size.height.toFloat())
                 val rendered =
                   computeRenderedTokens(
                     state = state,
-                    cell = cellSize,
-                    ox = ox,
-                    oy = oy,
+                    geom = geom,
                     legalSet = legalSet,
                     pressedTokenId = null,
                     animatingTokenId = animatingTokenId,
@@ -195,22 +216,18 @@ fun LudoBoardCanvas(
                   rendered
                     .filter { it.isLegal }
                     .minByOrNull { hypot(it.center.x - tapOffset.x, it.center.y - tapOffset.y) }
-                if (hit != null && hypot(hit.center.x - tapOffset.x, hit.center.y - tapOffset.y) <= cellSize * 1.35f) {
+                if (hit != null && hypot(hit.center.x - tapOffset.x, hit.center.y - tapOffset.y) <= geom.hitRadius()) {
                   pressedTokenId = hit.token.id
                   tryAwaitRelease()
                   pressedTokenId = null
                 }
               },
               onTap = { tapOffset ->
-                val cellSize = min(size.width, size.height) / 15f
-                val ox = (size.width - cellSize * 15f) / 2f
-                val oy = (size.height - cellSize * 15f) / 2f
+                val geom = LudoBoardGeometry(size.width.toFloat(), size.height.toFloat())
                 val rendered =
                   computeRenderedTokens(
                     state = state,
-                    cell = cellSize,
-                    ox = ox,
-                    oy = oy,
+                    geom = geom,
                     legalSet = legalSet,
                     pressedTokenId = null,
                     animatingTokenId = animatingTokenId,
@@ -222,17 +239,26 @@ fun LudoBoardCanvas(
                   rendered
                     .filter { it.isLegal }
                     .minByOrNull { hypot(it.center.x - tapOffset.x, it.center.y - tapOffset.y) }
-                if (hit != null && hypot(hit.center.x - tapOffset.x, hit.center.y - tapOffset.y) <= cellSize * 1.35f) {
+                if (hit != null && hypot(hit.center.x - tapOffset.x, hit.center.y - tapOffset.y) <= geom.hitRadius()) {
                   onTokenTap(hit.token.id)
                 }
               },
             )
           },
     ) {
-      val boardDim = min(size.width, size.height)
-      val cell = boardDim / 15f
-      val ox = (size.width - boardDim) / 2f
-      val oy = (size.height - boardDim) / 2f
+      val geom = LudoBoardGeometry(size.width, size.height)
+      val boardDim = geom.boardDim
+      val cell = geom.cell
+      val ox = geom.ox
+      val oy = geom.oy
+
+      // Subtle recessed outer frame shadow for tabletop depth
+      drawRoundRect(
+        color = Color.Black.copy(alpha = 0.28f),
+        topLeft = Offset(ox - 1f, oy + 2f),
+        size = Size(boardDim + 2f, boardDim + 2f),
+        cornerRadius = CornerRadius(cell * 0.48f, cell * 0.48f),
+      )
 
       // Crisp off-white playing field inside navy bezel
       drawRoundRect(
@@ -327,13 +353,42 @@ fun LudoBoardCanvas(
         )
       }
 
+      // Legal destination preview when a movable token is pressed
+      val previewId = pressedTokenId
+      val curDie = state.currentDie
+      if (previewId != null && curDie != null && previewId in legalSet) {
+        val tok = state.tokens.firstOrNull { it.id == previewId }
+        val dest = tok?.let { LudoEngine.computeDestination(it.owner, it.position, curDie) }
+        if (tok != null && dest != null) {
+          val destCenter =
+            when (dest) {
+              is LudoPosition.Track -> {
+                val g = LudoEngine.globalTrackIndex(tok.owner, dest.progress)
+                geom.cellCenter(LudoEngine.TRACK_COORDS[g])
+              }
+              is LudoPosition.HomeLane -> geom.cellCenter(LudoEngine.homeLaneCoord(tok.owner, dest.step))
+              LudoPosition.Finished -> Offset(ox + 7.5f * cell, oy + 7.5f * cell)
+              LudoPosition.Yard -> geom.cellCenter(LudoEngine.yardCoord(tok.owner, tok.slot))
+            }
+          drawCircle(
+            color = tokens.highlightBlue.copy(alpha = 0.28f),
+            radius = cell * 0.44f,
+            center = destCenter,
+          )
+          drawCircle(
+            color = tokens.highlightBlue,
+            radius = cell * 0.44f,
+            center = destCenter,
+            style = Stroke(width = (cell * 0.08f).coerceAtLeast(2.5f)),
+          )
+        }
+      }
+
       // Tokens (legal tokens and actively moving tokens rendered last so they stay on top)
       val rendered =
         computeRenderedTokens(
           state = state,
-          cell = cell,
-          ox = ox,
-          oy = oy,
+          geom = geom,
           legalSet = legalSet,
           pressedTokenId = pressedTokenId,
           animatingTokenId = animatingTokenId,
@@ -390,8 +445,15 @@ private fun DrawScope.drawYard(
 
   val innerPad = cell * 0.88f
   val trayRadius = cell * 0.55f
+  // Soft inner shadow grounding the white token tray inside the colored yard
   drawRoundRect(
-    color = Color.White.copy(alpha = if (activeSeat) 0.97f else 0.72f),
+    color = Color.Black.copy(alpha = 0.14f),
+    topLeft = Offset(left + innerPad, top + innerPad + cell * 0.08f),
+    size = Size(yardSize - innerPad * 2f, yardSize - innerPad * 2f),
+    cornerRadius = CornerRadius(trayRadius, trayRadius),
+  )
+  drawRoundRect(
+    color = Color.White.copy(alpha = if (activeSeat) 0.98f else 0.74f),
     topLeft = Offset(left + innerPad, top + innerPad),
     size = Size(yardSize - innerPad * 2f, yardSize - innerPad * 2f),
     cornerRadius = CornerRadius(trayRadius, trayRadius),
@@ -555,19 +617,28 @@ private fun DrawScope.drawToken(
 
   // Grounded drop shadow for subtle depth
   drawCircle(
-    color = Color.Black.copy(alpha = 0.32f),
-    radius = r * 1.02f,
-    center = Offset(cx, cy + r * 0.16f),
+    color = Color.Black.copy(alpha = 0.36f),
+    radius = r * 1.04f,
+    center = Offset(cx + r * 0.04f, cy + r * 0.18f),
   )
   // Crisp white outer bevel ring
   drawCircle(color = Color.White, radius = r, center = item.center)
-  // Inner color disc
-  drawCircle(color = fill, radius = r * 0.84f, center = item.center)
-  // Top highlight crescent for polished circular depth
+  // Tactile radial-shaded color dome
   drawCircle(
-    color = Color.White.copy(alpha = 0.22f),
-    radius = r * 0.62f,
-    center = Offset(cx, cy - r * 0.14f),
+    brush =
+      androidx.compose.ui.graphics.Brush.radialGradient(
+        colors = listOf(Color.White.copy(alpha = 0.38f), fill, rim),
+        center = Offset(cx - r * 0.24f, cy - r * 0.28f),
+        radius = r * 1.25f,
+      ),
+    radius = r * 0.84f,
+    center = item.center,
+  )
+  // Subtle top specular dot for polished physical piece look
+  drawCircle(
+    color = Color.White.copy(alpha = 0.28f),
+    radius = r * 0.34f,
+    center = Offset(cx - r * 0.20f, cy - r * 0.26f),
   )
   // Contrast rim stroke
   drawCircle(color = rim, radius = r * 0.84f, center = item.center, style = Stroke(width = 1.6f))
@@ -583,9 +654,7 @@ private fun DrawScope.drawToken(
 
 private fun computeRenderedTokens(
   state: LudoGameState,
-  cell: Float,
-  ox: Float,
-  oy: Float,
+  geom: LudoBoardGeometry,
   legalSet: Set<String>,
   pressedTokenId: String?,
   animatingTokenId: String?,
@@ -593,6 +662,7 @@ private fun computeRenderedTokens(
   returningCaptureTokenId: String?,
   returningCaptureCoord: Offset?,
 ): List<RenderedTokenPos> {
+  val cell = geom.cell
   val grouped = mutableMapOf<LudoGridCoord, MutableList<LudoToken>>()
   val animating = mutableListOf<RenderedTokenPos>()
 
@@ -602,7 +672,7 @@ private fun computeRenderedTokens(
         animating +=
           RenderedTokenPos(
             token = t,
-            center = Offset(ox + animatingCoord.x * cell, oy + animatingCoord.y * cell),
+            center = geom.gridPointCenter(animatingCoord),
             radius = cell * 0.39f,
             isLegal = false,
             isPressed = false,
@@ -613,7 +683,7 @@ private fun computeRenderedTokens(
         animating +=
           RenderedTokenPos(
             token = t,
-            center = Offset(ox + returningCaptureCoord.x * cell, oy + returningCaptureCoord.y * cell),
+            center = geom.gridPointCenter(returningCaptureCoord),
             radius = cell * 0.35f,
             isLegal = false,
             isPressed = false,
@@ -632,15 +702,16 @@ private fun computeRenderedTokens(
 
   val out = mutableListOf<RenderedTokenPos>()
   for ((coord, list) in grouped) {
-    val baseCx = ox + (coord.col + 0.5f) * cell
-    val baseCy = oy + (coord.row + 0.5f) * cell
+    val baseCenter = geom.cellCenter(coord)
+    val baseCx = baseCenter.x
+    val baseCy = baseCenter.y
     val isYard = list.any { it.position is LudoPosition.Yard }
     if (list.size == 1 || isYard) {
       list.forEach { t ->
         out +=
           RenderedTokenPos(
             token = t,
-            center = Offset(baseCx, baseCy),
+            center = baseCenter,
             radius = cell * 0.365f,
             isLegal = t.id in legalSet,
             isPressed = t.id == pressedTokenId,

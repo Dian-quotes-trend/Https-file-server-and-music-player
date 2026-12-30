@@ -472,20 +472,45 @@ fun extractAndEnqueueBlobDownload(
       window.__lfbBlob = window.__lfbBlob || {};
       var slot = { state: 'loading', size: 0, type: '', chunk: '', error: '', _blob: null };
       window.__lfbBlob['$token'] = slot;
-      fetch($safeJsUrl).then(function(r){
-        if (!r || !r.ok) { throw new Error('HTTP ' + (r ? r.status : 'error')); }
-        return r.blob();
-      }).then(function(b){
+      function acceptBlob(b) {
         if (!b || b.size <= 0) { slot.state = 'error'; slot.error = 'Empty blob.'; return; }
         if (b.size > $maxBytes) { slot.state = 'error'; slot.error = 'Blob exceeds safety limit.'; return; }
         slot._blob = b;
         slot.size = b.size;
         slot.type = b.type || '';
         slot.state = 'meta_ready';
-      }).catch(function(){
-        slot.state = 'error';
-        slot.error = 'Could not read blob resource.';
-      });
+      }
+      function tryXhr() {
+        try {
+          var xhr = new XMLHttpRequest();
+          xhr.open('GET', $safeJsUrl, true);
+          xhr.responseType = 'blob';
+          xhr.onload = function(){
+            if (xhr.status === 0 || (xhr.status >= 200 && xhr.status < 300)) {
+              acceptBlob(xhr.response);
+            } else {
+              slot.state = 'error';
+              slot.error = 'Could not read blob (HTTP ' + xhr.status + ').';
+            }
+          };
+          xhr.onerror = function(){
+            slot.state = 'error';
+            slot.error = 'Could not read blob resource.';
+          };
+          xhr.send();
+        } catch(e) {
+          slot.state = 'error';
+          slot.error = 'Could not read blob resource.';
+        }
+      }
+      if (typeof fetch === 'function') {
+        fetch($safeJsUrl).then(function(r){
+          if (!r || !r.ok) { throw new Error('HTTP ' + (r ? r.status : 'error')); }
+          return r.blob();
+        }).then(acceptBlob).catch(tryXhr);
+      } else {
+        tryXhr();
+      }
     })();
     """.trimIndent()
 
@@ -645,6 +670,127 @@ fun extractAndEnqueueBlobDownload(
     }
   }
   handler.postDelayed(::pollMeta, 200L)
+}
+
+data class DetectedPageMediaItem(
+  val url: String,
+  val label: String,
+  val kind: String, // "video", "audio", "subtitle", "file"
+  val mimeType: String? = null,
+  val suggestedName: String? = null,
+)
+
+/**
+ * Inspects the active WebView DOM (and TikTok hydration JSON if present) for downloadable
+ * videos, audio tracks, subtitle files (.srt/.vtt/.ass/.ssa/.sub/.ttml), and direct download links.
+ */
+fun scanWebViewForDownloadableMedia(
+  webView: WebView,
+  onResult: (List<DetectedPageMediaItem>) -> Unit,
+) {
+  val js =
+    """
+    (function(){
+      var found = [];
+      var seen = {};
+      function add(url, label, kind, mime, name) {
+        if (!url || typeof url !== 'string') return;
+        var u = url.trim();
+        if (!u) return;
+        if (u.indexOf('javascript:') === 0 || u.indexOf('about:') === 0) return;
+        if (seen[u]) return;
+        seen[u] = true;
+        found.push({ url: u, label: label || '', kind: kind || 'file', mime: mime || '', name: name || '' });
+      }
+      var title = (document.title || 'media').replace(/[^A-Za-z0-9._ -]/g, '_').slice(0, 60).trim() || 'media';
+      var vids = document.querySelectorAll('video');
+      for (var i = 0; i < vids.length; i++) {
+        var v = vids[i];
+        var vSrc = v.currentSrc || v.getAttribute('src') || '';
+        if (vSrc) add(vSrc, 'Video #' + (i + 1) + (vSrc.indexOf('blob:') === 0 ? ' (blob)' : ''), 'video', 'video/mp4', title + '_' + (i + 1) + '.mp4');
+        var vSources = v.querySelectorAll('source');
+        for (var j = 0; j < vSources.length; j++) {
+          var s = vSources[j].src || vSources[j].getAttribute('src') || '';
+          var st = vSources[j].type || 'video/mp4';
+          if (s) add(s, 'Video source ' + (j + 1), 'video', st, title + '_' + (i + 1) + '.mp4');
+        }
+        var tracks = v.querySelectorAll('track');
+        for (var k = 0; k < tracks.length; k++) {
+          var tr = tracks[k];
+          var ts = tr.src || tr.getAttribute('src') || '';
+          var tl = tr.label || tr.srclang || ('Subtitle ' + (k + 1));
+          if (ts) add(ts, 'Subtitle: ' + tl, 'subtitle', 'text/vtt', title + '_' + (tr.srclang || 'sub') + '.vtt');
+        }
+      }
+      var auds = document.querySelectorAll('audio');
+      for (var a = 0; a < auds.length; a++) {
+        var au = auds[a];
+        var aSrc = au.currentSrc || au.getAttribute('src') || '';
+        if (aSrc) add(aSrc, 'Audio #' + (a + 1), 'audio', 'audio/mpeg', title + '_' + (a + 1) + '.mp3');
+      }
+      var anchors = document.querySelectorAll('a[href]');
+      var subRe = /\.(srt|vtt|ass|ssa|sub|sbv|ttml|lrc)(\?|$|#)/i;
+      var mediaRe = /\.(mp4|m4v|mov|mkv|webm|mp3|m4a|flac|wav|ogg|opus|zip|rar|7z)(\?|$|#)/i;
+      for (var l = 0; l < anchors.length; l++) {
+        var el = anchors[l];
+        var href = el.href || '';
+        var dlAttr = el.getAttribute('download');
+        var txt = (el.textContent || '').trim().slice(0, 50);
+        if (dlAttr !== null) {
+          add(href, txt || dlAttr || 'Download link', 'file', '', dlAttr || '');
+        } else if (subRe.test(href)) {
+          add(href, 'Subtitle: ' + (txt || href.split('/').pop().split('?')[0]), 'subtitle', '', '');
+        } else if (mediaRe.test(href)) {
+          var k = /\.(mp3|m4a|flac|wav|ogg|opus)(\?|$|#)/i.test(href) ? 'audio' : (/\.(zip|rar|7z)(\?|$|#)/i.test(href) ? 'file' : 'video');
+          add(href, txt || href.split('/').pop().split('?')[0], k, '', '');
+        }
+      }
+      // TikTok hydration JSON extraction (best-effort for public video streams in page)
+      var scriptIds = ['__UNIVERSAL_DATA_FOR_REHYDRATION__', 'SIGI_STATE'];
+      for (var si = 0; si < scriptIds.length; si++) {
+        try {
+          var sc = document.getElementById(scriptIds[si]);
+          if (!sc || !sc.textContent) continue;
+          var raw = sc.textContent;
+          var re = /"(downloadAddr|playAddr)"\s*:\s*"(https?:[^"]+)"/g;
+          var m;
+          var tIdx = 0;
+          while ((m = re.exec(raw)) !== null && tIdx < 6) {
+            var decoded = m[2].replace(/\\u002F/g, '/').replace(/\\u0026/g, '&').replace(/\\\//g, '/');
+            add(decoded, 'TikTok ' + (m[1] === 'downloadAddr' ? 'Download' : 'Video') + ' #' + (tIdx + 1), 'video', 'video/mp4', title + '_tiktok_' + (tIdx + 1) + '.mp4');
+            tIdx++;
+          }
+        } catch(e) {}
+      }
+      return JSON.stringify(found.slice(0, 30));
+    })();
+    """.trimIndent()
+  webView.evaluateJavascript(js) { raw ->
+    val decoded =
+      runCatching { org.json.JSONTokener(raw ?: "\"[]\"").nextValue()?.toString().orEmpty() }
+        .getOrDefault("[]")
+    val list =
+      runCatching {
+        val arr = org.json.JSONArray(decoded)
+        buildList {
+          for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val u = o.optString("url").trim()
+            if (u.isEmpty()) continue
+            add(
+              DetectedPageMediaItem(
+                url = u,
+                label = o.optString("label").ifBlank { u.substringAfterLast('/').substringBefore('?').ifBlank { "Media item" } },
+                kind = o.optString("kind").ifBlank { "file" },
+                mimeType = o.optString("mime").takeIf { it.isNotBlank() },
+                suggestedName = o.optString("name").takeIf { it.isNotBlank() },
+              ),
+            )
+          }
+        }
+      }.getOrDefault(emptyList())
+    onResult(list)
+  }
 }
 
 @SuppressLint("SetJavaScriptEnabled")

@@ -786,6 +786,7 @@ fun ServerConfigCard(
 fun ReliabilityTogglesCard(
   uiState: MainUiState,
   onBootToggle: (Boolean) -> Unit,
+  onAnnounceServerAddressToggle: (Boolean) -> Unit = {},
   onHubPrimaryLaunchToggle: (Boolean) -> Unit = {},
   onWakeLockToggle: (Boolean) -> Unit,
   onWifiLockToggle: (Boolean) -> Unit,
@@ -826,6 +827,17 @@ fun ReliabilityTogglesCard(
         checked = uiState.settings.startOnBoot,
         onCheckedChange = onBootToggle,
         testTag = "boot_switch",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      ToggleSettingRow(
+        icon = Icons.Outlined.VolumeUp,
+        title = stringResource(R.string.label_announce_server_address),
+        subtitle = stringResource(R.string.desc_announce_server_address),
+        checked = uiState.settings.announceServerAddress,
+        onCheckedChange = onAnnounceServerAddressToggle,
+        testTag = "announce_server_address_switch",
       )
 
       HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)

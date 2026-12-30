@@ -19,6 +19,8 @@
     <string name="desc_boot_start">Automatically start and run the server on boot and app launch using your configured port</string>
     <string name="label_wake_lock">Keep CPU Awake</string>
     <string name="desc_wake_lock">Hold PARTIAL_WAKE_LOCK while server runs</string>
+    <string name="label_announce_server_address">Read out server address</string>
+    <string name="desc_announce_server_address">Announce server URL out loud via Text-to-Speech when server starts</string>
     <string name="label_wifi_lock">High-Perf Wi-Fi Lock</string>
     <string name="desc_wifi_lock">Prevent Wi-Fi radio sleep during transfers</string>
     <string name="section_permissions">Storage &amp; System Access</string>

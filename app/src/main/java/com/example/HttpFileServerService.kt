@@ -73,6 +73,7 @@ class HttpFileServerService : Service() {
     const val ACTION_STOP = "com.example.action.STOP_SERVER"
     const val ACTION_RESTART = "com.example.action.RESTART_SERVER"
     const val ACTION_UPDATE_LOCKS = "com.example.action.UPDATE_LOCKS"
+    const val ACTION_UPDATE_ANNOUNCER = "com.example.action.UPDATE_ANNOUNCER"
     const val ACTION_TOGGLE_SHAKE = "com.example.action.TOGGLE_SHAKE"
     const val ACTION_SNOOZE_HUB_10M = "com.example.action.SNOOZE_HUB_10M"
     const val EXTRA_STARTED_FROM_BOOT = "extra_started_from_boot"
@@ -127,6 +128,14 @@ class HttpFileServerService : Service() {
       if (ServerRuntimeBus.state.value.status == ServerStatus.RUNNING) {
         val intent =
           Intent(context, HttpFileServerService::class.java).apply { action = ACTION_UPDATE_LOCKS }
+        context.startService(intent)
+      }
+    }
+
+    fun syncAnnouncer(context: Context) {
+      if (ServerRuntimeBus.state.value.status == ServerStatus.RUNNING) {
+        val intent =
+          Intent(context, HttpFileServerService::class.java).apply { action = ACTION_UPDATE_ANNOUNCER }
         context.startService(intent)
       }
     }
@@ -362,6 +371,15 @@ class HttpFileServerService : Service() {
           applyPowerAndWifiLocks()
           syncShakeDetector()
           updateNotification(currentNotifText)
+        }
+      }
+      ACTION_UPDATE_ANNOUNCER -> {
+        if (engine?.isActive() == true) {
+          if (prefs.isAnnounceServerAddressEnabled()) {
+            addressAnnouncer.start { ServerRuntimeBus.state.value.primaryUrl }
+          } else {
+            addressAnnouncer.stop()
+          }
         }
       }
       ACTION_TOGGLE_SHAKE -> {
@@ -1252,7 +1270,11 @@ class HttpFileServerService : Service() {
         httpsActive = useHttps,
       )
     }
-    addressAnnouncer.start { ServerRuntimeBus.state.value.primaryUrl }
+    if (prefs.isAnnounceServerAddressEnabled()) {
+      addressAnnouncer.start { ServerRuntimeBus.state.value.primaryUrl }
+    } else {
+      addressAnnouncer.stop()
+    }
     runCatching { TelemetryAndReportManager.recordServerStart(applicationContext) }
     FsiScheduler.onServerStarted(applicationContext, fromBoot = fromBoot, fromHub = fromHub)
   }

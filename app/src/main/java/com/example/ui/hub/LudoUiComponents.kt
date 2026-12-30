@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,19 +54,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.lanfilebox.hub.LudoColor
 import com.example.lanfilebox.hub.LudoControllerType
 import com.example.lanfilebox.hub.LudoDifficulty
 import com.example.lanfilebox.hub.LudoEngine
@@ -79,68 +84,533 @@ fun LudoDieFace(
   value: Int?,
   isRolling: Boolean,
   accentColor: Color,
-  size: Dp = 58.dp,
+  size: Dp = 54.dp,
+  rollSequence: Int = 0,
+  isActiveHighlight: Boolean = false,
+  testTag: String = "ludo_die_face",
+  contentDescOverride: String? = null,
   modifier: Modifier = Modifier,
 ) {
   val reducedMotion = rememberLudoReducedMotion()
-  val shown = value?.coerceIn(1, 6)
+  val committed = value?.coerceIn(1, 6)
   val desc =
     when {
       isRolling -> "Die rolling"
-      shown != null -> "Die shows $shown"
+      committed != null -> "Die shows $committed"
       else -> "Die ready to roll"
     }
-  val animScale by animateFloatAsState(
-    targetValue = if (isRolling && !reducedMotion) 1.09f else 1f,
-    animationSpec = tween(durationMillis = if (reducedMotion) 0 else 110, easing = FastOutSlowInEasing),
-    label = "die_scale",
-  )
-  val animRot by animateFloatAsState(
-    targetValue = if (isRolling && !reducedMotion) ((shown ?: 1) % 2 * 2 - 1) * 10f else 0f,
-    animationSpec = tween(durationMillis = if (reducedMotion) 0 else 75),
-    label = "die_rot",
-  )
 
-  Surface(
-    shape = RoundedCornerShape(14.dp),
-    color = Color(0xFFF8FAFC),
-    border = BorderStroke(2.5.dp, accentColor),
-    shadowElevation = 4.dp,
+  val tumbleProgress = remember { androidx.compose.animation.core.Animatable(1f) }
+  androidx.compose.runtime.LaunchedEffect(isRolling, rollSequence, reducedMotion) {
+    if (isRolling) {
+      val duration =
+        if (reducedMotion) com.example.lanfilebox.hub.LudoDiceSpec.REDUCED_MOTION_DURATION_MS.toInt()
+        else com.example.lanfilebox.hub.LudoDiceSpec.ROLL_DURATION_MS.toInt()
+      tumbleProgress.snapTo(0f)
+      tumbleProgress.animateTo(
+        targetValue = 1f,
+        animationSpec =
+          tween(
+            durationMillis = duration,
+            easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 0.85f, 0.35f, 1.0f),
+          ),
+      )
+    } else {
+      tumbleProgress.snapTo(1f)
+    }
+  }
+
+  val p = if (isRolling) tumbleProgress.value else 1f
+  val bounce = com.example.lanfilebox.hub.LudoDiceSpec.bounceHeight(p, reducedMotion = reducedMotion)
+  val activeTumble = isRolling && p < 1f
+  val settleFade = if (activeTumble) (1f - ((p - 0.72f) / 0.28f).coerceIn(0f, 1f)) else 0f
+
+  val rotX =
+    when {
+      !activeTumble || reducedMotion -> 0f
+      else -> kotlin.math.sin(p * kotlin.math.PI * 2.5).toFloat() * 34f * settleFade
+    }
+  val rotY =
+    when {
+      !activeTumble -> 0f
+      reducedMotion -> kotlin.math.sin(p * kotlin.math.PI).toFloat() * 10f
+      else -> kotlin.math.sin(p * kotlin.math.PI * 3.0 + 0.55).toFloat() * 38f * settleFade
+    }
+  val rotZ =
+    when {
+      !activeTumble || reducedMotion -> 0f
+      else -> kotlin.math.sin(p * kotlin.math.PI * 4.0).toFloat() * 14f * settleFade
+    }
+  val scale =
+    when {
+      !activeTumble || reducedMotion -> 1f
+      else -> 1f + bounce * 0.13f
+    }
+  val alphaVal =
+    when {
+      !activeTumble || !reducedMotion -> 1f
+      else -> 0.72f + 0.28f * p
+    }
+
+  val shownFace =
+    com.example.lanfilebox.hub.LudoDiceSpec.displayedFace(
+      finalValue = committed,
+      isRolling = isRolling && p < 1f,
+      progress = p,
+      reducedMotion = reducedMotion,
+    )
+  val pipCoords = com.example.lanfilebox.hub.LudoDiceSpec.pipPositions(shownFace)
+
+  val density = androidx.compose.ui.platform.LocalDensity.current
+  val liftPx = with(density) { (size * 0.18f).toPx() } * bounce
+
+  Box(
     modifier =
       modifier
         .size(size)
-        .graphicsLayer {
-          scaleX = animScale
-          scaleY = animScale
-          rotationZ = animRot
-        }
-        .testTag("ludo_die_face")
-        .semantics { contentDescription = desc },
+        .testTag(testTag)
+        .semantics { contentDescription = contentDescOverride ?: desc },
+    contentAlignment = Alignment.Center,
   ) {
-    Canvas(modifier = Modifier.padding(8.dp)) {
-      val pipColor = Color(0xFF071A3D)
-      val r = this.size.minDimension * 0.125f
-      val l = this.size.width * 0.2f
-      val c = this.size.width * 0.5f
-      val rt = this.size.width * 0.8f
-      val t = this.size.height * 0.2f
-      val m = this.size.height * 0.5f
-      val b = this.size.height * 0.8f
-      val pips =
-        when (shown) {
-          1 -> listOf(Offset(c, m))
-          2 -> listOf(Offset(l, t), Offset(rt, b))
-          3 -> listOf(Offset(l, t), Offset(c, m), Offset(rt, b))
-          4 -> listOf(Offset(l, t), Offset(rt, t), Offset(l, b), Offset(rt, b))
-          5 -> listOf(Offset(l, t), Offset(rt, t), Offset(c, m), Offset(l, b), Offset(rt, b))
-          6 -> listOf(Offset(l, t), Offset(rt, t), Offset(l, m), Offset(rt, m), Offset(l, b), Offset(rt, b))
-          else -> emptyList()
+    // Contact shadow stays grounded while the die bounces above it
+    Canvas(modifier = Modifier.matchParentSize()) {
+      val shadowScale = (1f - bounce * 0.24f).coerceIn(0.68f, 1f)
+      val shadowAlpha = (0.36f - bounce * 0.15f).coerceIn(0.14f, 0.36f)
+      val shadowW = this.size.width * 0.80f * shadowScale
+      val shadowH = this.size.height * 0.20f * shadowScale
+      drawOval(
+        color = Color.Black.copy(alpha = shadowAlpha),
+        topLeft =
+          Offset(
+            x = (this.size.width - shadowW) * 0.5f + this.size.width * 0.03f,
+            y = this.size.height - shadowH * 0.82f,
+          ),
+        size = androidx.compose.ui.geometry.Size(shadowW, shadowH),
+      )
+    }
+
+    // 2.5D rounded ivory cube with right + bottom thickness faces and inset pips
+    Canvas(
+      modifier =
+        Modifier.matchParentSize()
+          .padding(horizontal = 2.dp, vertical = 2.dp)
+          .graphicsLayer {
+            cameraDistance = 12f * this.density
+            rotationX = rotX
+            rotationY = rotY
+            rotationZ = rotZ
+            translationY = -liftPx
+            scaleX = scale
+            scaleY = scale
+            alpha = alphaVal
+          },
+    ) {
+      val w = this.size.width
+      val h = this.size.height
+      // Perspective thickness offsets for believable physical cube depth
+      val depthX = w * 0.13f
+      val depthY = h * 0.15f
+      val faceW = w - depthX
+      val faceH = h - depthY
+      val corner = faceW * 0.24f
+      val cr = androidx.compose.ui.geometry.CornerRadius(corner, corner)
+
+      // Subtle active accent halo ring underneath the cube
+      if (isActiveHighlight) {
+        drawRoundRect(
+          color = accentColor.copy(alpha = 0.24f),
+          topLeft = Offset(-w * 0.03f, -h * 0.03f),
+          size = androidx.compose.ui.geometry.Size(w * 1.06f, h * 1.06f),
+          cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner * 1.18f, corner * 1.18f),
+        )
+      }
+
+      // 3D base body representing extruded right + bottom bevel thickness
+      val bodyPath =
+        androidx.compose.ui.graphics.Path().apply {
+          val sideOffset = depthX * 0.92f
+          val bottomOffset = depthY * 0.92f
+          moveTo(corner, bottomOffset)
+          lineTo(faceW - corner, bottomOffset)
+          // Connect smoothly around the front-top-right to the back-bottom-right
+          lineTo(faceW + sideOffset, corner + bottomOffset)
+          lineTo(faceW + sideOffset, faceH + bottomOffset - corner)
+          quadraticTo(
+            faceW + sideOffset,
+            faceH + bottomOffset,
+            faceW + sideOffset - corner,
+            faceH + bottomOffset,
+          )
+          lineTo(sideOffset + corner * 0.6f, faceH + bottomOffset)
+          quadraticTo(sideOffset, faceH + bottomOffset, 0f, faceH - corner * 0.4f)
+          close()
         }
-      if (pips.isEmpty()) {
-        drawCircle(color = accentColor.copy(alpha = 0.25f), radius = r * 1.45f, center = Offset(c, m))
-        drawCircle(color = accentColor, radius = r * 0.7f, center = Offset(c, m))
+      drawPath(
+        path = bodyPath,
+        brush =
+          androidx.compose.ui.graphics.Brush.linearGradient(
+            colors = listOf(Color(0xFFDAD3C6), Color(0xFFB7AEA0), Color(0xFF9F9687)),
+            start = Offset(faceW * 0.6f, depthY),
+            end = Offset(w, h),
+          ),
+      )
+
+      // Lower shadow bevel lip for crisp side separation
+      drawRoundRect(
+        color = Color(0xFF8C8274).copy(alpha = 0.35f),
+        topLeft = Offset(depthX * 0.7f, depthY * 0.9f),
+        size = androidx.compose.ui.geometry.Size(faceW, faceH),
+        cornerRadius = cr,
+        style = androidx.compose.ui.graphics.drawscope.Stroke(width = (w * 0.025f).coerceAtLeast(1f)),
+      )
+
+      // Right-bottom shaded block giving clean ivory edge thickness
+      drawRoundRect(
+        brush =
+          androidx.compose.ui.graphics.Brush.linearGradient(
+            colors = listOf(Color(0xFFDED7CB), Color(0xFFBEB5A6)),
+            start = Offset(0f, 0f),
+            end = Offset(w, h),
+          ),
+        topLeft = Offset(depthX * 0.85f, depthY * 0.95f),
+        size = androidx.compose.ui.geometry.Size(faceW, faceH),
+        cornerRadius = cr,
+      )
+
+      // Subtle bevel rim between front and side faces
+      drawRoundRect(
+        color = Color(0xFFC7BFB0),
+        topLeft = Offset(depthX * 0.42f, depthY * 0.46f),
+        size = androidx.compose.ui.geometry.Size(faceW, faceH),
+        cornerRadius = cr,
+      )
+
+      // Front ivory face with natural top-left directional lighting gradient
+      drawRoundRect(
+        brush =
+          androidx.compose.ui.graphics.Brush.linearGradient(
+            colors = listOf(Color(0xFFFFFEFB), Color(0xFFF6F2E9), Color(0xFFE7E0D3)),
+            start = Offset(0f, 0f),
+            end = Offset(faceW, faceH),
+          ),
+        topLeft = Offset(0f, 0f),
+        size = androidx.compose.ui.geometry.Size(faceW, faceH),
+        cornerRadius = cr,
+      )
+
+      // Top-left specular inner highlight bevel
+      drawRoundRect(
+        color = Color.White.copy(alpha = 0.88f),
+        topLeft = Offset(1.2f, 1.2f),
+        size = androidx.compose.ui.geometry.Size(faceW - 2.4f, faceH - 2.4f),
+        cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner * 0.92f, corner * 0.92f),
+        style = androidx.compose.ui.graphics.drawscope.Stroke(width = (w * 0.035f).coerceAtLeast(1.2f)),
+      )
+
+      // Outer rim border tinted gently with player accent when active
+      drawRoundRect(
+        color = if (isActiveHighlight) accentColor else Color(0xFFADA495).copy(alpha = 0.72f),
+        topLeft = Offset(0f, 0f),
+        size = androidx.compose.ui.geometry.Size(faceW, faceH),
+        cornerRadius = cr,
+        style =
+          androidx.compose.ui.graphics.drawscope.Stroke(
+            width = (if (isActiveHighlight) w * 0.052f else w * 0.028f).coerceAtLeast(1.2f),
+          ),
+      )
+
+      // Draw inset circular pips for values 1..6
+      val inset = faceW * 0.08f
+      val innerW = faceW - inset * 2f
+      val innerH = faceH - inset * 2f
+      val pipRadius = minOf(faceW, faceH) * 0.105f
+      val pipColor = Color(0xFF14213D)
+
+      if (pipCoords.isEmpty()) {
+        val cx = faceW * 0.5f
+        val cy = faceH * 0.5f
+        drawCircle(color = accentColor.copy(alpha = 0.18f), radius = pipRadius * 1.65f, center = Offset(cx, cy))
+        drawCircle(
+          color = accentColor.copy(alpha = 0.85f),
+          radius = pipRadius * 0.85f,
+          center = Offset(cx, cy),
+        )
+        drawCircle(
+          color = Color.White.copy(alpha = 0.45f),
+          radius = pipRadius * 0.3f,
+          center = Offset(cx - pipRadius * 0.25f, cy - pipRadius * 0.25f),
+        )
       } else {
-        pips.forEach { p -> drawCircle(color = pipColor, radius = r, center = p) }
+        pipCoords.forEach { pt ->
+          val px = inset + pt.x * innerW
+          val py = inset + pt.y * innerH
+          // Recessed cavity rim highlight on bottom-right
+          drawCircle(
+            color = Color.White.copy(alpha = 0.55f),
+            radius = pipRadius * 1.06f,
+            center = Offset(px + pipRadius * 0.10f, py + pipRadius * 0.14f),
+          )
+          // Recessed top-left inner shadow
+          drawCircle(
+            color = Color(0xFF0A1020).copy(alpha = 0.55f),
+            radius = pipRadius * 1.05f,
+            center = Offset(px - pipRadius * 0.08f, py - pipRadius * 0.10f),
+          )
+          // Crisp high-contrast inset pip core
+          drawCircle(
+            brush =
+              androidx.compose.ui.graphics.Brush.radialGradient(
+                colors = listOf(Color(0xFF283754), pipColor, Color(0xFF0B1325)),
+                center = Offset(px + pipRadius * 0.18f, py + pipRadius * 0.22f),
+                radius = pipRadius * 1.2f,
+              ),
+            radius = pipRadius,
+            center = Offset(px, py),
+          )
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Player-adjacent corner panel pairing ownership metadata (color, avatar, human/computer,
+ * remaining/finished counts, turn state) with that player's own turn-gated tappable die control.
+ */
+@Composable
+fun LudoPlayerCornerPanel(
+  cornerColor: LudoColor,
+  player: LudoPlayer?,
+  isActive: Boolean,
+  isThinking: Boolean,
+  isRollingThisPlayer: Boolean,
+  dieValue: Int?,
+  finishedCount: Int,
+  consecutiveSixes: Int,
+  phase: LudoPhase,
+  canRoll: Boolean,
+  alignEnd: Boolean,
+  compact: Boolean = false,
+  rollSequence: Int = 0,
+  onRoll: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val tokens = LocalLudoTokens.current
+  val pColor = tokens.playerColor(cornerColor)
+  val isOccupied = player != null
+  val isComputer = player?.controller == LudoControllerType.COMPUTER
+  val rollEnabled = isOccupied && isActive && canRoll && phase == LudoPhase.WAITING_FOR_ROLL
+  val remainingCount = (4 - finishedCount).coerceAtLeast(0)
+  val controllerLabel =
+    when {
+      !isOccupied -> "Open"
+      isComputer -> "Computer"
+      else -> "Human"
+    }
+  val stateWord =
+    when {
+      !isOccupied -> "unused"
+      phase == LudoPhase.GAME_OVER && finishedCount >= 4 -> "won"
+      phase == LudoPhase.GAME_OVER -> "finished"
+      phase == LudoPhase.PAUSED -> "paused"
+      isRollingThisPlayer -> "rolling"
+      isActive && isThinking && isComputer -> "thinking"
+      isActive && phase == LudoPhase.AWAITING_TOKEN_SELECTION && !isComputer -> "choose token"
+      rollEnabled -> "roll"
+      isActive && isComputer -> "turn"
+      else -> "waiting"
+    }
+  val badgeLabel =
+    when {
+      !isOccupied -> "OPEN"
+      phase == LudoPhase.GAME_OVER && finishedCount >= 4 -> "WON"
+      isRollingThisPlayer -> "ROLL…"
+      isActive && isThinking && isComputer -> "THINK…"
+      isActive && phase == LudoPhase.AWAITING_TOKEN_SELECTION && !isComputer -> "MOVE"
+      rollEnabled && consecutiveSixes > 0 -> "6×$consecutiveSixes ROLL"
+      rollEnabled -> "ROLL"
+      isActive && isComputer -> "AI"
+      else -> "WAIT"
+    }
+
+  val dieSize = if (compact) 46.dp else 52.dp
+  val panelAlpha =
+    when {
+      !isOccupied -> 0.42f
+      isActive -> 1f
+      else -> 0.68f
+    }
+  val borderColor =
+    when {
+      rollEnabled -> tokens.highlightBlue
+      isActive && isOccupied -> pColor
+      else -> tokens.border
+    }
+  val dieA11yLabel =
+    when {
+      !isOccupied -> "${cornerColor.displayName} seat unused"
+      rollEnabled -> "Roll ${cornerColor.displayName.lowercase()} player's dice"
+      else -> "${cornerColor.displayName}, ${controllerLabel.lowercase()}, $stateWord"
+    }
+
+  Surface(
+    shape = RoundedCornerShape(tokens.radiusMd),
+    color = if (isActive && isOccupied) tokens.cardBg else tokens.elevatedPanel,
+    border = BorderStroke(if (isActive && isOccupied) 2.dp else 1.dp, borderColor),
+    tonalElevation = if (isActive && isOccupied) tokens.panelElevation else 0.dp,
+    modifier =
+      modifier
+        .alpha(panelAlpha)
+        .testTag("ludo_player_panel_${cornerColor.id}")
+        .semantics {
+          contentDescription =
+            if (player != null) {
+              "${player.name}, ${cornerColor.displayName}, $controllerLabel, $stateWord, $remainingCount remaining, $finishedCount finished"
+            } else {
+              "${cornerColor.displayName}, open seat"
+            }
+        },
+  ) {
+    Row(
+      modifier =
+        Modifier.fillMaxWidth()
+          .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = if (compact) 4.dp else 6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
+    ) {
+      val infoBlock: @Composable (Modifier) -> Unit = { m ->
+        Column(
+          modifier = m,
+          horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
+          verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            if (!alignEnd) {
+              Box(
+                modifier =
+                  Modifier.size(18.dp)
+                    .clip(CircleShape)
+                    .background(if (isOccupied) pColor else tokens.border)
+                    .border(1.dp, Color.White.copy(alpha = 0.9f), CircleShape),
+                contentAlignment = Alignment.Center,
+              ) {
+                if (player != null) {
+                  Icon(
+                    imageVector = if (isComputer) Icons.Outlined.Computer else Icons.Outlined.Person,
+                    contentDescription = null,
+                    tint = tokens.onPlayerColor(cornerColor),
+                    modifier = Modifier.size(11.dp),
+                  )
+                }
+              }
+            }
+            Text(
+              text = player?.name ?: cornerColor.displayName,
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = tokens.mainText,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+            if (alignEnd) {
+              Box(
+                modifier =
+                  Modifier.size(18.dp)
+                    .clip(CircleShape)
+                    .background(if (isOccupied) pColor else tokens.border)
+                    .border(1.dp, Color.White.copy(alpha = 0.9f), CircleShape),
+                contentAlignment = Alignment.Center,
+              ) {
+                if (player != null) {
+                  Icon(
+                    imageVector = if (isComputer) Icons.Outlined.Computer else Icons.Outlined.Person,
+                    contentDescription = null,
+                    tint = tokens.onPlayerColor(cornerColor),
+                    modifier = Modifier.size(11.dp),
+                  )
+                }
+              }
+            }
+          }
+          Text(
+            text =
+              if (player != null) "$controllerLabel · $finishedCount/4 home · $remainingCount left"
+              else "Inactive seat",
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.secondaryText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color =
+              when {
+                rollEnabled -> tokens.primaryBlue
+                isActive && isOccupied -> pColor
+                else -> tokens.secondaryBg
+              },
+          ) {
+            Text(
+              text = badgeLabel,
+              style = MaterialTheme.typography.labelSmall,
+              fontWeight = FontWeight.Bold,
+              color =
+                when {
+                  rollEnabled -> Color.White
+                  isActive && isOccupied -> tokens.onPlayerColor(cornerColor)
+                  else -> tokens.secondaryText
+                },
+              maxLines = 1,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+            )
+          }
+        }
+      }
+
+      val diceControl: @Composable () -> Unit = {
+        Box(
+          contentAlignment = Alignment.Center,
+          modifier =
+            Modifier.size(maxOf(48.dp, dieSize + 4.dp))
+              .testTag("ludo_roll_btn_${cornerColor.id}")
+              .semantics {
+                contentDescription = dieA11yLabel
+                if (!rollEnabled) disabled()
+              }
+              .clickable(
+                enabled = rollEnabled,
+                role = Role.Button,
+                onClickLabel = "Roll ${cornerColor.displayName.lowercase()} player's dice",
+                onClick = onRoll,
+              ),
+        ) {
+          LudoDieFace(
+            value = dieValue,
+            isRolling = isRollingThisPlayer,
+            accentColor =
+              when {
+                rollEnabled -> tokens.highlightBlue
+                isActive && isOccupied -> pColor
+                else -> tokens.border
+              },
+            size = dieSize,
+            rollSequence = rollSequence,
+            isActiveHighlight = rollEnabled || (isActive && isOccupied && isRollingThisPlayer),
+            testTag = "ludo_die_face_${cornerColor.id}",
+            contentDescOverride = dieA11yLabel,
+          )
+        }
+      }
+
+      if (alignEnd) {
+        diceControl()
+        infoBlock(Modifier.weight(1f))
+      } else {
+        infoBlock(Modifier.weight(1f))
+        diceControl()
       }
     }
   }

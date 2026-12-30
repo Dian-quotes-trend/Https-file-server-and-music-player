@@ -355,4 +355,95 @@ class ChessEngineTest {
     }
     assertTrue("fromFen must reject positions missing a king", threw)
   }
+
+  @Test
+  fun quiescenceInCheck_searchesQuietEvasionsAndDetectsCheckmate() {
+    // Checkmated position: White King h1 mated by Black Rook a1 + Black Rook b2
+    val checkmated = ChessEngine.fromFen("6k1/8/8/8/8/8/1r6/r6K w - - 0 1")
+    assertEquals(ChessGameStatus.CHECKMATE, checkmated.status)
+    val qMateScore = ChessEngine.quiescenceScoreForTest(checkmated)
+    assertTrue("Quiescence in checkmate must return negative mate score, got $qMateScore", qMateScore < -20_000)
+
+    // Quiet evasion only: White King h1 attacked by Black Rook h8, no captures/blocks available; only Kg2/Kg1 quiet moves escape.
+    val quietEvasion = ChessEngine.fromFen("6kr/8/8/8/8/8/8/7K w - - 0 1")
+    assertEquals(ChessGameStatus.CHECK, quietEvasion.status)
+    val qEvasionScore = ChessEngine.quiescenceScoreForTest(quietEvasion)
+    // Must not falsely return mate score because quiet Kg1 escapes check!
+    assertTrue("Quiescence must find quiet evasion Kg1 instead of mating or standing pat, got $qEvasionScore", qEvasionScore > -20_000)
+
+    // Block/capture evasion: White King e1 in check from Black Rook e8, White Queen c3 can block on e3.
+    val blockEvasion = ChessEngine.fromFen("4r1k1/8/8/8/8/2Q5/8/4K3 w - - 0 1")
+    assertEquals(ChessGameStatus.CHECK, blockEvasion.status)
+    val bestBlock = ChessEngine.searchBestMove(blockEvasion, targetElo = 1700, allowBook = false, humanStyle = false)
+    assertNotNull(bestBlock)
+    assertTrue(ChessEngine.legalMoves(blockEvasion).contains(bestBlock!!.move))
+    assertFalse("Must not return checkmate score when legal evasion exists", bestBlock.scoreCp < -20_000)
+  }
+
+  @Test
+  fun targetElo_differentiatesProfilesWithinSameBandAndSupportsCancellation() {
+    val p750 = com.example.lanfilebox.hub.ChessStrengthProfile.fromTargetElo(750)
+    val p850 = com.example.lanfilebox.hub.ChessStrengthProfile.fromTargetElo(850)
+    assertEquals(com.example.lanfilebox.hub.ChessDifficulty.EASY, p750.band)
+    assertEquals(com.example.lanfilebox.hub.ChessDifficulty.EASY, p850.band)
+    assertTrue("850 must get larger node budget than 750", p850.nodeBudget > p750.nodeBudget)
+    assertTrue("850 must get larger time budget than 750", p850.timeBudgetMs > p750.timeBudgetMs)
+    assertTrue("850 must get tighter candidate window than 750", p850.candidateWindowCp < p750.candidateWindowCp)
+    assertTrue("850 must enable quiescence while 750 disables it", p850.useQuiescence && !p750.useQuiescence)
+
+    // Clamp bounds
+    assertEquals(300, com.example.lanfilebox.hub.ChessStrengthProfile.fromTargetElo(50).targetElo)
+    assertEquals(2400, com.example.lanfilebox.hub.ChessStrengthProfile.fromTargetElo(9999).targetElo)
+
+    // Diagnostics populated and exact targetElo preserved
+    val start = ChessEngine.initialState()
+    val res1 = ChessEngine.searchBestMove(start, targetElo = 850, allowBook = false, humanStyle = true, random = java.util.Random(123L))
+    val res2 = ChessEngine.searchBestMove(start, targetElo = 850, allowBook = false, humanStyle = true, random = java.util.Random(123L))
+    assertNotNull(res1)
+    assertNotNull(res1!!.diagnostics)
+    assertEquals(850, res1.diagnostics!!.targetElo)
+    assertEquals("Fixed seed must yield deterministic move", res1.move, res2!!.move)
+
+    // Immediate cancellation stops search and returns null
+    val cancelled = ChessEngine.searchBestMove(start, targetElo = 1700, allowBook = false, isCancelled = { true })
+    assertNull(cancelled)
+  }
+
+  @Test
+  fun thinkingPacer_samplesWithinConfiguredBoundsAndSubtractsSearchTime() {
+    val rng = java.util.Random(77L)
+    com.example.lanfilebox.hub.ChessPositionComplexity.entries.forEach { cat ->
+      repeat(50) {
+        val d = com.example.lanfilebox.hub.ChessThinkingPacer.sampleTargetDurationMs(cat, rng)
+        assertTrue(
+          "Expected $cat duration in ${cat.minDelayMs}..${cat.maxDelayMs}, got $d",
+          d in cat.minDelayMs..cat.maxDelayMs,
+        )
+      }
+    }
+    assertEquals(650L, com.example.lanfilebox.hub.ChessThinkingPacer.remainingDelayMs(1200L, 550L))
+    assertEquals(0L, com.example.lanfilebox.hub.ChessThinkingPacer.remainingDelayMs(1200L, 1600L))
+
+    // Only legal move (h8h7) classifies as FORCED_OR_ONLY_MOVE
+    val onlyOne = ChessEngine.fromFen("R6k/8/5K2/8/8/8/8/8 b - - 0 1")
+    assertEquals(1, ChessEngine.legalMoves(onlyOne).size)
+    val complexity = com.example.lanfilebox.hub.ChessThinkingPacer.classifyComplexity(onlyOne, null)
+    assertEquals(com.example.lanfilebox.hub.ChessPositionComplexity.FORCED_OR_ONLY_MOVE, complexity)
+  }
+
+  @Test
+  fun eloExpectedScoreFormula_andMultiProfileLegalPlayCheck() {
+    fun expectedScore(diff: Double): Double = 1.0 / (1.0 + Math.pow(10.0, -diff / 400.0))
+    assertEquals(0.5, expectedScore(0.0), 1e-6)
+    assertTrue(expectedScore(400.0) in 0.90..0.92)
+    assertTrue(expectedScore(-400.0) in 0.08..0.10)
+
+    // Verify mate-in-1 is still found by Medium, Hard, and Grandmaster with humanStyle enabled.
+    val mateIn1 = ChessEngine.fromFen("6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1")
+    listOf(1200, 1700, 2300).forEach { elo ->
+      val res = ChessEngine.searchBestMove(mateIn1, targetElo = elo, allowBook = false, humanStyle = true, random = java.util.Random(42L))
+      assertNotNull(res)
+      assertEquals("Target Elo $elo must find forced mate Ra8#", "a1a8", res!!.move.toUci())
+    }
+  }
 }

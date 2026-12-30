@@ -117,7 +117,181 @@ enum class ChessDifficulty(
         "master", "expert", "gm", "grandmaster" -> GRANDMASTER
         else -> EASY
       }
+
+    fun fromTargetElo(targetElo: Int): ChessDifficulty {
+      val clamped = targetElo.coerceIn(ChessStrengthProfile.MIN_ELO, ChessStrengthProfile.MAX_ELO)
+      return when {
+        clamped <= 550 -> BEGINNER
+        clamped <= 950 -> EASY
+        clamped <= 1450 -> MEDIUM
+        clamped <= 1950 -> HARD
+        else -> GRANDMASTER
+      }
+    }
   }
+}
+
+/**
+ * Search budget and human-like selection profile derived continuously from an exact numeric
+ * target Elo (300..2400). Values are unverified target estimates until match calibration completes.
+ */
+data class ChessStrengthProfile(
+  val targetElo: Int,
+  val band: ChessDifficulty,
+  val maxDepth: Int,
+  val timeBudgetMs: Long,
+  val nodeBudget: Int,
+  val useQuiescence: Boolean,
+  val bookMaxPlies: Int,
+  val candidateWindowCp: Int,
+  val temperatureCp: Double,
+  val maxPoolSize: Int,
+  val evalNoiseCp: Int,
+  val blunderProbability: Double,
+  val maxInaccuracyCp: Int,
+) {
+  companion object {
+    const val MIN_ELO = 300
+    const val MAX_ELO = 2400
+
+    fun fromTargetElo(rawTargetElo: Int): ChessStrengthProfile {
+      val elo = rawTargetElo.coerceIn(MIN_ELO, MAX_ELO)
+      val t = (elo - MIN_ELO).toDouble() / (MAX_ELO - MIN_ELO).toDouble()
+      val band = ChessDifficulty.fromTargetElo(elo)
+      val maxDepth =
+        when {
+          elo < 550 -> 1
+          elo < 950 -> 2
+          elo < 1350 -> 3
+          elo < 1700 -> 4
+          elo < 2050 -> 5
+          else -> 6
+        }
+      val timeBudgetMs = (140.0 + t * t * 2260.0).toLong().coerceIn(140L, 2400L)
+      val nodeBudget = (3_500.0 + Math.pow(t, 2.3) * 346_500.0).toInt().coerceIn(3_500, 350_000)
+      val useQuiescence = elo >= 800
+      val bookMaxPlies = (2 + (t * 12.0).toInt()).coerceIn(2, 14)
+      val candidateWindowCp =
+        when {
+          elo <= 550 -> (340 - ((elo - 300) * 80) / 250).coerceIn(240, 340)
+          elo <= 950 -> (240 - ((elo - 550) * 140) / 400).coerceIn(100, 240)
+          elo <= 1450 -> (100 - ((elo - 950) * 68) / 500).coerceIn(32, 100)
+          elo <= 1950 -> (32 - ((elo - 1450) * 18) / 500).coerceIn(14, 32)
+          else -> (14 - ((elo - 1950) * 8) / 450).coerceIn(6, 14)
+        }
+      val temperatureCp =
+        when {
+          elo <= 550 -> 115.0 - ((elo - 300) / 250.0) * 35.0
+          elo <= 950 -> 80.0 - ((elo - 550) / 400.0) * 42.0
+          elo <= 1450 -> 38.0 - ((elo - 950) / 500.0) * 22.0
+          elo <= 1950 -> 16.0 - ((elo - 1450) / 500.0) * 9.0
+          else -> 7.0 - ((elo - 1950) / 450.0) * 3.5
+        }.coerceAtLeast(3.0)
+      val maxPoolSize =
+        when {
+          elo <= 550 -> 8
+          elo <= 950 -> 6
+          elo <= 1450 -> 4
+          elo <= 1950 -> 3
+          else -> 2
+        }
+      val evalNoiseCp =
+        if (elo >= 1800) 0
+        else (((1800 - elo).toDouble() / 1500.0) * 60.0).toInt().coerceIn(0, 60)
+      val blunderProbability =
+        when {
+          elo <= 550 -> 0.24 - ((elo - 300) / 250.0) * 0.08
+          elo <= 950 -> 0.16 - ((elo - 550) / 400.0) * 0.10
+          elo <= 1450 -> 0.06 - ((elo - 950) / 500.0) * 0.045
+          else -> 0.0
+        }.coerceIn(0.0, 0.24)
+      val maxInaccuracyCp =
+        when {
+          elo <= 550 -> 320
+          elo <= 950 -> 210
+          elo <= 1450 -> 110
+          else -> 0
+        }
+      return ChessStrengthProfile(
+        targetElo = elo,
+        band = band,
+        maxDepth = maxDepth,
+        timeBudgetMs = timeBudgetMs,
+        nodeBudget = nodeBudget,
+        useQuiescence = useQuiescence,
+        bookMaxPlies = bookMaxPlies,
+        candidateWindowCp = candidateWindowCp,
+        temperatureCp = temperatureCp,
+        maxPoolSize = maxPoolSize,
+        evalNoiseCp = evalNoiseCp,
+        blunderProbability = blunderProbability,
+        maxInaccuracyCp = maxInaccuracyCp,
+      )
+    }
+  }
+}
+
+data class ChessSearchDiagnostics(
+  val targetElo: Int,
+  val depthReached: Int,
+  val nodesSearched: Int,
+  val elapsedMs: Long,
+  val cutoffReason: String,
+)
+
+enum class ChessPositionComplexity(
+  val minDelayMs: Long,
+  val maxDelayMs: Long,
+) {
+  FORCED_OR_ONLY_MOVE(500L, 1000L),
+  OPENING_BOOK(800L, 1400L),
+  ORDINARY(1000L, 2000L),
+  COMPLEX(1500L, 3000L),
+}
+
+/**
+ * Shared human-like thinking-time policy for native and browser/API chess.
+ * Search elapsed time is always subtracted from the target duration.
+ */
+object ChessThinkingPacer {
+  fun classifyComplexity(
+    state: ChessState,
+    result: ChessSearchResult?,
+    legalMoveCount: Int = ChessEngine.legalMoves(state).size,
+  ): ChessPositionComplexity {
+    if (legalMoveCount <= 1) return ChessPositionComplexity.FORCED_OR_ONLY_MOVE
+    if (result?.isBook == true) return ChessPositionComplexity.OPENING_BOOK
+    val lastMove = state.lastMove
+    val isRecapture =
+      lastMove != null &&
+        result != null &&
+        result.move.to == lastMove.to &&
+        (state.pieceAt(lastMove.to) != null)
+    if (isRecapture && state.status != ChessGameStatus.CHECK && legalMoveCount <= 12) {
+      return ChessPositionComplexity.FORCED_OR_ONLY_MOVE
+    }
+    val nodes = result?.diagnostics?.nodesSearched ?: 0
+    val inCheck = state.status == ChessGameStatus.CHECK
+    val sharpEval = result != null && abs(result.scoreCp) in 120..800
+    val deepOrBusy = nodes >= 25_000 || (result?.depthReached ?: 0) >= 5
+    return if (inCheck || sharpEval || (deepOrBusy && legalMoveCount >= 18)) {
+      ChessPositionComplexity.COMPLEX
+    } else {
+      ChessPositionComplexity.ORDINARY
+    }
+  }
+
+  fun sampleTargetDurationMs(
+    complexity: ChessPositionComplexity,
+    random: Random = Random(),
+  ): Long {
+    val span = (complexity.maxDelayMs - complexity.minDelayMs).toInt()
+    return if (span <= 0) complexity.minDelayMs
+    else complexity.minDelayMs + random.nextInt(span + 1).toLong()
+  }
+
+  fun remainingDelayMs(targetDurationMs: Long, elapsedSearchMs: Long): Long =
+    (targetDurationMs - elapsedSearchMs.coerceAtLeast(0L)).coerceAtLeast(0L)
 }
 
 data class ChessSearchResult(
@@ -127,6 +301,7 @@ data class ChessSearchResult(
   val depthReached: Int,
   val isBook: Boolean,
   val reason: String,
+  val diagnostics: ChessSearchDiagnostics? = null,
 )
 
 data class ChessState(
@@ -641,8 +816,7 @@ object ChessEngine {
   }
 
   /**
-   * Difficulty-aware time-bounded engine search with Opening Book integration
-   * and optional human-like candidate sampling (principled yet non-robotic).
+   * Difficulty-aware time-bounded engine search delegating to the exact numeric Elo profile.
    */
   fun searchBestMove(
     state: ChessState,
@@ -650,15 +824,53 @@ object ChessEngine {
     allowBook: Boolean = true,
     humanStyle: Boolean = true,
     random: Random = Random(),
-  ): ChessSearchResult? {
-    val legal = legalMoves(state)
-    if (legal.isEmpty()) return null
+    isCancelled: () -> Boolean = { false },
+  ): ChessSearchResult? =
+    searchBestMove(
+      state = state,
+      targetElo = difficulty.approxElo,
+      allowBook = allowBook,
+      humanStyle = humanStyle,
+      random = random,
+      isCancelled = isCancelled,
+    )
 
-    if (allowBook && state.uciHistory.size < 14) {
+  /**
+   * Continuous target-Elo engine search with Opening Book integration, bounded candidate
+   * sampling, calibrated blunder/inaccuracy budget, node/time cutoffs, and cancellation.
+   */
+  fun searchBestMove(
+    state: ChessState,
+    targetElo: Int,
+    allowBook: Boolean = true,
+    humanStyle: Boolean = true,
+    random: Random = Random(),
+    isCancelled: () -> Boolean = { false },
+  ): ChessSearchResult? {
+    val startNs = System.nanoTime()
+    val profile = ChessStrengthProfile.fromTargetElo(targetElo)
+    val legal = legalMoves(state)
+    if (legal.isEmpty() || isCancelled()) return null
+
+    if (legal.size == 1) {
+      val onlyMove = legal.first()
+      val after = applyMove(state, onlyMove)
+      val san = after.moveHistorySan.lastOrNull() ?: onlyMove.toUci()
+      val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+      return ChessSearchResult(
+        move = onlyMove,
+        san = san,
+        scoreCp = 0,
+        depthReached = 0,
+        isBook = false,
+        reason = "Only legal move",
+        diagnostics = ChessSearchDiagnostics(profile.targetElo, 0, 1, elapsedMs, "only_move"),
+      )
+    }
+
+    if (allowBook && state.uciHistory.size < profile.bookMaxPlies) {
       val bookPick =
-        if ((difficulty == ChessDifficulty.BEGINNER || difficulty == ChessDifficulty.EASY) && state.uciHistory.size >= 4) {
-          null
-        } else if (humanStyle) {
+        if (humanStyle) {
           OpeningBook.pickBookMove(state, random)
         } else {
           OpeningBook.pickTopBookMove(state)
@@ -666,6 +878,7 @@ object ChessEngine {
       if (bookPick != null) {
         val after = applyMove(state, bookPick.move)
         val san = after.moveHistorySan.lastOrNull() ?: bookPick.move.toUci()
+        val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
         return ChessSearchResult(
           move = bookPick.move,
           san = san,
@@ -673,120 +886,70 @@ object ChessEngine {
           depthReached = 0,
           isBook = true,
           reason = "Opening book: ${bookPick.openingName}",
+          diagnostics = ChessSearchDiagnostics(profile.targetElo, 0, 0, elapsedMs, "book"),
         )
       }
     }
 
     val fb = FastBoard.fromState(state)
-    val chosenPair =
-      when (difficulty) {
-        ChessDifficulty.BEGINNER -> {
-          val budgetNs = 200_000_000L
-          val searcher = AlphaBetaSearcher(deadlineNs = System.nanoTime() + budgetNs, useQuiescence = false)
-          val scored = searcher.scoreRootMoves(fb, depth = 1)
-          if (scored.isEmpty()) {
-            Pair(legal.first(), 0 to 1)
-          } else {
-            val picked =
-              if (humanStyle) {
-                pickHumanCandidate(
-                  candidates = scored,
-                  maxWindowCp = 300,
-                  temperatureCp = 95.0,
-                  maxPoolSize = 7,
-                  random = random,
-                )
-              } else {
-                scored[random.nextInt(scored.size)]
-              }
-            val moveObj = decodeFastMove(legal, picked.first) ?: legal.first()
-            Pair(moveObj, picked.second to 1)
-          }
-        }
-        ChessDifficulty.EASY -> {
-          val budgetNs = 300_000_000L
-          val searcher = AlphaBetaSearcher(deadlineNs = System.nanoTime() + budgetNs, useQuiescence = false)
-          val scored = searcher.scoreRootMoves(fb, depth = 2)
-          if (scored.isEmpty()) {
-            Pair(legal.first(), 0 to 1)
-          } else {
-            val picked =
-              if (humanStyle) {
-                pickHumanCandidate(
-                  candidates = scored,
-                  maxWindowCp = 180,
-                  temperatureCp = 50.0,
-                  maxPoolSize = 5,
-                  random = random,
-                )
-              } else {
-                scored.first()
-              }
-            val moveObj = decodeFastMove(legal, picked.first) ?: legal.first()
-            Pair(moveObj, picked.second to 2)
-          }
-        }
-        ChessDifficulty.MEDIUM -> {
-          val searcher = AlphaBetaSearcher(deadlineNs = System.nanoTime() + 700_000_000L, useQuiescence = true)
-          val res = searcher.iterativeDeepening(fb, maxDepth = 3, candidateWindowCp = if (humanStyle) 42 else 0)
-          val picked =
-            if (res != null && humanStyle && res.candidates.size > 1) {
-              pickHumanCandidate(
-                candidates = res.candidates,
-                maxWindowCp = 42,
-                temperatureCp = 20.0,
-                maxPoolSize = 4,
-                random = random,
-              )
-            } else {
-              res?.let { it.moveInt to it.score }
-            }
-          val moveObj = picked?.let { decodeFastMove(legal, it.first) } ?: legal.first()
-          Pair(moveObj, (picked?.second ?: 0) to (res?.depth ?: 3))
-        }
-        ChessDifficulty.HARD -> {
-          val searcher = AlphaBetaSearcher(deadlineNs = System.nanoTime() + 1_500_000_000L, useQuiescence = true)
-          val res = searcher.iterativeDeepening(fb, maxDepth = 5, candidateWindowCp = if (humanStyle) 18 else 0)
-          val picked =
-            if (res != null && humanStyle && res.candidates.size > 1) {
-              pickHumanCandidate(
-                candidates = res.candidates,
-                maxWindowCp = 18,
-                temperatureCp = 9.0,
-                maxPoolSize = 3,
-                random = random,
-              )
-            } else {
-              res?.let { it.moveInt to it.score }
-            }
-          val moveObj = picked?.let { decodeFastMove(legal, it.first) } ?: legal.first()
-          Pair(moveObj, (picked?.second ?: 0) to (res?.depth ?: 5))
-        }
-        ChessDifficulty.GRANDMASTER -> {
-          val searcher = AlphaBetaSearcher(deadlineNs = System.nanoTime() + 2_400_000_000L, useQuiescence = true)
-          val res = searcher.iterativeDeepening(fb, maxDepth = 6, candidateWindowCp = if (humanStyle) 8 else 0)
-          val picked =
-            if (res != null && humanStyle && res.candidates.size > 1) {
-              pickHumanCandidate(
-                candidates = res.candidates,
-                maxWindowCp = 8,
-                temperatureCp = 4.0,
-                maxPoolSize = 3,
-                random = random,
-              )
-            } else {
-              res?.let { it.moveInt to it.score }
-            }
-          val moveObj = picked?.let { decodeFastMove(legal, it.first) } ?: legal.first()
-          Pair(moveObj, (picked?.second ?: 0) to (res?.depth ?: 6))
-        }
+    val deadlineNs = startNs + profile.timeBudgetMs * 1_000_000L
+    val noiseSeed = if (profile.evalNoiseCp > 0) random.nextLong() else 0L
+    val searcher =
+      AlphaBetaSearcher(
+        deadlineNs = deadlineNs,
+        useQuiescence = profile.useQuiescence,
+        nodeBudget = profile.nodeBudget,
+        evalNoiseCp = if (humanStyle) profile.evalNoiseCp else 0,
+        evalNoiseRandom = if (humanStyle && profile.evalNoiseCp > 0) Random(noiseSeed) else null,
+        isCancelled = isCancelled,
+      )
+
+    val rootWindow =
+      if (humanStyle) {
+        maxOf(profile.candidateWindowCp, profile.maxInaccuracyCp)
+      } else {
+        0
       }
 
-    val bestMove = chosenPair.first
-    val (scoreCp, depthReached) = chosenPair.second
+    val res =
+      if (profile.maxDepth <= 2) {
+        val scored = searcher.scoreRootMoves(fb, depth = profile.maxDepth)
+        if (scored.isEmpty()) null
+        else RootMoveScore(scored.first().first, scored.first().second, profile.maxDepth, scored)
+      } else {
+        searcher.iterativeDeepening(fb, maxDepth = profile.maxDepth, candidateWindowCp = rootWindow)
+      }
+
+    if (isCancelled()) return null
+
+    val picked =
+      if (res != null && humanStyle && res.candidates.size > 1) {
+        pickHumanCandidate(
+          candidates = res.candidates,
+          maxWindowCp = profile.candidateWindowCp,
+          temperatureCp = profile.temperatureCp,
+          maxPoolSize = profile.maxPoolSize,
+          blunderProbability = profile.blunderProbability,
+          maxInaccuracyCp = profile.maxInaccuracyCp,
+          random = random,
+        )
+      } else {
+        res?.let { it.moveInt to it.score }
+      }
+
+    val bestMove = picked?.let { decodeFastMove(legal, it.first) } ?: legal.first()
+    val scoreCp = picked?.second ?: 0
+    val depthReached = res?.depth ?: 1
     val after = applyMove(state, bestMove)
     val san = after.moveHistorySan.lastOrNull() ?: bestMove.toUci()
     val reason = describeMoveReason(state, bestMove, after, scoreCp)
+    val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+    val cutoff =
+      when {
+        isCancelled() -> "cancelled"
+        abs(scoreCp) >= MATE_SCORE - 50 -> "mate"
+        else -> searcher.cutoffReason
+      }
     return ChessSearchResult(
       move = bestMove,
       san = san,
@@ -794,7 +957,25 @@ object ChessEngine {
       depthReached = depthReached,
       isBook = false,
       reason = reason,
+      diagnostics =
+        ChessSearchDiagnostics(
+          targetElo = profile.targetElo,
+          depthReached = depthReached,
+          nodesSearched = searcher.nodesSearched(),
+          elapsedMs = elapsedMs,
+          cutoffReason = cutoff,
+        ),
     )
+  }
+
+  internal fun quiescenceScoreForTest(
+    state: ChessState,
+    alpha: Int = -MATE_SCORE * 2,
+    beta: Int = MATE_SCORE * 2,
+  ): Int {
+    val fb = FastBoard.fromState(state)
+    val searcher = AlphaBetaSearcher(deadlineNs = System.nanoTime() + 2_000_000_000L, useQuiescence = true)
+    return searcher.quiescenceForTest(fb, alpha, beta)
   }
 
   private fun pickHumanCandidate(
@@ -802,14 +983,32 @@ object ChessEngine {
     maxWindowCp: Int,
     temperatureCp: Double,
     maxPoolSize: Int,
+    blunderProbability: Double = 0.0,
+    maxInaccuracyCp: Int = 0,
     random: Random,
   ): Pair<Int, Int> {
     val sorted = candidates.sortedByDescending { it.second }
     val best = sorted.first()
+    // Always honor forced mates and avoid throwing away a mate-in-N unless no forced mate exists.
     if (abs(best.second) >= MATE_SCORE - 120) return best
+
+    // Controlled human-like inaccuracy/blunder model: never picks mate-giving moves unless forced.
+    if (blunderProbability > 0.0 && maxInaccuracyCp > 0 && sorted.size > 1) {
+      if (random.nextDouble() < blunderProbability) {
+        val blunderPool =
+          sorted.drop(1).filter { (_, sc) ->
+            val drop = best.second - sc
+            drop in (maxWindowCp / 2)..maxInaccuracyCp && sc > -(MATE_SCORE - 120)
+          }
+        if (blunderPool.isNotEmpty()) {
+          return blunderPool[random.nextInt(blunderPool.size)]
+        }
+      }
+    }
+
     val pool =
       sorted
-        .filter { (best.second - it.second) <= maxWindowCp }
+        .filter { (best.second - it.second) <= maxWindowCp && it.second > -(MATE_SCORE - 120) }
         .take(maxPoolSize)
     if (pool.size <= 1) return best
 
@@ -1718,6 +1917,10 @@ object ChessEngine {
   private class AlphaBetaSearcher(
     private val deadlineNs: Long,
     private val useQuiescence: Boolean,
+    private val nodeBudget: Int = Int.MAX_VALUE,
+    private val evalNoiseCp: Int = 0,
+    private val evalNoiseRandom: Random? = null,
+    private val isCancelled: () -> Boolean = { false },
   ) {
     private val ttKeys = LongArray(TT_SIZE)
     private val ttDepth = IntArray(TT_SIZE) { -1 }
@@ -1733,6 +1936,43 @@ object ChessEngine {
 
     private var nodes = 0
     private var aborted = false
+    var cutoffReason: String = "depth"
+
+    fun nodesSearched(): Int = nodes
+
+    fun quiescenceForTest(fb: FastBoard, alpha: Int, beta: Int): Int =
+      quiescence(fb, alpha, beta, ply = 0, qDepth = 0)
+
+    private fun checkLimits() {
+      if (isCancelled()) {
+        aborted = true
+        cutoffReason = "cancelled"
+        return
+      }
+      if (nodes >= nodeBudget) {
+        aborted = true
+        cutoffReason = "nodes"
+        return
+      }
+      if (System.nanoTime() >= deadlineNs) {
+        aborted = true
+        cutoffReason = "time"
+      }
+    }
+
+    private fun toTtScore(score: Int, ply: Int): Int =
+      when {
+        score >= MATE_SCORE - MAX_PLY -> score + ply
+        score <= -(MATE_SCORE - MAX_PLY) -> score - ply
+        else -> score
+      }
+
+    private fun fromTtScore(score: Int, ply: Int): Int =
+      when {
+        score >= MATE_SCORE - MAX_PLY -> score - ply
+        score <= -(MATE_SCORE - MAX_PLY) -> score + ply
+        else -> score
+      }
 
     fun iterativeDeepening(
       fb: FastBoard,
@@ -1745,9 +1985,13 @@ object ChessEngine {
         if (aborted) break
         if (candidate != null) {
           bestResult = candidate
-          if (abs(candidate.score) >= MATE_SCORE - 50) break
+          if (abs(candidate.score) >= MATE_SCORE - 50) {
+            cutoffReason = "mate"
+            break
+          }
         }
-        if (System.nanoTime() >= deadlineNs) break
+        checkLimits()
+        if (aborted) break
       }
       return bestResult
     }
@@ -1758,13 +2002,27 @@ object ChessEngine {
       val undo = undos[0]
       val moverSide = fb.side
       for (i in 0 until count) {
+        if (isCancelled()) {
+          aborted = true
+          cutoffReason = "cancelled"
+          break
+        }
         val m = moveBufs[0][i]
         fb.makeMove(m, undo)
         if (!fb.isInCheck(moverSide)) {
-          val sc = -negamax(fb, depth - 1, -MATE_SCORE * 2, MATE_SCORE * 2, 1)
-          list.add(m to sc)
+          val raw = -negamax(fb, depth - 1, -MATE_SCORE * 2, MATE_SCORE * 2, 1)
+          val sc =
+            if (evalNoiseCp > 0 && evalNoiseRandom != null && abs(raw) < MATE_SCORE - 120) {
+              raw + (evalNoiseRandom.nextInt(evalNoiseCp * 2 + 1) - evalNoiseCp)
+            } else {
+              raw
+            }
+          if (!aborted || list.isEmpty()) {
+            list.add(m to sc)
+          }
         }
         fb.unmakeMove(m, undo)
+        if (aborted && list.isNotEmpty()) break
       }
       list.sortByDescending { it.second }
       return list
@@ -1827,10 +2085,7 @@ object ChessEngine {
     }
 
     private fun negamax(fb: FastBoard, depth: Int, alphaInit: Int, beta: Int, ply: Int): Int {
-      if ((++nodes and 1023) == 0 && System.nanoTime() >= deadlineNs) {
-        aborted = true
-        return 0
-      }
+      if ((++nodes and 511) == 0) checkLimits()
       if (aborted) return 0
 
       if (ply > 0 && (fb.halfmove >= 100 || fb.isRepetition())) {
@@ -1849,7 +2104,7 @@ object ChessEngine {
       if (ttKeys[slot] == fb.hash && ttDepth[slot] >= 0) {
         ttBest = ttMove[slot]
         if (ttDepth[slot] >= depth) {
-          val cached = ttScore[slot]
+          val cached = fromTtScore(ttScore[slot], ply)
           val flag = ttFlag[slot]
           if (flag == TT_EXACT) return cached
           if (flag == TT_LOWER && cached >= beta) return cached
@@ -1904,10 +2159,10 @@ object ChessEngine {
         return if (fb.isInCheck(moverSide)) -(MATE_SCORE - ply) else 0
       }
 
-      // Store in transposition table
+      // Store in transposition table with ply-normalized mate scores
       ttKeys[slot] = fb.hash
       ttDepth[slot] = depth
-      ttScore[slot] = bestScore
+      ttScore[slot] = toTtScore(bestScore, ply)
       ttMove[slot] = bestMove
       ttFlag[slot] =
         when {
@@ -1920,16 +2175,55 @@ object ChessEngine {
     }
 
     private fun quiescence(fb: FastBoard, alphaInit: Int, beta: Int, ply: Int, qDepth: Int): Int {
-      if ((++nodes and 1023) == 0 && System.nanoTime() >= deadlineNs) {
-        aborted = true
+      if ((++nodes and 511) == 0) checkLimits()
+      if (aborted) return 0
+
+      if (ply > 0 && (fb.halfmove >= 100 || fb.isRepetition())) {
         return 0
       }
-      if (aborted) return 0
+
+      val moverSide = fb.side
+      val inCheck = fb.isInCheck(moverSide)
+      var alpha = alphaInit
+
+      if (inCheck) {
+        // Stand-pat is forbidden while in check: must search all legal evasions
+        // (quiet king moves, blocks/interpositions, and captures) to avoid horizon blunders.
+        if (ply >= MAX_PLY - 1 || qDepth >= 10) {
+          return evaluateFast(fb)
+        }
+        val moves = moveBufs[ply]
+        val scores = scoreBufs[ply]
+        val count = generatePseudoMovesFast(fb, moves, capturesOnly = false)
+        scoreMoves(fb, moves, scores, count, ttBest = 0, ply = ply)
+
+        var legalCount = 0
+        val undo = undos[ply]
+        for (i in 0 until count) {
+          pickNextMove(moves, scores, i, count)
+          val m = moves[i]
+          fb.makeMove(m, undo)
+          if (fb.isInCheck(moverSide)) {
+            fb.unmakeMove(m, undo)
+            continue
+          }
+          legalCount++
+          val score = -quiescence(fb, -beta, -alpha, ply + 1, qDepth + 1)
+          fb.unmakeMove(m, undo)
+          if (aborted) return 0
+          if (score >= beta) return beta
+          if (score > alpha) alpha = score
+        }
+        if (legalCount == 0) {
+          return -(MATE_SCORE - ply)
+        }
+        return alpha
+      }
 
       val standPat = evaluateFast(fb)
       if (qDepth >= 6 || ply >= MAX_PLY - 1) return standPat
       if (standPat >= beta) return beta
-      var alpha = if (standPat > alphaInit) standPat else alphaInit
+      if (standPat > alpha) alpha = standPat
 
       val moves = moveBufs[ply]
       val scores = scoreBufs[ply]
@@ -1937,7 +2231,6 @@ object ChessEngine {
       if (count == 0) return alpha
       scoreMoves(fb, moves, scores, count, ttBest = 0, ply = ply)
 
-      val moverSide = fb.side
       val undo = undos[ply]
       for (i in 0 until count) {
         pickNextMove(moves, scores, i, count)
@@ -1945,7 +2238,7 @@ object ChessEngine {
         val to = (m ushr 6) and 0x3F
         val promo = (m ushr 12) and 0x7
         val capAbs = abs(fb.squares[to])
-        // Delta pruning
+        // Delta pruning (only when not in check)
         if (promo == 0 && capAbs in 1..6 && standPat + PIECE_VAL_MG[capAbs] + 180 < alpha) {
           continue
         }

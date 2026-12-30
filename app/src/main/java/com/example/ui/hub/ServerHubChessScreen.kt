@@ -98,8 +98,10 @@ import com.example.lanfilebox.hub.ChessPreferences
 import com.example.lanfilebox.hub.ChessSearchResult
 import com.example.lanfilebox.hub.ChessSquare
 import com.example.lanfilebox.hub.ChessState
+import com.example.lanfilebox.hub.ChessThinkingPacer
 import com.example.lanfilebox.hub.OpeningBook
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -362,12 +364,13 @@ fun ServerHubChessScreen(
     }
   }
 
-  // Trigger offline human-like AI reply off the UI thread with explicit generation guard
+  // Trigger offline human-like AI reply off the UI thread with explicit generation & FEN stale guards
   LaunchedEffect(
     gameState,
     mode,
     humanColor,
     settings.difficulty,
+    settings.aiElo,
     settings.useOpeningBook,
     settings.humanLikeStyle,
     settings.thinkingPaceEnabled,
@@ -383,8 +386,10 @@ fun ServerHubChessScreen(
     ) {
       activeAiJob?.cancel()
       val snapshot = gameState
+      val snapshotFen = ChessEngine.toFen(snapshot)
       val activeSettings = settings
       val expectedGen = gameGeneration
+      val cancelledFlag = AtomicBoolean(false)
       isAiThinking = true
       engineError = null
       val job =
@@ -395,23 +400,32 @@ fun ServerHubChessScreen(
               withContext(Dispatchers.Default) {
                 ChessEngine.searchBestMove(
                   state = snapshot,
-                  difficulty = activeSettings.difficulty,
+                  targetElo = activeSettings.aiElo,
                   allowBook = activeSettings.useOpeningBook,
                   humanStyle = activeSettings.humanLikeStyle,
+                  isCancelled = { cancelledFlag.get() },
                 )
               }
-            if (activeSettings.thinkingPaceEnabled) {
-              val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
-              val minPauseMs =
-                if (result?.isBook == true) 320L
-                else if (snapshot.uciHistory.size < 8) 440L
-                else 520L
-              val remainingPause = minPauseMs - elapsedMs
-              if (remainingPause > 30L) {
-                delay(remainingPause)
+            if (cancelledFlag.get()) return@launch
+            val searchElapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
+            val remainingPause =
+              if (activeSettings.thinkingPaceEnabled) {
+                val complexity = ChessThinkingPacer.classifyComplexity(snapshot, result)
+                val targetThinkMs = ChessThinkingPacer.sampleTargetDurationMs(complexity)
+                ChessThinkingPacer.remainingDelayMs(targetThinkMs, searchElapsedMs)
+              } else {
+                0L
               }
+            if (remainingPause > 20L) {
+              delay(remainingPause)
             }
-            if (gameGeneration == expectedGen && gameState === snapshot && !isGameEnded) {
+            if (
+              !cancelledFlag.get() &&
+                gameGeneration == expectedGen &&
+                !isGameEnded &&
+                gameState.turn == aiColor &&
+                ChessEngine.toFen(gameState) == snapshotFen
+            ) {
               if (result != null) {
                 commitMove(result.move, aiSummary = "${result.san} \u2022 ${result.reason}")
               } else {
@@ -419,18 +433,23 @@ fun ServerHubChessScreen(
               }
             }
           } catch (ce: CancellationException) {
+            cancelledFlag.set(true)
             throw ce
           } catch (e: Exception) {
             if (gameGeneration == expectedGen) {
               engineError = e.localizedMessage ?: "Chess engine error while searching."
             }
           } finally {
+            cancelledFlag.set(true)
             if (gameGeneration == expectedGen) {
               isAiThinking = false
               activeAiJob = null
             }
           }
         }
+      job.invokeOnCompletion { cause ->
+        if (cause != null) cancelledFlag.set(true)
+      }
       activeAiJob = job
     } else if (activeAiJob == null) {
       isAiThinking = false
@@ -512,7 +531,7 @@ fun ServerHubChessScreen(
       gameState.status == ChessGameStatus.STALEMATE -> "Stalemate \u2022 Draw"
       gameState.status == ChessGameStatus.DRAW ->
         "Draw \u2022 ${gameState.drawReason ?: "Game drawn"}"
-      isAiThinking -> "${settings.difficulty.label} AI (${settings.aiElo}) thinking\u2026"
+      isAiThinking -> "Computer thinking\u2026 (${settings.difficulty.label} ~${settings.aiElo})"
       gameState.status == ChessGameStatus.CHECK ->
         "Check! ${if (gameState.turn == ChessColor.WHITE) "White" else "Black"} to move"
       gameState.turn == ChessColor.WHITE -> "White to move"
@@ -559,14 +578,14 @@ fun ServerHubChessScreen(
   val botIsAi = mode == ChessGameMode.VS_AI && !topIsAi
   val topName =
     when {
-      topIsAi -> "Bot \u2022 ${settings.difficulty.label} (${settings.aiElo})"
+      topIsAi -> "Bot \u2022 ${settings.difficulty.label} (~${settings.aiElo} est.)"
       mode == ChessGameMode.VS_AI -> "You (${if (topSideIsWhite) "White" else "Black"})"
       topSideIsWhite -> "White"
       else -> "Black"
     }
   val botName =
     when {
-      botIsAi -> "Bot \u2022 ${settings.difficulty.label} (${settings.aiElo})"
+      botIsAi -> "Bot \u2022 ${settings.difficulty.label} (~${settings.aiElo} est.)"
       mode == ChessGameMode.VS_AI -> "You (${if (topSideIsWhite) "Black" else "White"})"
       topSideIsWhite -> "Black"
       else -> "White"
@@ -752,7 +771,7 @@ fun ServerHubChessScreen(
             ) {
               Text(
                 text =
-                  if (mode == ChessGameMode.VS_AI) "${settings.aiElo} Elo"
+                  if (mode == ChessGameMode.VS_AI) "~${settings.aiElo} est."
                   else boardTheme.label.substringBefore(" ("),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,

@@ -187,7 +187,17 @@ private sealed interface FilesOverlayState {
   data class AudioPlayer(val items: List<Pair<StorageOperations.FileEntry, File>>, val initialIndex: Int) : FilesOverlayState
   data class PdfViewer(val entry: StorageOperations.FileEntry, val file: File) : FilesOverlayState
   data class ZipViewer(val entry: StorageOperations.FileEntry, val file: File) : FilesOverlayState
-  data class TextReader(val entry: StorageOperations.FileEntry, val content: String) : FilesOverlayState
+  data class TextReader(
+    val entry: StorageOperations.FileEntry,
+    val content: String,
+    val file: File? = null,
+    val startInEditMode: Boolean = false,
+  ) : FilesOverlayState
+  data class HtmlViewer(
+    val entry: StorageOperations.FileEntry,
+    val file: File,
+    val html: String,
+  ) : FilesOverlayState
   data class Inspector(val entry: StorageOperations.FileEntry, val file: File) : FilesOverlayState
 }
 
@@ -588,7 +598,7 @@ fun ServerHubFilesScreen(
         val idx = items.indexOfFirst { it.first.path == entry.path }.coerceAtLeast(0)
         if (items.isNotEmpty()) activeOverlay = FilesOverlayState.VideoPlayer(items, idx)
       }
-      entry.kind == "audio" -> {
+      entry.kind == "audio" || ext in setOf("mp3", "m4a", "aac", "wav", "ogg", "flac", "opus", "wma", "amr", "mid", "midi", "3ga", "weba") -> {
         val items = playlistItems ?: listOf(entry to file)
         val idx = items.indexOfFirst { it.first.path == entry.path }.coerceAtLeast(0)
         if (items.isNotEmpty()) activeOverlay = FilesOverlayState.AudioPlayer(items, idx)
@@ -599,13 +609,21 @@ fun ServerHubFilesScreen(
       ext in setOf("zip", "jar", "apk", "aab") -> {
         activeOverlay = FilesOverlayState.ZipViewer(entry, file)
       }
+      ext in setOf("html", "htm", "xhtml") && file.length() <= 4L * 1024L * 1024L -> {
+        scope.launch {
+          val html = withContext(Dispatchers.IO) { runCatching { file.readText() }.getOrDefault("<p>Unable to read HTML file.</p>") }
+          activeOverlay = FilesOverlayState.HtmlViewer(entry, file, html)
+        }
+      }
       ext in setOf(
-        "txt", "md", "json", "csv", "log", "xml", "yml", "yaml", "ini",
-        "html", "htm", "js", "ts", "css", "kt", "java", "py", "sh", "srt", "vtt", "properties", "gradle"
-      ) && file.length() <= 2L * 1024L * 1024L -> {
+        "txt", "md", "json", "csv", "log", "xml", "yml", "yaml", "ini", "toml",
+        "js", "mjs", "ts", "tsx", "jsx", "css", "scss", "kt", "kts", "java", "py",
+        "sh", "bat", "srt", "vtt", "ass", "ssa", "sub", "lrc", "sbv", "ttml",
+        "properties", "gradle", "sql", "conf", "cfg", "env", "svg", "c", "cpp", "h", "rs", "go", "rb", "php",
+      ) && file.length() <= 4L * 1024L * 1024L -> {
         scope.launch {
           val text = withContext(Dispatchers.IO) { runCatching { file.readText() }.getOrDefault("Unable to read text file.") }
-          activeOverlay = FilesOverlayState.TextReader(entry, text)
+          activeOverlay = FilesOverlayState.TextReader(entry, text, file = file, startInEditMode = false)
         }
       }
       else -> {
@@ -1892,6 +1910,24 @@ fun ServerHubFilesScreen(
         file = ov.file,
         onShareLink = { createShareLinkFor(it) },
         onDelete = { deleteSingleEntryNow(it) },
+        onExtracted = { msg ->
+          noticeBanner = msg
+          refreshNonce++
+          breakdownNonce++
+        },
+        onClose = { activeOverlay = null },
+      )
+    }
+    is FilesOverlayState.HtmlViewer -> {
+      InAppHtmlViewerOverlay(
+        entry = ov.entry,
+        file = ov.file,
+        initialHtml = ov.html,
+        onEditSource = { e, f, html ->
+          activeOverlay = FilesOverlayState.TextReader(e, html, file = f, startInEditMode = true)
+        },
+        onShareLink = { createShareLinkFor(it) },
+        onDelete = { deleteSingleEntryNow(it) },
         onClose = { activeOverlay = null },
       )
     }
@@ -1899,6 +1935,22 @@ fun ServerHubFilesScreen(
       InAppTextReaderOverlay(
         entry = ov.entry,
         content = ov.content,
+        file = ov.file,
+        startInEditMode = ov.startInEditMode,
+        onSave = { e, f, updated ->
+          scope.launch {
+            val saved =
+              withContext(Dispatchers.IO) {
+                runCatching { f.writeText(updated, Charsets.UTF_8) }.isSuccess
+              }
+            noticeBanner = if (saved) "Saved \"${e.name}\"." else "Could not save \"${e.name}\"."
+            refreshNonce++
+            breakdownNonce++
+          }
+        },
+        onOpenAsHtml = { e, f, html ->
+          activeOverlay = FilesOverlayState.HtmlViewer(e, f, html)
+        },
         onShareLink = { createShareLinkFor(it) },
         onDelete = { deleteSingleEntryNow(it) },
         onClose = { activeOverlay = null },

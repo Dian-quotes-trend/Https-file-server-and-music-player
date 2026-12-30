@@ -1240,6 +1240,7 @@ fun LanFileBoxScreen(
                           ReliabilityTogglesCard(
                             uiState = uiState,
                             onBootToggle = { viewModel.setStartOnBoot(it) },
+                            onAnnounceServerAddressToggle = { viewModel.setAnnounceServerAddress(it) },
                             onHubPrimaryLaunchToggle = { enabled ->
                               viewModel.setHubPrimaryLaunch(enabled)
                               showToastMessage(

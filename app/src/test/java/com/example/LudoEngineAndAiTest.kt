@@ -266,4 +266,95 @@ class LudoEngineAndAiTest {
     val badSlot = g.copy(tokens = g.tokens.map { if (it.id == "red_1") it.copy(slot = 0) else it })
     assertFalse(LudoEngine.isValidRestoredState(badSlot))
   }
+
+  @Test
+  fun turnPacer_respectsBoundsDeterminismAndReducedMotionFloor() {
+    val pacer = com.example.lanfilebox.hub.LudoTurnPacer
+    val rng = Random(99)
+    val rollSamples = List(100) { pacer.rollDecisionDelayMs(reducedMotion = false, random = rng) }
+    val selectSamples = List(100) { pacer.tokenSelectionDelayMs(reducedMotion = false, random = rng) }
+    val rmRollSamples = List(100) { pacer.rollDecisionDelayMs(reducedMotion = true, random = rng) }
+    val rmSelectSamples = List(100) { pacer.tokenSelectionDelayMs(reducedMotion = true, random = rng) }
+
+    assertTrue(rollSamples.all { it in pacer.ROLL_MIN_MS..pacer.ROLL_MAX_MS })
+    assertTrue(selectSamples.all { it in pacer.SELECT_MIN_MS..pacer.SELECT_MAX_MS })
+    assertTrue(rmRollSamples.all { it in pacer.REDUCED_MOTION_MIN_MS..pacer.REDUCED_MOTION_MAX_MS })
+    assertTrue(rmSelectSamples.all { it in pacer.REDUCED_MOTION_MIN_MS..pacer.REDUCED_MOTION_MAX_MS })
+    assertTrue("Roll delays must vary across turns", rollSamples.distinct().size > 5)
+
+    // Deterministic output for identical seed
+    assertEquals(
+      pacer.rollDecisionDelayMs(false, Random(1234)),
+      pacer.rollDecisionDelayMs(false, Random(1234)),
+    )
+
+    // Post-move event pauses
+    assertEquals(0L, pacer.postMovePauseMs(wasCapture = false, enteredHomeLane = false, finishedToken = false, random = Random(1)))
+    val capturePause = pacer.postMovePauseMs(wasCapture = true, enteredHomeLane = false, finishedToken = false, random = Random(2))
+    assertTrue(capturePause in pacer.CAPTURE_OR_HOME_MIN_MS..pacer.CAPTURE_OR_HOME_MAX_MS)
+    val homePause = pacer.postMovePauseMs(wasCapture = false, enteredHomeLane = true, finishedToken = false, random = Random(3))
+    assertTrue(homePause in pacer.CAPTURE_OR_HOME_MIN_MS..pacer.CAPTURE_OR_HOME_MAX_MS)
+    val finishPause = pacer.postMovePauseMs(wasCapture = false, enteredHomeLane = false, finishedToken = true, random = Random(4))
+    assertTrue(finishPause in pacer.FINISH_MIN_MS..pacer.FINISH_MAX_MS)
+  }
+
+  @Test
+  fun diceSpec_verifiesAllSixPipLayoutsRollBoundsAndSettleCorrectness() {
+    val spec = com.example.lanfilebox.hub.LudoDiceSpec
+
+    // Roll duration must sit cleanly within 650..950ms; reduced motion must be shorter and readable.
+    assertTrue(spec.ROLL_DURATION_MS in spec.MIN_ROLL_DURATION_MS..spec.MAX_ROLL_DURATION_MS)
+    assertTrue(spec.REDUCED_MOTION_DURATION_MS in 80L until spec.MIN_ROLL_DURATION_MS)
+
+    // Verify exact pip counts, normalized bounds, distinct coordinates, and symmetry for faces 1..6.
+    assertTrue(spec.pipPositions(null).isEmpty())
+    assertTrue(spec.pipPositions(0).isEmpty())
+    assertTrue(spec.pipPositions(7).isEmpty())
+
+    for (face in 1..6) {
+      val pips = spec.pipPositions(face)
+      assertEquals("Face $face must have exactly $face pips", face, pips.size)
+      assertEquals("Face $face pips must not overlap", face, pips.distinct().size)
+      assertTrue(
+        "Face $face pips must stay inside face bounds",
+        pips.all { it.x in 0.1f..0.9f && it.y in 0.1f..0.9f },
+      )
+      // 180-degree rotational symmetry holds for all standard die faces 1..6.
+      val rotated = pips.map { com.example.lanfilebox.hub.LudoDiceSpec.PipPosition(1f - it.x, 1f - it.y) }
+      rotated.forEach { rp ->
+        assertTrue(
+          "Face $face must be rotationally symmetric",
+          pips.any { kotlin.math.abs(it.x - rp.x) < 0.001f && kotlin.math.abs(it.y - rp.y) < 0.001f },
+        )
+      }
+    }
+
+    // Center pip must appear only on odd faces (1, 3, 5).
+    for (face in 1..6) {
+      val hasCenter = spec.pipPositions(face).any { it.x == 0.50f && it.y == 0.50f }
+      assertEquals("Odd face center pip check for $face", face % 2 == 1, hasCenter)
+    }
+
+    // Settled face must ALWAYS equal the engine-committed value across all 6 results.
+    for (finalDie in 1..6) {
+      assertEquals(finalDie, spec.displayedFace(finalDie, isRolling = false, progress = 0f))
+      assertEquals(finalDie, spec.displayedFace(finalDie, isRolling = true, progress = spec.SETTLE_PROGRESS))
+      assertEquals(finalDie, spec.displayedFace(finalDie, isRolling = true, progress = 1f))
+      assertEquals(finalDie, spec.displayedFace(finalDie, isRolling = true, progress = 0.35f, reducedMotion = true))
+      val tumbleFaces =
+        (0 until spec.TUMBLE_FRAMES).mapNotNull { idx ->
+          val progress = (idx + 0.2f) / spec.TUMBLE_FRAMES * spec.SETTLE_PROGRESS
+          spec.displayedFace(finalDie, isRolling = true, progress = progress, reducedMotion = false)
+        }
+      assertTrue("All intermediate faces must be valid 1..6", tumbleFaces.all { it in 1..6 })
+      assertTrue("Tumble must display varied orientations", tumbleFaces.distinct().size >= 3)
+    }
+    assertNull(spec.displayedFace(null, isRolling = true, progress = 0.5f))
+
+    // Bounce height starts and ends grounded at 0f, peaks during tumble, and is 0f in reduced motion.
+    assertEquals(0f, spec.bounceHeight(0f), 0.001f)
+    assertEquals(0f, spec.bounceHeight(1f), 0.001f)
+    assertTrue(spec.bounceHeight(0.29f) > 0.8f)
+    assertEquals(0f, spec.bounceHeight(0.29f, reducedMotion = true), 0.001f)
+  }
 }

@@ -51,8 +51,10 @@ data class LudoThemeTokens(
   val radiusMd: Dp = 14.dp,
   val radiusLg: Dp = 18.dp,
   val panelElevation: Dp = 4.dp,
-  val diceRollStepMs: Long = 45L,
-  val diceRollSteps: Int = 5,
+  val diceRollDurationMs: Long = com.example.lanfilebox.hub.LudoDiceSpec.ROLL_DURATION_MS,
+  val diceReducedMotionDurationMs: Long = com.example.lanfilebox.hub.LudoDiceSpec.REDUCED_MOTION_DURATION_MS,
+  val diceRollStepMs: Long = 100L,
+  val diceRollSteps: Int = com.example.lanfilebox.hub.LudoDiceSpec.TUMBLE_FRAMES,
   val tokenStepBaseMs: Long = 170L,
   val legalPulseMs: Int = 700,
 ) {

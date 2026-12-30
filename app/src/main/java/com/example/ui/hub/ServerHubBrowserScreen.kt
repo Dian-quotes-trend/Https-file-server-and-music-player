@@ -115,6 +115,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -305,6 +306,10 @@ fun ServerHubBrowserScreen(
   var pageZoomPercent by remember { mutableIntStateOf(100) }
   var forceDarkPages by remember { mutableStateOf(false) }
   var showZoomDialog by remember { mutableStateOf(false) }
+  var pendingFsiFileChooserRequest by remember { mutableStateOf<FsiFileChooserRequest?>(null) }
+  var showPageMediaDialog by remember { mutableStateOf(false) }
+  var scanningPageMedia by remember { mutableStateOf(false) }
+  var detectedPageMedia by remember { mutableStateOf<List<DetectedPageMediaItem>>(emptyList()) }
   var pageSourceText by remember { mutableStateOf<String?>(null) }
   var pendingGeoPrompt by remember { mutableStateOf<Pair<String, android.webkit.GeolocationPermissions.Callback>?>(null) }
   val providerInfo = remember(context) { BrowserWebViewConfig.getWebViewProviderInfo(context) }
@@ -1133,6 +1138,27 @@ fun ServerHubBrowserScreen(
                         showDownloadsSheet = true
                       },
                     )
+                    if (activeUrl != null) {
+                      DropdownMenuItem(
+                        text = { Text("Save Video / Subtitles") },
+                        leadingIcon = { Icon(Icons.Outlined.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                        onClick = {
+                          showOverflowMenu = false
+                          val wv = webViewRef
+                          if (wv == null) {
+                            infoBanner = "Load a page first to scan for videos or subtitles."
+                          } else {
+                            showPageMediaDialog = true
+                            scanningPageMedia = true
+                            detectedPageMedia = emptyList()
+                            scanWebViewForDownloadableMedia(wv) { found ->
+                              detectedPageMedia = found
+                              scanningPageMedia = false
+                            }
+                          }
+                        },
+                      )
+                    }
                     DropdownMenuItem(
                       text = { Text("Bookmarks & History") },
                       leadingIcon = { Icon(Icons.Outlined.Bookmarks, contentDescription = null) },
@@ -2059,19 +2085,9 @@ fun ServerHubBrowserScreen(
                                     if (!permissionCoordinator.registerFileChooser(filePathCallback)) {
                                       return false
                                     }
-                                    val intent =
-                                      runCatching { fileChooserParams?.createIntent() }.getOrNull()
-                                        ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                                          addCategory(Intent.CATEGORY_OPENABLE)
-                                          type = "*/*"
-                                        }
-                                    return runCatching {
-                                      fileChooserLauncher.launch(intent)
-                                      true
-                                    }.getOrElse {
-                                      permissionCoordinator.completeFileChooser(null)
-                                      false
-                                    }
+                                    pendingFsiFileChooserRequest =
+                                      FsiFileChooserRequest.fromWebViewParams(fileChooserParams)
+                                    return true
                                   }
 
                                   override fun onPermissionRequest(request: PermissionRequest?) {
@@ -2207,19 +2223,9 @@ fun ServerHubBrowserScreen(
                           if (!permissionCoordinator.registerFileChooser(filePathCallback)) {
                             return false
                           }
-                          val intent =
-                            runCatching { fileChooserParams?.createIntent() }.getOrNull()
-                              ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                                addCategory(Intent.CATEGORY_OPENABLE)
-                                type = "*/*"
-                              }
-                          return runCatching {
-                            fileChooserLauncher.launch(intent)
-                            true
-                          }.getOrElse {
-                            permissionCoordinator.completeFileChooser(null)
-                            false
-                          }
+                          pendingFsiFileChooserRequest =
+                            FsiFileChooserRequest.fromWebViewParams(fileChooserParams)
+                          return true
                         }
 
                         override fun onPermissionRequest(request: PermissionRequest?) {
@@ -2299,8 +2305,21 @@ fun ServerHubBrowserScreen(
                             return false
                           }
                           if (BrowserUrlHelper.isAllowedNavigationScheme(scheme)) {
+                            val hop = uri.toString()
+                            if (request.isForMainFrame != false && BrowserPreferences.isDirectDownloadSubtitleUrl(hop)) {
+                              val cookieHdr = runCatching { CookieManager.getInstance().getCookie(hop) }.getOrNull()
+                              val item =
+                                BrowserDownloadManager.enqueueHttpDownload(
+                                  url = hop,
+                                  rootDir = ServerPreferences(ctx).getRootDirectory(),
+                                  userAgent = view?.settings?.userAgentString,
+                                  cookieHeader = cookieHdr,
+                                  referer = view?.url ?: currentActiveUrl,
+                                )
+                              infoBanner = "Downloading subtitle ${item.fileName}…"
+                              return true
+                            }
                             if (request.isForMainFrame != false) {
-                              val hop = uri.toString()
                               diagnostics =
                                 diagnostics.copy(
                                   lastIntentOutcome = BrowserIntentOutcome.INTERNAL_WEB,
@@ -3020,6 +3039,144 @@ fun ServerHubBrowserScreen(
       },
       onOpenDownloadsFolder = onOpenDownloadsFolder,
       onDismiss = { showDownloadsSheet = false },
+    )
+  }
+
+  pendingFsiFileChooserRequest?.let { chooserReq ->
+    InAppFsiFileSelectorDialog(
+      request = chooserReq,
+      onFilesSelected = { uris ->
+        pendingFsiFileChooserRequest = null
+        permissionCoordinator.completeFileChooser(uris)
+      },
+      onCancel = {
+        pendingFsiFileChooserRequest = null
+        permissionCoordinator.completeFileChooser(null)
+      },
+    )
+  }
+
+  if (showPageMediaDialog) {
+    AlertDialog(
+      onDismissRequest = { showPageMediaDialog = false },
+      modifier = Modifier.testTag("hub_browser_page_media_dialog"),
+      title = { Text("Save Video / Subtitles") },
+      text = {
+        Column(
+          modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          when {
+            scanningPageMedia -> {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.padding(vertical = 12.dp),
+              ) {
+                CircularProgressIndicator(modifier = Modifier.size(22.dp))
+                Text("Scanning page for videos, audio, and subtitles…", style = MaterialTheme.typography.bodySmall)
+              }
+            }
+            detectedPageMedia.isEmpty() -> {
+              Text(
+                "No direct downloadable videos, audio, or subtitle links were found on this page yet. Start playing the video or open the subtitle page, then scan again.\n\nNote: Encrypted/DRM or segmented HLS streams may not expose a direct file URL.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            else -> {
+              LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(detectedPageMedia, key = { it.url }) { media ->
+                  Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier =
+                      Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                          val targetWv = webViewRef
+                          val rootDir = sharedRootDir
+                          when {
+                            media.url.startsWith("data:", ignoreCase = true) -> {
+                              val item =
+                                BrowserDownloadManager.enqueueDataUriDownload(
+                                  dataUri = media.url,
+                                  rootDir = rootDir,
+                                  mimeTypeHint = media.mimeType,
+                                  contentDisposition = media.suggestedName?.let { "attachment; filename=\"$it\"" },
+                                )
+                              infoBanner = "Saving ${item.fileName} to /Downloads…"
+                            }
+                            media.url.startsWith("blob:", ignoreCase = true) && targetWv != null -> {
+                              extractAndEnqueueBlobDownload(
+                                webView = targetWv,
+                                blobUrl = media.url,
+                                rootDir = rootDir,
+                                mimeType = media.mimeType,
+                                contentDisposition = media.suggestedName?.let { "attachment; filename=\"$it\"" },
+                              ) { msg -> infoBanner = msg }
+                            }
+                            else -> {
+                              val cookieHdr = runCatching { CookieManager.getInstance().getCookie(media.url) }.getOrNull()
+                              val item =
+                                BrowserDownloadManager.enqueueHttpDownload(
+                                  url = media.url,
+                                  rootDir = rootDir,
+                                  userAgent = targetWv?.settings?.userAgentString,
+                                  mimeType = media.mimeType,
+                                  cookieHeader = cookieHdr,
+                                  referer = targetWv?.url ?: currentActiveUrl,
+                                  suggestedFileName = media.suggestedName,
+                                )
+                              infoBanner = "Downloading ${item.fileName} to /Downloads…"
+                            }
+                          }
+                          showPageMediaDialog = false
+                        },
+                  ) {
+                    Row(
+                      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Outlined.Download,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                      )
+                      Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                          text = media.label,
+                          style = MaterialTheme.typography.bodyMedium,
+                          fontWeight = FontWeight.Medium,
+                          maxLines = 2,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                          text = "${media.kind.uppercase()} • ${BrowserDiagnostics.sanitizeUrlOriginAndPath(media.url)}",
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                          maxLines = 1,
+                          overflow = TextOverflow.Ellipsis,
+                        )
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(
+          onClick = { showPageMediaDialog = false },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(stringResource(R.string.action_close))
+        }
+      },
     )
   }
 

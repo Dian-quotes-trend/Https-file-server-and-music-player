@@ -3,6 +3,59 @@ package com.example.lanfilebox.hub
 import kotlin.random.Random
 
 /**
+ * Human-like bounded randomized decision-pacing policy for computer Ludo turns.
+ * Accepts an injectable [Random] source so tests can verify determinism and bounds.
+ */
+object LudoTurnPacer {
+  const val ROLL_MIN_MS = 800L
+  const val ROLL_MAX_MS = 1500L
+  const val SELECT_MIN_MS = 600L
+  const val SELECT_MAX_MS = 1400L
+  const val CAPTURE_OR_HOME_MIN_MS = 350L
+  const val CAPTURE_OR_HOME_MAX_MS = 700L
+  const val FINISH_MIN_MS = 450L
+  const val FINISH_MAX_MS = 850L
+  const val REDUCED_MOTION_MIN_MS = 450L
+  const val REDUCED_MOTION_MAX_MS = 900L
+
+  fun sampleRange(minMs: Long, maxMs: Long, random: Random = Random.Default): Long {
+    if (maxMs <= minMs) return minMs
+    return random.nextLong(minMs, maxMs + 1L)
+  }
+
+  fun rollDecisionDelayMs(
+    reducedMotion: Boolean = false,
+    random: Random = Random.Default,
+  ): Long =
+    if (reducedMotion) sampleRange(REDUCED_MOTION_MIN_MS, REDUCED_MOTION_MAX_MS, random)
+    else sampleRange(ROLL_MIN_MS, ROLL_MAX_MS, random)
+
+  fun tokenSelectionDelayMs(
+    reducedMotion: Boolean = false,
+    random: Random = Random.Default,
+  ): Long =
+    if (reducedMotion) sampleRange(REDUCED_MOTION_MIN_MS, REDUCED_MOTION_MAX_MS, random)
+    else sampleRange(SELECT_MIN_MS, SELECT_MAX_MS, random)
+
+  fun postMovePauseMs(
+    wasCapture: Boolean,
+    enteredHomeLane: Boolean,
+    finishedToken: Boolean,
+    reducedMotion: Boolean = false,
+    random: Random = Random.Default,
+  ): Long =
+    when {
+      finishedToken ->
+        if (reducedMotion) sampleRange(250L, 450L, random)
+        else sampleRange(FINISH_MIN_MS, FINISH_MAX_MS, random)
+      wasCapture || enteredHomeLane ->
+        if (reducedMotion) sampleRange(200L, 380L, random)
+        else sampleRange(CAPTURE_OR_HOME_MIN_MS, CAPTURE_OR_HOME_MAX_MS, random)
+      else -> 0L
+    }
+}
+
+/**
  * Pure, bounded Ludo AI move selector.
  * Uses only public game state and the rules engine's legal moves;
  * never alters dice odds or bypasses move validation.

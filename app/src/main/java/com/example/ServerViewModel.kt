@@ -377,6 +377,12 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     _uiState.update { it.copy(settings = prefs.load()) }
   }
 
+  fun setAnnounceServerAddress(enabled: Boolean) {
+    prefs.setAnnounceServerAddressEnabled(enabled)
+    _uiState.update { it.copy(settings = prefs.load()) }
+    HttpFileServerService.syncAnnouncer(appContext)
+  }
+
   fun setKeepCpuAwake(enabled: Boolean) {
     prefs.setKeepCpuAwakeEnabled(enabled)
     _uiState.update { it.copy(settings = prefs.load()) }
