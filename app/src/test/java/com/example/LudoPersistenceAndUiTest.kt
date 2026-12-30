@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -123,7 +124,7 @@ class LudoPersistenceAndUiTest {
     composeRule.onNodeWithTag("ludo_die_face_red").assertIsDisplayed()
     composeRule.onNodeWithTag("ludo_die_face_yellow").assertIsDisplayed()
     // Each die has a visible action/state label; only the active player's label says ROLL.
-    composeRule.onNodeWithTag("ludo_roll_label_red").assertIsDisplayed()
+    composeRule.onNodeWithTag("ludo_roll_label_red").assertIsDisplayed().assertTextEquals("ROLL")
     composeRule.onNodeWithTag("ludo_roll_label_green").assertIsDisplayed()
     composeRule.onNodeWithTag("ludo_roll_label_blue").assertIsDisplayed()
     composeRule.onNodeWithTag("ludo_roll_label_yellow").assertIsDisplayed()
