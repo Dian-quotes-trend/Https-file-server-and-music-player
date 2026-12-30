@@ -433,7 +433,6 @@ fun LudoPlayerCornerPanel(
       else -> "WAIT"
     }
 
-  val dieSize = if (compact) 46.dp else 52.dp
   val panelAlpha =
     when {
       !isOccupied -> 0.42f
