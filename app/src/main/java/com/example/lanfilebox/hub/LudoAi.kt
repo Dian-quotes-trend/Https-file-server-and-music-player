@@ -98,19 +98,38 @@ object LudoAi {
       }
 
       LudoDifficulty.NORMAL -> {
-        legal.maxByOrNull { id ->
-          val t = tokenMap[id] ?: return@maxByOrNull Int.MIN_VALUE
-          scoreMoveNormal(state, t, die) + random.nextInt(0, 4)
-        } ?: legal.first()
+        // Score every legal token, then randomize only among equal best moves.
+        // maxByOrNull alone always returns the first token on a tie, which
+        // makes stacked/start-square tokens appear to be ignored by the AI.
+        chooseBestWithRandomTieBreak(legal, random) { id ->
+          val token = tokenMap[id] ?: return@chooseBestWithRandomTieBreak Int.MIN_VALUE
+          scoreMoveNormal(state, token, die)
+        }
       }
 
       LudoDifficulty.HARD -> {
-        legal.maxByOrNull { id ->
-          val t = tokenMap[id] ?: return@maxByOrNull Int.MIN_VALUE
-          scoreMoveHard(state, t, die) + random.nextInt(0, 2)
-        } ?: legal.first()
+        chooseBestWithRandomTieBreak(legal, random) { id ->
+          val token = tokenMap[id] ?: return@chooseBestWithRandomTieBreak Int.MIN_VALUE
+          scoreMoveHard(state, token, die)
+        }
       }
     }
+  }
+
+  /**
+   * Selects randomly from all equally highest-scoring legal tokens.
+   * This prevents stable token ordering from making the computer reuse slot 1
+   * whenever several tokens occupy equivalent positions (especially at start).
+   */
+  private fun chooseBestWithRandomTieBreak(
+    legal: List<String>,
+    random: Random,
+    score: (String) -> Int,
+  ): String {
+    val scored = legal.map { id -> id to score(id) }
+    val bestScore = scored.maxOfOrNull { it.second } ?: return legal.first()
+    val bestMoves = scored.filter { it.second == bestScore }.map { it.first }
+    return bestMoves[random.nextInt(bestMoves.size)]
   }
 
   private fun scoreMoveNormal(state: LudoGameState, token: LudoToken, die: Int): Int {
