@@ -647,7 +647,7 @@ private fun ServerHubLudoScreenContent(
               // Fits cleanly in one viewport without vertical scrolling on normal phones.
               val compactCorners = maxHeight < 700.dp || maxWidth < 380.dp
               val statusHeight = 40.dp
-              val cornerRowHeight = if (compactCorners) 68.dp else 78.dp
+              val cornerRowHeight = if (compactCorners) 72.dp else 82.dp
               val verticalReserve = statusHeight + cornerRowHeight * 2 + 22.dp
               val boardSide =
                 minOf(maxWidth, (maxHeight - verticalReserve).coerceAtLeast(220.dp))
