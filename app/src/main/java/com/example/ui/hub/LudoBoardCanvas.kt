@@ -286,8 +286,25 @@ fun LudoBoardCanvas(
           }
         val left = ox + coord.col * cell
         val top = oy + coord.row * cell
-        drawRect(color = fill, topLeft = Offset(left, top), size = Size(cell, cell))
-        drawRect(color = tokens.boardGridLine, topLeft = Offset(left, top), size = Size(cell, cell), style = Stroke(width = 1.25f))
+        // Slightly inset tiles create crisp separation without changing logical cell geometry.
+        val tileInset = cell * 0.035f
+        drawRoundRect(
+          brush = androidx.compose.ui.graphics.Brush.linearGradient(
+            colors = listOf(fill, fill.copy(alpha = 0.90f)),
+            start = Offset(left, top),
+            end = Offset(left + cell, top + cell),
+          ),
+          topLeft = Offset(left + tileInset, top + tileInset),
+          size = Size(cell - tileInset * 2f, cell - tileInset * 2f),
+          cornerRadius = CornerRadius(cell * 0.10f, cell * 0.10f),
+        )
+        drawRoundRect(
+          color = tokens.boardGridLine.copy(alpha = 0.88f),
+          topLeft = Offset(left + tileInset, top + tileInset),
+          size = Size(cell - tileInset * 2f, cell - tileInset * 2f),
+          cornerRadius = CornerRadius(cell * 0.10f, cell * 0.10f),
+          style = Stroke(width = 1.15f),
+        )
         if (startOwner != null) {
           val cx = left + cell / 2f
           val cy = top + cell / 2f
