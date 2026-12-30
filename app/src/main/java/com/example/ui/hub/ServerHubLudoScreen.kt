@@ -351,9 +351,12 @@ private fun ServerHubLudoScreenContent(
         for (frame in 1..framesPerCell) {
           if (actionGeneration != gen) return@launch
           val fraction = frame / framesPerCell.toFloat()
+          // Smooth acceleration/deceleration within each square without overshooting
+          // the engine-provided cell centre.
+          val eased = fraction * fraction * (3f - 2f * fraction)
           animatingCoord = Offset(
-            from.x + (to.x - from.x) * fraction,
-            from.y + (to.y - from.y) * fraction,
+            from.x + (to.x - from.x) * eased,
+            from.y + (to.y - from.y) * eased,
           )
           delay(frameDelayMs)
         }
@@ -369,16 +372,17 @@ private fun ServerHubLudoScreenContent(
       // Brief, non-blocking capture return-to-yard visual glide after state commits.
       if (capturedId != null && capturedStartCoord != null && capturedYardCoord != null) {
         returningCaptureTokenId = capturedId
-        val steps = 3
+        val steps = 12
         for (s in 1..steps) {
           if (actionGeneration != gen) return@launch
-          val f = s / steps.toFloat()
+          val fraction = s / steps.toFloat()
+          val eased = fraction * fraction * (3f - 2f * fraction)
           returningCaptureCoord =
             Offset(
-              capturedStartCoord.col + (capturedYardCoord.col - capturedStartCoord.col) * f + 0.5f,
-              capturedStartCoord.row + (capturedYardCoord.row - capturedStartCoord.row) * f + 0.5f,
+              capturedStartCoord.col + (capturedYardCoord.col - capturedStartCoord.col) * eased + 0.5f,
+              capturedStartCoord.row + (capturedYardCoord.row - capturedStartCoord.row) * eased + 0.5f,
             )
-          delay(36L)
+          delay(16L)
         }
         if (actionGeneration == gen) {
           returningCaptureTokenId = null
