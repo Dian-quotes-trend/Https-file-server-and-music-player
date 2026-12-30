@@ -541,7 +541,7 @@ private fun DrawScope.drawYard(
     val sc = LudoEngine.yardCoord(color, slot)
     val cx = ox + (sc.col + 0.5f) * cell
     val cy = oy + (sc.row + 0.5f) * cell
-    val socketRadius = cell * 0.69f
+    val socketRadius = cell * 0.39f
     // Broad recessed socket ring (token footprint remains substantially smaller).
     drawCircle(color = dark.copy(alpha = 0.20f), radius = socketRadius, center = Offset(cx + cell * 0.025f, cy + cell * 0.055f))
     drawCircle(
@@ -814,7 +814,7 @@ private fun computeRenderedTokens(
           RenderedTokenPos(
             token = t,
             center = baseCenter,
-            radius = cell * 0.40f,
+            radius = cell * if (isYard) 0.35f else 0.40f,
             isLegal = t.id in legalSet,
             isPressed = t.id == pressedTokenId,
             isReturningHome = false,
