@@ -79,7 +79,7 @@ Each base must have these visible layers, from bottom to top:
 5. Four round token sockets in a precise 2×2 arrangement.
 6. Four physical tokens when the tokens are in the yard; otherwise show empty sockets.
 
-The inset tray must have equal margins on all sides. The four socket centres must be symmetric and aligned on a square grid. Use a socket diameter of approximately 1.48 cells, with centre-to-centre spacing of 2.05 cells. Keep at least 0.22 cell of visible tray clearance between socket rims and tray edge. Socket centres must be derived from the current base geometry; do not hard-code screen pixel coordinates.
+The inset tray must have equal margins on all sides. The four socket centres must be symmetric and aligned on a square grid. Derive socket centres strictly from `LudoEngine.yardCoord`. The current authoritative yard slots are at adjacent grid cells (1.0-cell centre spacing), so do not apply the earlier 2.05-cell spacing suggestion or move the token slots. Use recessed socket wells approximately 0.72–0.78 cell in diameter, leaving a visible gap between neighbouring wells. Keep the four sockets symmetric and preserve the existing 2×2 slot mapping. Socket centres must be derived from the current base geometry; do not hard-code screen pixel coordinates.
 
 Socket appearance:
 - Outer recessed ring: pale player tint, approximately 0.08 cell wide.
