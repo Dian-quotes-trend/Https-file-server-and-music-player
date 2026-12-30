@@ -524,7 +524,7 @@ private fun DrawScope.drawYard(
     cornerRadius = CornerRadius(trayRadius, trayRadius),
   )
   drawRoundRect(
-    color = Color(0xFFF8FAFC).copy(alpha = if (activeSeat) 1f else 0.82f),
+    color = tokens.playerPale(color).copy(alpha = if (activeSeat) 1f else 0.88f),
     topLeft = Offset(trayLeft, trayTop),
     size = Size(traySize, traySize),
     cornerRadius = CornerRadius(trayRadius, trayRadius),
@@ -814,7 +814,7 @@ private fun computeRenderedTokens(
           RenderedTokenPos(
             token = t,
             center = baseCenter,
-            radius = cell * 0.365f,
+            radius = cell * 0.40f,
             isLegal = t.id in legalSet,
             isPressed = t.id == pressedTokenId,
             isReturningHome = false,
