@@ -40,10 +40,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.Shuffle
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.Shuffle
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.json.JSONObject
@@ -161,6 +171,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.example.lanfilebox.RepeatMode
+import com.example.lanfilebox.RepeatMode
 import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.ThumbnailManager
 import com.example.lanfilebox.hub.BrowserPreferences
@@ -1051,10 +1063,31 @@ fun InAppAudioPlayerOverlay(
   onClose: () -> Unit,
 ) {
   val context = LocalContext.current
-  var currentIndex by remember(initialIndex, playlist) {
-    mutableIntStateOf(initialIndex.coerceIn(0, (playlist.size - 1).coerceAtLeast(0)))
+  var shuffleEnabled by remember { mutableStateOf(false) }
+  var repeatMode by remember { mutableStateOf(RepeatMode.OFF) }
+  var showQueueSheet by remember { mutableStateOf(false) }
+
+  val effectivePlaylist = remember(playlist, shuffleEnabled, initialIndex) {
+    if (shuffleEnabled) {
+      val initialItem = playlist.getOrNull(initialIndex) ?: playlist.firstOrNull()
+      if (initialItem != null) {
+        val others = playlist.filter { it.first.path != initialItem.first.path }.shuffled()
+        listOf(initialItem) + others
+      } else {
+        playlist.shuffled()
+      }
+    } else {
+      playlist
+    }
   }
-  val currentPair = playlist.getOrNull(currentIndex)
+
+  var currentIndex by remember(initialIndex, effectivePlaylist, shuffleEnabled) {
+    val initialEntry = playlist.getOrNull(initialIndex)?.first
+    val foundIdx = effectivePlaylist.indexOfFirst { it.first.path == initialEntry?.path }
+    mutableIntStateOf(if (foundIdx >= 0) foundIdx else 0)
+  }
+
+  val currentPair = effectivePlaylist.getOrNull(currentIndex)
   if (currentPair == null) {
     LaunchedEffect(Unit) { onClose() }
     return
@@ -1066,7 +1099,6 @@ fun InAppAudioPlayerOverlay(
   var positionMs by remember { mutableLongStateOf(0L) }
   var durationMs by remember { mutableLongStateOf(0L) }
   var isSeeking by remember { mutableStateOf(false) }
-  var loopEnabled by remember { mutableStateOf(false) }
   var isMuted by remember { mutableStateOf(false) }
   var speed by remember { mutableFloatStateOf(1.0f) }
   var artwork by remember(file) { mutableStateOf<Bitmap?>(null) }
@@ -1093,20 +1125,30 @@ fun InAppAudioPlayerOverlay(
           setDataSource(file.absolutePath)
           prepare()
           durationMs = duration.toLong().coerceAtLeast(0L)
-          isLooping = loopEnabled
+          isLooping = (repeatMode == RepeatMode.ONE)
           val vol = if (isMuted) 0f else 1f
           setVolume(vol, vol)
           start()
           isPlaying = true
         }
         setOnCompletionListener {
-          if (loopEnabled) {
-            seekTo(0)
-            start()
-          } else if (currentIndex < playlist.lastIndex) {
-            currentIndex++
-          } else {
-            isPlaying = false
+          when (repeatMode) {
+            RepeatMode.ONE -> {
+              runCatching {
+                seekTo(0)
+                start()
+              }
+            }
+            RepeatMode.ALL -> {
+              currentIndex = (currentIndex + 1) % effectivePlaylist.size
+            }
+            RepeatMode.OFF -> {
+              if (currentIndex < effectivePlaylist.lastIndex) {
+                currentIndex++
+              } else {
+                isPlaying = false
+              }
+            }
           }
         }
       }
@@ -1118,6 +1160,10 @@ fun InAppAudioPlayerOverlay(
       }
       if (player === mp) player = null
     }
+  }
+
+  LaunchedEffect(repeatMode, player) {
+    player?.isLooping = (repeatMode == RepeatMode.ONE)
   }
 
   LaunchedEffect(player, isSeeking) {
@@ -1148,6 +1194,14 @@ fun InAppAudioPlayerOverlay(
           Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close audio player")
         }
         Text("Audio Player", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        
+        IconButton(
+          onClick = { showQueueSheet = true },
+          modifier = Modifier.testTag("audio_queue_button"),
+        ) {
+          Icon(Icons.AutoMirrored.Outlined.QueueMusic, contentDescription = "Audio Queue (${effectivePlaylist.size})")
+        }
+
         if (onPlayInBackground != null) {
           TextButton(
             onClick = {
@@ -1174,14 +1228,14 @@ fun InAppAudioPlayerOverlay(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier =
           Modifier.size(220.dp)
-            .pointerInput(playlist.size, currentIndex) {
-              if (playlist.size <= 1) return@pointerInput
+            .pointerInput(effectivePlaylist.size, currentIndex) {
+              if (effectivePlaylist.size <= 1) return@pointerInput
               var dragAccum = 0f
               detectHorizontalDragGestures(
                 onDragStart = { dragAccum = 0f },
                 onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
                 onDragEnd = {
-                  if (dragAccum < -90f && currentIndex < playlist.lastIndex) currentIndex++
+                  if (dragAccum < -90f && currentIndex < effectivePlaylist.lastIndex) currentIndex++
                   else if (dragAccum > 90f && currentIndex > 0) currentIndex--
                   dragAccum = 0f
                 },
@@ -1199,7 +1253,7 @@ fun InAppAudioPlayerOverlay(
       }
       Spacer(modifier = Modifier.height(24.dp))
       Text(entry.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-      Text("${BrowserPreferences.formatBytes(entry.size)} • Track ${currentIndex + 1}/${playlist.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      Text("${BrowserPreferences.formatBytes(entry.size)} • Track ${currentIndex + 1}/${effectivePlaylist.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
       Spacer(modifier = Modifier.height(24.dp))
       Slider(
         value = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
@@ -1219,7 +1273,10 @@ fun InAppAudioPlayerOverlay(
       }
       Spacer(modifier = Modifier.height(16.dp))
       Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { if (currentIndex > 0) currentIndex-- }, enabled = currentIndex > 0) {
+        IconButton(
+          onClick = { if (currentIndex > 0) currentIndex-- else if (effectivePlaylist.isNotEmpty()) currentIndex = effectivePlaylist.lastIndex },
+          enabled = effectivePlaylist.size > 1,
+        ) {
           Icon(Icons.Outlined.SkipPrevious, contentDescription = "Previous track", modifier = Modifier.size(32.dp))
         }
         IconButton(onClick = { player?.let { val p = (it.currentPosition - 10_000).coerceAtLeast(0); it.seekTo(p); positionMs = p.toLong() } }) {
@@ -1248,18 +1305,51 @@ fun InAppAudioPlayerOverlay(
         IconButton(onClick = { player?.let { val p = (it.currentPosition + 10_000).coerceAtMost(durationMs.toInt()); it.seekTo(p); positionMs = p.toLong() } }) {
           Icon(Icons.Outlined.Forward10, contentDescription = "Forward 10s", modifier = Modifier.size(28.dp))
         }
-        IconButton(onClick = { if (currentIndex < playlist.lastIndex) currentIndex++ }, enabled = currentIndex < playlist.lastIndex) {
+        IconButton(
+          onClick = { if (currentIndex < effectivePlaylist.lastIndex) currentIndex++ else if (effectivePlaylist.isNotEmpty()) currentIndex = 0 },
+          enabled = effectivePlaylist.size > 1,
+        ) {
           Icon(Icons.Outlined.SkipNext, contentDescription = "Next track", modifier = Modifier.size(32.dp))
         }
       }
       Spacer(modifier = Modifier.height(16.dp))
       Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         FilterChip(
-          selected = loopEnabled,
-          onClick = { loopEnabled = !loopEnabled; player?.isLooping = loopEnabled },
-          leadingIcon = { Icon(if (loopEnabled) Icons.Outlined.RepeatOne else Icons.Outlined.Repeat, contentDescription = null, modifier = Modifier.size(16.dp)) },
-          label = { Text("Loop") },
-          modifier = Modifier.heightIn(min = 48.dp),
+          selected = shuffleEnabled,
+          onClick = { shuffleEnabled = !shuffleEnabled },
+          leadingIcon = { Icon(Icons.Outlined.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp)) },
+          label = { Text("Shuffle") },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("audio_shuffle_button"),
+        )
+        FilterChip(
+          selected = repeatMode != RepeatMode.OFF,
+          onClick = {
+            repeatMode = when (repeatMode) {
+              RepeatMode.OFF -> RepeatMode.ALL
+              RepeatMode.ALL -> RepeatMode.ONE
+              RepeatMode.ONE -> RepeatMode.OFF
+            }
+          },
+          leadingIcon = {
+            Icon(
+              when (repeatMode) {
+                RepeatMode.ONE -> Icons.Outlined.RepeatOne
+                else -> Icons.Outlined.Repeat
+              },
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
+          label = {
+            Text(
+              when (repeatMode) {
+                RepeatMode.OFF -> "Repeat Off"
+                RepeatMode.ALL -> "Repeat All"
+                RepeatMode.ONE -> "Repeat One"
+              }
+            )
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("audio_repeat_button"),
         )
         FilterChip(
           selected = isMuted,
@@ -1268,24 +1358,119 @@ fun InAppAudioPlayerOverlay(
           label = { Text(if (isMuted) "Muted" else "Sound") },
           modifier = Modifier.heightIn(min = 48.dp),
         )
-        FilterChip(
-          selected = speed != 1.0f,
-          onClick = {
-            speed = when (speed) { 1.0f -> 1.25f; 1.25f -> 1.5f; 1.5f -> 2.0f; else -> 1.0f }
-            player?.let { mp ->
-              runCatching {
-                val p = mp.playbackParams
-                p.speed = speed
-                mp.playbackParams = p
-                if (!isPlaying) mp.pause()
-              }
-            }
-          },
-          label = { Text("${speed}×") },
-          modifier = Modifier.heightIn(min = 48.dp),
-        )
       }
       Spacer(modifier = Modifier.weight(1f))
+    }
+  }
+
+  if (showQueueSheet) {
+    Dialog(
+      onDismissRequest = { showQueueSheet = false },
+      properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+      Surface(
+        modifier = Modifier.fillMaxWidth().fillMaxHeight(0.75f).padding(16.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface,
+      ) {
+        Column(modifier = Modifier.fillMaxSize().padding(20.dp)) {
+          Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.AutoMirrored.Outlined.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+              "Audio Queue (${effectivePlaylist.size} tracks)",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = { showQueueSheet = false }) {
+              Icon(Icons.Outlined.Close, contentDescription = "Close queue")
+            }
+          }
+          Spacer(modifier = Modifier.height(12.dp))
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+              selected = shuffleEnabled,
+              onClick = { shuffleEnabled = !shuffleEnabled },
+              leadingIcon = { Icon(Icons.Outlined.Shuffle, contentDescription = null, modifier = Modifier.size(14.dp)) },
+              label = { Text("Shuffle") },
+              modifier = Modifier.heightIn(min = 40.dp),
+            )
+            FilterChip(
+              selected = repeatMode != RepeatMode.OFF,
+              onClick = {
+                repeatMode = when (repeatMode) {
+                  RepeatMode.OFF -> RepeatMode.ALL
+                  RepeatMode.ALL -> RepeatMode.ONE
+                  RepeatMode.ONE -> RepeatMode.OFF
+                }
+              },
+              leadingIcon = { Icon(Icons.Outlined.Repeat, contentDescription = null, modifier = Modifier.size(14.dp)) },
+              label = { Text(repeatMode.name) },
+              modifier = Modifier.heightIn(min = 40.dp),
+            )
+          }
+          Spacer(modifier = Modifier.height(12.dp))
+          HorizontalDivider()
+          Spacer(modifier = Modifier.height(8.dp))
+          LazyColumn(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            items(effectivePlaylist.size) { idx ->
+              val (itemEntry, itemFile) = effectivePlaylist[idx]
+              val isCurrent = (idx == currentIndex)
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .testTag("queue_track_item_$idx")
+                  .clickable {
+                    currentIndex = idx
+                    showQueueSheet = false
+                  },
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(12.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) {
+                  Icon(
+                    imageVector = if (isCurrent) Icons.Outlined.GraphicEq else Icons.Outlined.AudioFile,
+                    contentDescription = null,
+                    tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp),
+                  )
+                  Spacer(modifier = Modifier.width(12.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      itemEntry.name,
+                      style = MaterialTheme.typography.bodyMedium,
+                      fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                      BrowserPreferences.formatBytes(itemEntry.size),
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  if (isCurrent) {
+                    Text(
+                      "Playing",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.primary,
+                      fontWeight = FontWeight.Bold,
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 

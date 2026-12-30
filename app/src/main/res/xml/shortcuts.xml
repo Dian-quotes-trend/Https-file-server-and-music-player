@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Android App Actions / Assistant capability: "Open <feature> in LAN FileBox" -->
+    <capability android:name="actions.intent.OPEN_APP_FEATURE">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.lanfilebox.k7m4xp"
+            android:targetClass="com.example.MainActivity">
+            <parameter
+                android:name="feature"
+                android:key="feature" />
+        </intent>
+    </capability>
+
+    <!-- Launcher static shortcuts (also indexable by system search and assistants) -->
+    <shortcut
+        android:shortcutId="shortcut_start_server"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_start_server_short"
+        android:shortcutLongLabel="@string/shortcut_start_server_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="lanfilebox://server/start"
+            android:targetPackage="com.aistudio.lanfilebox.k7m4xp"
+            android:targetClass="com.example.MainActivity" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding
+                android:key="feature"
+                android:value="start server" />
+        </capability-binding>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_files"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_files_short"
+        android:shortcutLongLabel="@string/shortcut_files_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="lanfilebox://files"
+            android:targetPackage="com.aistudio.lanfilebox.k7m4xp"
+            android:targetClass="com.example.MainActivity" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding
+                android:key="feature"
+                android:value="files" />
+        </capability-binding>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_browser"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_browser_short"
+        android:shortcutLongLabel="@string/shortcut_browser_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="lanfilebox://browser"
+            android:targetPackage="com.aistudio.lanfilebox.k7m4xp"
+            android:targetClass="com.example.MainActivity" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding
+                android:key="feature"
+                android:value="browser" />
+        </capability-binding>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_ludo"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_ludo_short"
+        android:shortcutLongLabel="@string/shortcut_ludo_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="lanfilebox://games/ludo"
+            android:targetPackage="com.aistudio.lanfilebox.k7m4xp"
+            android:targetClass="com.example.MainActivity" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding
+                android:key="feature"
+                android:value="ludo" />
+        </capability-binding>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_launch_fsi"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_launch_fsi_short"
+        android:shortcutLongLabel="@string/shortcut_launch_fsi_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="lanfilebox://fsi"
+            android:targetPackage="com.aistudio.lanfilebox.k7m4xp"
+            android:targetClass="com.example.QuickHubLaunchActivity" />
+        <capability-binding android:key="actions.intent.OPEN_APP_FEATURE">
+            <parameter-binding
+                android:key="feature"
+                android:value="launch fsi" />
+        </capability-binding>
+    </shortcut>
+
+</shortcuts>

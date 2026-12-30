@@ -527,6 +527,73 @@ class ServerPreferences(context: Context) {
     prefs.edit().putBoolean(KEY_WAKE_HUB_ON_SCREEN_ON, enabled).apply()
   }
 
+  fun isFloatingHubEnabled(): Boolean = prefs.getBoolean(KEY_FLOATING_HUB_ENABLED, false)
+
+  fun setFloatingHubEnabled(enabled: Boolean) {
+    prefs.edit().putBoolean(KEY_FLOATING_HUB_ENABLED, enabled).apply()
+  }
+
+  fun getFloatingHubEdge(): String =
+    com.example.lanfilebox.hub.FloatingHubGeometry.normalizeEdge(
+      prefs.getString(KEY_FLOATING_HUB_EDGE, com.example.lanfilebox.hub.FloatingHubGeometry.EDGE_RIGHT),
+    )
+
+  fun getFloatingHubYFraction(): Float =
+    prefs.getFloat(
+      KEY_FLOATING_HUB_Y_FRACTION,
+      com.example.lanfilebox.hub.FloatingHubGeometry.DEFAULT_Y_FRACTION,
+    ).coerceIn(
+      com.example.lanfilebox.hub.FloatingHubGeometry.MIN_Y_FRACTION,
+      com.example.lanfilebox.hub.FloatingHubGeometry.MAX_Y_FRACTION,
+    )
+
+  fun saveFloatingHubPosition(edge: String, yFraction: Float) {
+    prefs.edit()
+      .putString(KEY_FLOATING_HUB_EDGE, com.example.lanfilebox.hub.FloatingHubGeometry.normalizeEdge(edge))
+      .putFloat(
+        KEY_FLOATING_HUB_Y_FRACTION,
+        yFraction.coerceIn(
+          com.example.lanfilebox.hub.FloatingHubGeometry.MIN_Y_FRACTION,
+          com.example.lanfilebox.hub.FloatingHubGeometry.MAX_Y_FRACTION,
+        ),
+      )
+      .apply()
+  }
+
+  fun isDialerPasscodeConfigured(): Boolean =
+    !prefs.getString(KEY_DIALER_PASSCODE_HASH, null).isNullOrBlank()
+
+  fun setDialerPasscode(rawPasscode: String): Boolean {
+    if (!com.example.lanfilebox.hub.DialerPasscodeUtils.isValidPasscode(rawPasscode)) return false
+    val digits = com.example.lanfilebox.hub.DialerPasscodeUtils.normalizeDigits(rawPasscode)
+    val salt = generateRandomHex(16)
+    val hash = sha256Hex("$salt:$digits")
+    prefs.edit()
+      .putString(KEY_DIALER_PASSCODE_SALT, salt)
+      .putString(KEY_DIALER_PASSCODE_HASH, hash)
+      .apply()
+    return true
+  }
+
+  fun clearDialerPasscode() {
+    prefs.edit()
+      .remove(KEY_DIALER_PASSCODE_SALT)
+      .remove(KEY_DIALER_PASSCODE_HASH)
+      .apply()
+  }
+
+  fun verifyDialerPasscode(candidate: String): Boolean {
+    val digits = com.example.lanfilebox.hub.DialerPasscodeUtils.normalizeDigits(candidate)
+    if (digits.length < com.example.lanfilebox.hub.DialerPasscodeUtils.MIN_LENGTH) return false
+    val salt = prefs.getString(KEY_DIALER_PASSCODE_SALT, null) ?: return false
+    val expectedHex = prefs.getString(KEY_DIALER_PASSCODE_HASH, null) ?: return false
+    val actualHex = sha256Hex("$salt:$digits")
+    return java.security.MessageDigest.isEqual(
+      actualHex.toByteArray(Charsets.UTF_8),
+      expectedHex.toByteArray(Charsets.UTF_8),
+    )
+  }
+
   fun isPinLockEnabled(): Boolean = prefs.getBoolean(KEY_PIN_LOCK_ENABLED, false)
 
   fun isPinConfigured(): Boolean = !prefs.getString(KEY_PIN_HASH, null).isNullOrBlank()
@@ -978,6 +1045,11 @@ class ServerPreferences(context: Context) {
     private const val KEY_HUB_THEME_PRESET = "hub_theme_preset"
     private const val KEY_RECYCLE_BIN_ENABLED = "recycle_bin_enabled"
     private const val KEY_RECYCLE_BIN_RETENTION_DAYS = "recycle_bin_retention_days"
+    private const val KEY_FLOATING_HUB_ENABLED = "floating_hub_enabled"
+    private const val KEY_FLOATING_HUB_EDGE = "floating_hub_edge"
+    private const val KEY_FLOATING_HUB_Y_FRACTION = "floating_hub_y_fraction"
+    private const val KEY_DIALER_PASSCODE_SALT = "dialer_passcode_salt"
+    private const val KEY_DIALER_PASSCODE_HASH = "dialer_passcode_hash"
     private const val HEX_CHARS = "0123456789abcdef"
 
     const val DEFAULT_RECYCLE_BIN_RETENTION_DAYS = 14

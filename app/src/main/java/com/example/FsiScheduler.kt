@@ -53,6 +53,7 @@ object FsiScheduler {
   const val TAB_CONTROLS_AUDIO = "controls_audio"
   const val TAB_WHATSAPP = "whatsapp"
   const val TAB_SETTINGS_SERVER = "settings_server"
+  const val TAB_SETTINGS_SECURITY = "settings_security"
 
   const val INTERVAL_OFF = 0
   const val DEFAULT_INTERVAL_MINUTES = 30

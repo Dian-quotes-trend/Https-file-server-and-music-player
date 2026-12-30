@@ -116,11 +116,15 @@ import com.example.ui.BrandFooter
 import com.example.ui.BugReportDialog
 import com.example.ui.CrashRecoveryBanner
 import com.example.ui.DeveloperContactCard
+import com.example.ui.DiagnosticsViewerDialog
+import com.example.ui.FeatureSearchDialog
 import com.example.ui.FirstRunWalkthroughScreen
+import com.example.ui.FloatingHubAndDialerCard
 import com.example.ui.GuestModeAndSharesCard
 import com.example.ui.HostAudioPlayerCard
 import com.example.ui.LogoDrawSplashOverlay
 import com.example.ui.HostBluetoothCard
+import com.example.ui.ProUpgradeDialog
 import com.example.ui.ResumableTransfersCard
 import com.example.ui.HostCapabilitiesStatusCard
 import com.example.ui.HostContactsCard
@@ -142,15 +146,19 @@ import com.example.ui.RemoteHostAlertBanner
 import com.example.ui.SegmentedSubTabBar
 import com.example.ui.ServerConfigCard
 import com.example.ui.ServicesStackSection
+import com.example.ui.SettingsCloudAccountCard
 import com.example.ui.SetupInstructionsCard
 import com.example.ui.StorageAccessBanner
 import com.example.ui.SubTabOption
 import com.example.ui.TlsSettingsCard
 import com.example.ui.TrustedWifiCard
+import com.example.ui.UnifiedTransferDialog
 import com.example.ui.UsageDiagnosticsConsentCard
 import com.example.ui.VersionProductionPill
 import com.example.ui.VitalsGridSection
 import com.example.ui.theme.LanFileBoxTheme
+import com.example.lanfilebox.FeatureSpotlightCatalog
+import com.example.lanfilebox.SpotlightDestination
 import java.io.File
 import java.net.URLEncoder
 import kotlinx.coroutines.launch
@@ -235,7 +243,7 @@ class MainActivity : ComponentActivity() {
     TelemetryAndReportManager.installCrashHandler(applicationContext)
     // Configure Firebase App Check with launch intent before any UI or Firebase calls.
     configureAppCheck(this, intent)
-    applyHubRouteIntent(intent)
+    val handledExternalIntent = applyHubRouteIntent(intent)
     enableEdgeToEdge()
     setContent {
       LanFileBoxTheme {
@@ -250,6 +258,7 @@ class MainActivity : ComponentActivity() {
     val launchPrefs = ServerPreferences(applicationContext)
     if (
       savedInstanceState == null &&
+        !handledExternalIntent &&
         intent?.getBooleanExtra(FsiScheduler.EXTRA_SKIP_HUB, false) != true &&
         !intent.hasExtra(FsiScheduler.EXTRA_OPEN_TAB) &&
         launchPrefs.isOnboardingCompleted() &&
@@ -265,11 +274,49 @@ class MainActivity : ComponentActivity() {
     applyHubRouteIntent(intent)
   }
 
-  private fun applyHubRouteIntent(intent: Intent?) {
-    val tab = intent?.getStringExtra(FsiScheduler.EXTRA_OPEN_TAB)
+  private fun applyHubRouteIntent(intent: Intent?): Boolean {
+    if (intent == null) return false
+    val command = com.example.lanfilebox.hub.AppIntentRouter.parse(intent)
+    if (command != null) {
+      intent.putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_COMMAND_HANDLED, true)
+      when (command) {
+        is com.example.lanfilebox.hub.AppIntentCommand.SetServerRunning -> {
+          if (command.running) {
+            ServerRuntimeBus.update { it.copy(stoppedByUser = false) }
+            HttpFileServerService.startService(this)
+          } else {
+            ServerRuntimeBus.update { it.copy(stoppedByUser = true) }
+            HttpFileServerService.stopService(this)
+          }
+          requestedHubTabState.value = FsiScheduler.TAB_OVERVIEW
+        }
+        is com.example.lanfilebox.hub.AppIntentCommand.OpenMainTab -> {
+          requestedHubTabState.value = command.tabKey
+        }
+        com.example.lanfilebox.hub.AppIntentCommand.OpenMusicPlayer -> {
+          startActivity(Intent(this, MusicPlayerActivity::class.java))
+        }
+        is com.example.lanfilebox.hub.AppIntentCommand.OpenHubFeature -> {
+          val hubIntent =
+            Intent(this, ServerHubActivity::class.java).apply {
+              flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+              putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_FEATURE, command.featureKey)
+              if (!command.browserUrl.isNullOrBlank()) {
+                putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_BROWSER_URL, command.browserUrl)
+              }
+            }
+          startActivity(hubIntent)
+        }
+      }
+      return true
+    }
+
+    val tab = intent.getStringExtra(FsiScheduler.EXTRA_OPEN_TAB)
     if (!tab.isNullOrBlank()) {
       requestedHubTabState.value = tab
+      return true
     }
+    return false
   }
 }
 
@@ -730,6 +777,11 @@ fun LanFileBoxScreen(
 
   var showPrivacyCenter by remember { mutableStateOf(false) }
   var showTrustedDevicesDialog by remember { mutableStateOf(false) }
+  var showFeatureSearch by remember { mutableStateOf(false) }
+  var showUnifiedTransfers by remember { mutableStateOf(false) }
+  var showProUpgrade by remember { mutableStateOf(false) }
+  var showDiagnosticsViewer by remember { mutableStateOf(false) }
+  var settingsFilterQuery by rememberSaveable { mutableStateOf("") }
   val trustedDevices by TrustedDeviceManager.devices.collectAsStateWithLifecycle()
   val transferManager = remember(context) { ResumableTransferManager.getInstance(context) }
   val resumableQueue by transferManager.transfersState.collectAsStateWithLifecycle()
@@ -779,6 +831,16 @@ fun LanFileBoxScreen(
             }
           },
           actions = {
+            IconButton(
+              onClick = { showFeatureSearch = true },
+              modifier = Modifier.testTag("main_feature_search_btn"),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Search,
+                contentDescription = stringResource(R.string.action_feature_search),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
             FilledTonalButton(
               onClick = {
                 FsiScheduler.triggerHub(
@@ -922,6 +984,7 @@ fun LanFileBoxScreen(
                       onRetry = { transferManager.retryTransfer(it) },
                       onCancel = { transferManager.cancelTransfer(it) },
                       onCleanupPartials = { transferManager.cleanupAbandonedPartials() },
+                      onOpenTransferCenter = { showUnifiedTransfers = true },
                     )
                   }
                 }
@@ -1269,6 +1332,13 @@ fun LanFileBoxScreen(
                           )
                         }
                         item {
+                          FloatingHubAndDialerCard(
+                            onOpenOverlaySettings = { FsiScheduler.openOverlaySettings(context) },
+                            onOpenAccessibilitySettings = ::openAccessibilitySettings,
+                            onShowMessage = ::showToastMessage,
+                          )
+                        }
+                        item {
                           TrustedWifiCard(
                             uiState = uiState,
                             onToggleAutoStart = { enabled ->
@@ -1326,6 +1396,16 @@ fun LanFileBoxScreen(
                               viewModel.refreshStorageVolumes()
                               showToastMessage(context.getString(R.string.saf_revoke_success_format, vol.label))
                             },
+                          )
+                        }
+                        item {
+                          SettingsCloudAccountCard(
+                            onSettingsRestored = { viewModel.refreshEnvironment() },
+                            onOpenBugReport = {
+                              viewModel.openBugReport(uiState.telemetry.hasPendingCrash)
+                            },
+                            onOpenProPlans = { showProUpgrade = true },
+                            onToast = ::showToastMessage,
                           )
                         }
                         item {
@@ -1748,6 +1828,70 @@ fun LanFileBoxScreen(
           val (_, msg) = TrustedDeviceManager.forgetDevice(context, devId)
           showToastMessage(msg)
         },
+      )
+    }
+
+    if (showFeatureSearch) {
+      FeatureSearchDialog(
+        geminiEnabled = uiState.settings.geminiEnabled,
+        onSelectEntry = { entry ->
+          when (val dest = entry.destination) {
+            is SpotlightDestination.MainTab -> {
+              currentTab = AppTab.SETTINGS
+              if (dest.tabKey == FsiScheduler.TAB_SETTINGS_SECURITY) {
+                settingsSubTab = SettingsSubTab.SECURITY
+              } else {
+                settingsSubTab = SettingsSubTab.SERVER
+              }
+              if (dest.settingsFilter.isNotBlank()) {
+                settingsFilterQuery = dest.settingsFilter
+              }
+            }
+            is SpotlightDestination.HubFeature -> {
+              val hubIntent = Intent(context, ServerHubActivity::class.java).apply {
+                putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_FEATURE, dest.featureKey)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+              }
+              context.startActivity(hubIntent)
+            }
+            is SpotlightDestination.Action -> {
+              when (dest.actionId) {
+                FeatureSpotlightCatalog.ACTION_UNIFIED_TRANSFERS -> showUnifiedTransfers = true
+                FeatureSpotlightCatalog.ACTION_PRO_UPGRADE -> showProUpgrade = true
+                FeatureSpotlightCatalog.ACTION_DIAGNOSTICS_VIEWER -> showDiagnosticsViewer = true
+                FeatureSpotlightCatalog.ACTION_PRIVACY_CENTER -> showPrivacyCenter = true
+              }
+            }
+          }
+        },
+        onDismiss = { showFeatureSearch = false },
+      )
+    }
+
+    if (showUnifiedTransfers) {
+      UnifiedTransferDialog(
+        rootDir = File(uiState.settings.rootPath),
+        onDismiss = { showUnifiedTransfers = false },
+      )
+    }
+
+    if (showProUpgrade) {
+      ProUpgradeDialog(
+        onOpenCloudSettings = {
+          currentTab = AppTab.SETTINGS
+          settingsSubTab = SettingsSubTab.SERVER
+        },
+        onDismiss = { showProUpgrade = false },
+      )
+    }
+
+    if (showDiagnosticsViewer) {
+      DiagnosticsViewerDialog(
+        snapshot = uiState.telemetry,
+        runtime = uiState.runtime,
+        onCopyDiagnostics = { summary -> copyText("Redacted Diagnostics", summary) },
+        onOpenBugReport = { includeCrash -> viewModel.openBugReport(includeCrash) },
+        onDismiss = { showDiagnosticsViewer = false },
       )
     }
   }

@@ -1273,6 +1273,10 @@ object WebUiTemplate {
     border-radius: 12px;
     padding: 10px 11px;
   }
+  .upload-well.drag-over {
+    border-color: #2dd4bf;
+    background-color: #13222f;
+  }
   .file-input {
     color: #cbd5e1;
     font-size: 13px;
@@ -5676,7 +5680,12 @@ ${WhatsAppWebUiModule.HTML}
         metaTxt = d.accessHint || "Grant All Files Access on host phone";
       } else {
         roBadge = (d.writable === false) ? '<span class="drive-pill-ro">RO</span>' : '';
-        metaTxt = (d.totalBytes && d.totalBytes > 0) ? (formatBytes(d.freeBytes) + " free / " + formatBytes(d.totalBytes)) : ((d.mountState === "mounted") ? "Mounted" : "Unavailable");
+        if (d.totalBytes && d.totalBytes > 0) {
+          var fp = (typeof d.freePercent === "number") ? d.freePercent : Math.round(((d.freeBytes || 0) * 100) / d.totalBytes);
+          metaTxt = formatBytes(d.freeBytes) + " free (" + fp + "%) / " + formatBytes(d.totalBytes);
+        } else {
+          metaTxt = (d.mountState === "mounted") ? "Mounted" : "Unavailable";
+        }
       }
       html += '<button type="button" class="' + cls + '" data-drive-id="' + escapeHtml(d.id) + '" title="' + escapeHtml(d.accessHint || d.label || d.id) + '">' +
         typeTag + escapeHtml(d.label || d.id) + roBadge +
@@ -7408,13 +7417,9 @@ ${WhatsAppWebUiModule.HTML}
       setStatus(extractErrorText(respText, 'Delete failed for "' + fileName + '" (HTTP ' + code + ').'));
     });
   }
-  function handleUpload(evt) {
-    if (evt && evt.preventDefault) {
-      evt.preventDefault();
-    }
-    var fileInput = el("fileInput");
-    if (!fileInput.files || fileInput.files.length === 0) {
-      setStatus("Select one or more files first.");
+  function uploadSelectedFiles(files) {
+    if (!files || files.length === 0) {
+      setStatus("Select or drop one or more files first.");
       return false;
     }
     var formData = new FormData();
@@ -7423,15 +7428,15 @@ ${WhatsAppWebUiModule.HTML}
       formData.append("drive", activeDriveId);
     }
     var i;
-    for (i = 0; i < fileInput.files.length; i++) {
-      formData.append("file", fileInput.files[i]);
+    for (i = 0; i < files.length; i++) {
+      formData.append("file", files[i]);
     }
     var uploadUrl = "/api/upload?path=" + encodeURIComponent(currentPath) + driveQuerySuffix();
     var xhr = new XMLHttpRequest();
     xhr.open("POST", uploadUrl, true);
     el("uploadProgBox").style.display = "block";
     el("uploadProgFill").style.width = "0%";
-    setStatus("Uploading...");
+    setStatus("Uploading " + files.length + " file(s)...");
     if (xhr.upload) {
       xhr.upload.onprogress = function(e) {
         if (e.lengthComputable && e.total > 0) {
@@ -7445,7 +7450,8 @@ ${WhatsAppWebUiModule.HTML}
         if (xhr.status >= 200 && xhr.status < 300) {
           el("uploadProgFill").style.width = "100%";
           setStatus("Upload complete.");
-          fileInput.value = "";
+          var fileInput = el("fileInput");
+          if (fileInput) { fileInput.value = ""; }
           loadDirectory(currentPath, currentQuery);
           refreshStats();
         } else {
@@ -7456,6 +7462,13 @@ ${WhatsAppWebUiModule.HTML}
     };
     xhr.send(formData);
     return false;
+  }
+  function handleUpload(evt) {
+    if (evt && evt.preventDefault) {
+      evt.preventDefault();
+    }
+    var fileInput = el("fileInput");
+    return uploadSelectedFiles(fileInput ? fileInput.files : null);
   }
 
   /* Phone & Bluetooth Controller Logic (Strict ES5) */
@@ -9704,6 +9717,28 @@ ${WhatsAppWebUiModule.HTML}
     }
   };
   el("uploadForm").onsubmit = handleUpload;
+  (function initUploadDragDrop() {
+    var card = el("uploadFormCard");
+    if (!card || !card.querySelector) { return; }
+    var well = card.querySelector(".upload-well");
+    card.ondragover = function(e) {
+      if (e && e.preventDefault) { e.preventDefault(); }
+      if (well) { well.className = "upload-well drag-over"; }
+      return false;
+    };
+    card.ondragleave = function() {
+      if (well) { well.className = "upload-well"; }
+    };
+    card.ondrop = function(e) {
+      if (e && e.preventDefault) { e.preventDefault(); }
+      if (well) { well.className = "upload-well"; }
+      var dt = e && e.dataTransfer;
+      if (dt && dt.files && dt.files.length > 0) {
+        uploadSelectedFiles(dt.files);
+      }
+      return false;
+    };
+  })();
   el("toggleZoomBtn").onclick = function() {
     var img = el("activeImgEl");
     var btn = el("toggleZoomBtn");

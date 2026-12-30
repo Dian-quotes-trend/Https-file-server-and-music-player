@@ -59,6 +59,8 @@ object HostAccessibilityManager {
     return connected && isServiceEnabledInSettings(context)
   }
 
+  fun getActiveService(): HostAccessibilityService? = synchronized(lock) { serviceRef?.get() }
+
   fun getStatusJson(context: Context): String {
     val enabledInSettings = isServiceEnabledInSettings(context)
     val connected =
@@ -225,6 +227,7 @@ class HostAccessibilityService : AccessibilityService() {
   override fun onServiceConnected() {
     super.onServiceConnected()
     HostAccessibilityManager.attach(this)
+    com.example.lanfilebox.hub.FloatingHubBubbleManager.sync(this)
   }
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -237,11 +240,13 @@ class HostAccessibilityService : AccessibilityService() {
 
   override fun onUnbind(intent: android.content.Intent?): Boolean {
     HostAccessibilityManager.detach(this)
+    com.example.lanfilebox.hub.FloatingHubBubbleManager.onAccessibilityDetached(this)
     return super.onUnbind(intent)
   }
 
   override fun onDestroy() {
     HostAccessibilityManager.detach(this)
+    com.example.lanfilebox.hub.FloatingHubBubbleManager.onAccessibilityDetached(this)
     super.onDestroy()
   }
 }

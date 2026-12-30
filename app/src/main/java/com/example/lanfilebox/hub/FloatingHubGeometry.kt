@@ -1,0 +1,119 @@
+package com.example.lanfilebox.hub
+
+/**
+ * Pure math and normalization helpers for the Shazam-style floating Hub bubble
+ * and dialed-passcode quick-launch trigger. Kept free of Android framework calls
+ * so unit tests execute fast on the JVM.
+ */
+object FloatingHubGeometry {
+  const val EDGE_LEFT = "LEFT"
+  const val EDGE_RIGHT = "RIGHT"
+  const val MIN_Y_FRACTION = 0.10f
+  const val MAX_Y_FRACTION = 0.88f
+  const val DEFAULT_Y_FRACTION = 0.42f
+  const val IDLE_DIM_ALPHA = 0.48f
+  const val ACTIVE_ALPHA = 1.0f
+  const val IDLE_DIM_DELAY_MS = 2_500L
+
+  data class SnapResult(
+    val edge: String,
+    val targetX: Int,
+    val clampedY: Int,
+    val yFraction: Float,
+  )
+
+  /**
+   * Computes which screen edge the bubble snaps to, its target X coordinate,
+   * and its safely clamped vertical position inside [minY]..[maxY].
+   */
+  fun computeSnap(
+    currentX: Int,
+    currentY: Int,
+    bubbleSizePx: Int,
+    screenWidthPx: Int,
+    screenHeightPx: Int,
+    edgeMarginPx: Int,
+    minY: Int,
+    maxY: Int,
+  ): SnapResult {
+    val safeMaxY = maxOf(minY, maxY)
+    val clampedY = currentY.coerceIn(minY, safeMaxY)
+    val centerX = currentX + bubbleSizePx / 2f
+    val snapLeft = centerX < screenWidthPx / 2f
+    val edge = if (snapLeft) EDGE_LEFT else EDGE_RIGHT
+    val targetX =
+      if (snapLeft) edgeMarginPx
+      else (screenWidthPx - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+    val yFraction =
+      if (screenHeightPx > 0) {
+        (clampedY.toFloat() / screenHeightPx.toFloat()).coerceIn(MIN_Y_FRACTION, MAX_Y_FRACTION)
+      } else {
+        DEFAULT_Y_FRACTION
+      }
+    return SnapResult(
+      edge = edge,
+      targetX = targetX,
+      clampedY = clampedY,
+      yFraction = yFraction,
+    )
+  }
+
+  /**
+   * Restores a persisted Y fraction into a clamped pixel Y offset for the active viewport.
+   */
+  fun resolveRestoredY(
+    yFraction: Float,
+    screenHeightPx: Int,
+    minY: Int,
+    maxY: Int,
+  ): Int {
+    val safeFraction = yFraction.coerceIn(MIN_Y_FRACTION, MAX_Y_FRACTION)
+    val rawY = (safeFraction * screenHeightPx).toInt()
+    return rawY.coerceIn(minY, maxOf(minY, maxY))
+  }
+
+  fun normalizeEdge(rawEdge: String?): String =
+    if (EDGE_LEFT.equals(rawEdge?.trim(), ignoreCase = true)) EDGE_LEFT else EDGE_RIGHT
+
+  fun isTapGesture(dx: Float, dy: Float, touchSlopPx: Float): Boolean {
+    return (dx * dx + dy * dy) <= (touchSlopPx * touchSlopPx)
+  }
+}
+
+object DialerPasscodeUtils {
+  const val DEFAULT_SECRET_CODE = "5263" // LANF
+  const val MIN_LENGTH = 4
+  const val MAX_LENGTH = 12
+
+  /**
+   * Strips formatting characters (spaces, hyphens, parentheses) and returns
+   * strictly digits if present, otherwise empty string.
+   */
+  fun normalizeDigits(raw: String?): String {
+    if (raw.isNullOrBlank()) return ""
+    return raw.filter { it.isDigit() }
+  }
+
+  /**
+   * Validates that a raw user-entered passcode contains only digits/separators
+   * and resolves to between [MIN_LENGTH] and [MAX_LENGTH] digits.
+   */
+  fun isValidPasscode(raw: String?): Boolean {
+    if (raw.isNullOrBlank()) return false
+    val allowedChars = raw.trim().all { it.isDigit() || it == ' ' || it == '-' }
+    if (!allowedChars) return false
+    val digits = normalizeDigits(raw)
+    return digits.length in MIN_LENGTH..MAX_LENGTH
+  }
+
+  /**
+   * Checks whether an outgoing dial string matches a configured secret code
+   * (either plain digits for Call Redirection or `*#*#<code>#*#*`).
+   */
+  fun extractPlainDigitsFromHandle(schemeSpecificPart: String?): String {
+    if (schemeSpecificPart.isNullOrBlank()) return ""
+    val trimmed = schemeSpecificPart.trim()
+    if (trimmed.contains('#') || trimmed.contains('*')) return ""
+    return normalizeDigits(trimmed)
+  }
+}

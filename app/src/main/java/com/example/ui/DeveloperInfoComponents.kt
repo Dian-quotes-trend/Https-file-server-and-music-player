@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -227,15 +228,14 @@ fun UsageDiagnosticsConsentCard(
   onSyncNow: () -> Unit,
   onResetId: () -> Unit,
   onOpenBugReport: (includeCrash: Boolean) -> Unit,
+  onOpenDiagnosticsViewer: (() -> Unit)? = null,
 ) {
   val (pillLabel, pillColor, pillIcon) =
     when {
-      !snapshot.optIn ->
-        Triple("Off", MaterialTheme.colorScheme.onSurfaceVariant, Icons.Outlined.CloudOff)
-      !snapshot.webhookConfigured ->
-        Triple("Endpoint Not Set", MaterialTheme.colorScheme.tertiary, Icons.Outlined.WarningAmber)
-      else ->
+      snapshot.webhookConfigured ->
         Triple("Connected", MaterialTheme.colorScheme.primary, Icons.Outlined.CheckCircle)
+      else ->
+        Triple("Cloud Bucket", MaterialTheme.colorScheme.primary, Icons.Outlined.CheckCircle)
     }
 
   OutlinedCard(
@@ -351,7 +351,7 @@ fun UsageDiagnosticsConsentCard(
       if (!snapshot.webhookConfigured) {
         Text(
           text =
-            "Cloud Drive webhook URL is not configured in this build yet. Local stats stay on this device, and bug reports can be sent immediately via Email or WhatsApp.",
+            "Anonymous device usage counters and bug reports upload directly to the write-only developer Firestore bucket (no sign-in needed). You can also send bug reports via Email or WhatsApp.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -363,7 +363,7 @@ fun UsageDiagnosticsConsentCard(
       ) {
         OutlinedButton(
           onClick = onSyncNow,
-          enabled = snapshot.optIn && !isSyncing,
+          enabled = !isSyncing,
           modifier =
             Modifier.weight(1f).heightIn(min = 48.dp).testTag("telemetry_sync_button"),
         ) {
@@ -403,6 +403,21 @@ fun UsageDiagnosticsConsentCard(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
           )
+        }
+      }
+
+      if (onOpenDiagnosticsViewer != null) {
+        OutlinedButton(
+          onClick = onOpenDiagnosticsViewer,
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("open_diagnostics_viewer_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Analytics,
+            contentDescription = stringResource(R.string.action_view_diagnostics),
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(stringResource(R.string.action_view_diagnostics))
         }
       }
 
@@ -690,7 +705,7 @@ fun BugReportDialog(
         if (!snapshot.webhookConfigured && lastResult == null) {
           Text(
             text =
-              "Cloud Drive webhook is not set in this build yet. You can send directly via Email or WhatsApp below.",
+              "Reports upload straight to the open Firestore developer inbox (no sign-in required), or you can send directly via Email / WhatsApp below.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )

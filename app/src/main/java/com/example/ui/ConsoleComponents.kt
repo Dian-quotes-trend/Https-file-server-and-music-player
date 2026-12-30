@@ -54,15 +54,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.DeviceStats
 import com.example.MainUiState
 import com.example.R
+import com.example.lanfilebox.ExternalDriveTelemetryManager
 import com.example.lanfilebox.StorageBreakdownAnalyzer
 import com.example.lanfilebox.StorageBreakdownSnapshot
 import com.example.lanfilebox.StorageVolumeInfo
@@ -73,7 +76,9 @@ import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.EmeraldOnline
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.rememberCoroutineScope
 
 data class SubTabOption<T>(
   val value: T,
@@ -538,6 +543,11 @@ fun StorageDrivesStatusCard(
   onGrantSafDrive: ((StorageVolumeInfo?) -> Unit)? = null,
   onRevokeSafDrive: ((StorageVolumeInfo) -> Unit)? = null,
 ) {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val benchmarks by ExternalDriveTelemetryManager.benchmarks.collectAsStateWithLifecycle()
+  val temperatures by ExternalDriveTelemetryManager.temperatures.collectAsStateWithLifecycle()
+
   val scanTargetDir =
     remember(activeRootDir, volumes) {
       activeRootDir?.takeIf { it.exists() } ?: volumes.firstOrNull { it.readable && it.rootDir != null }?.rootDir
@@ -546,6 +556,12 @@ fun StorageDrivesStatusCard(
   var isBreakdownScanning by remember { mutableStateOf(false) }
   var scanNonce by remember { mutableIntStateOf(0) }
   var showCleanupWizard by remember { mutableStateOf(false) }
+
+  LaunchedEffect(volumes) {
+    withContext(Dispatchers.IO) {
+      ExternalDriveTelemetryManager.refreshTemperaturesForVolumes(context, volumes)
+    }
+  }
 
   LaunchedEffect(scanTargetDir, scanNonce) {
     val target = scanTargetDir ?: return@LaunchedEffect
@@ -702,13 +718,25 @@ fun StorageDrivesStatusCard(
               if (vol.totalBytes > 0L) {
                 Text(
                   text =
-                    "${DeviceStats.formatBytes(vol.freeBytes)} free of ${DeviceStats.formatBytes(vol.totalBytes)}",
+                    "${DeviceStats.formatBytes(vol.freeBytes)} free of ${DeviceStats.formatBytes(vol.totalBytes)} (${vol.freePercent}% free)",
                   style = MaterialTheme.typography.bodySmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 LinearProgressIndicator(
                   progress = { (vol.usedPercent / 100f).coerceIn(0f, 1f) },
                   modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                )
+              }
+              if (vol.type != StorageVolumeType.INTERNAL && vol.readable) {
+                ExternalDriveTelemetryPanel(
+                  volume = vol,
+                  temperature = temperatures[vol.id],
+                  benchmark = benchmarks[vol.id],
+                  onRunBenchmark = {
+                    scope.launch {
+                      ExternalDriveTelemetryManager.runBenchmark(context, vol)
+                    }
+                  },
                 )
               }
               if (vol.accessHint.isNotBlank()) {

@@ -15,6 +15,8 @@ import android.os.Looper
 import android.os.StatFs
 import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
+import android.provider.DocumentsContract
+import android.system.Os
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.DeviceStats
@@ -50,7 +52,10 @@ data class StorageVolumeInfo(
   val treeUri: String? = null,
   val hasSafGrant: Boolean = false,
   val accessSource: String = "file",
-)
+) {
+  val freePercent: Int
+    get() = if (totalBytes > 0L) ((freeBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
+}
 
 object StorageVolumeRegistry {
   const val INTERNAL_ID = "internal"
@@ -239,6 +244,7 @@ object StorageVolumeRegistry {
           hasSafGrant = matchedGrant != null,
           accessSource = accessSource,
           safWritable = matchedGrant?.writable == true,
+          context = appCtx,
         ),
       )
     }
@@ -282,6 +288,7 @@ object StorageVolumeRegistry {
           hasSafGrant = matchedGrant != null,
           accessSource = accessSource,
           safWritable = matchedGrant?.writable == true,
+          context = appCtx,
         ),
       )
     }
@@ -324,6 +331,7 @@ object StorageVolumeRegistry {
             hasSafGrant = matchedGrant != null,
             accessSource = accessSource,
             safWritable = matchedGrant?.writable == true,
+            context = appCtx,
           ),
         )
       }
@@ -337,6 +345,11 @@ object StorageVolumeRegistry {
       val reachable =
         runCatching { SafDriveManager.isTreeUriReachable(appCtx, Uri.parse(grant.treeUri)) }
           .getOrDefault(false)
+      val (safTotal, safFree) =
+        if (reachable) querySafStatVfs(appCtx, Uri.parse(grant.treeUri)) else (0L to 0L)
+      val safUsed = (safTotal - safFree).coerceAtLeast(0L)
+      val safUsedPct =
+        if (safTotal > 0L) ((safUsed * 100L) / safTotal).toInt().coerceIn(0, 100) else 0
       detected.add(
         StorageVolumeInfo(
           id = id,
@@ -346,10 +359,10 @@ object StorageVolumeRegistry {
           mountState = if (reachable) Environment.MEDIA_MOUNTED else "detached",
           isRemovable = true,
           writable = reachable && grant.writable,
-          totalBytes = 0L,
-          freeBytes = 0L,
-          usedBytes = 0L,
-          usedPercent = 0,
+          totalBytes = safTotal,
+          freeBytes = safFree,
+          usedBytes = safUsed,
+          usedPercent = safUsedPct,
           readable = reachable,
           accessHint =
             if (reachable) ""
@@ -455,6 +468,7 @@ object StorageVolumeRegistry {
       .put("freeBytes", v.freeBytes)
       .put("usedBytes", v.usedBytes)
       .put("usedPercent", v.usedPercent)
+      .put("freePercent", v.freePercent)
       .put("totalLabel", DeviceStats.formatBytes(v.totalBytes))
       .put("freeLabel", DeviceStats.formatBytes(v.freeBytes))
       .put("usedLabel", DeviceStats.formatBytes(v.usedBytes))
@@ -522,6 +536,7 @@ object StorageVolumeRegistry {
     hasSafGrant: Boolean = false,
     accessSource: String = "file",
     safWritable: Boolean = false,
+    context: Context? = null,
   ): StorageVolumeInfo {
     var total = 0L
     var free = 0L
@@ -529,6 +544,13 @@ object StorageVolumeRegistry {
       val stat = StatFs(dir.absolutePath)
       total = stat.totalBytes.coerceAtLeast(0L)
       free = stat.availableBytes.coerceAtLeast(0L)
+    }
+    if (total <= 0L && context != null && hasSafGrant && !treeUri.isNullOrBlank()) {
+      val (safTotal, safFree) = querySafStatVfs(context, Uri.parse(treeUri))
+      if (safTotal > 0L) {
+        total = safTotal
+        free = safFree
+      }
     }
     val used = (total - free).coerceAtLeast(0L)
     val pct = if (total > 0L) ((used * 100L) / total).toInt().coerceIn(0, 100) else 0
@@ -610,6 +632,19 @@ object StorageVolumeRegistry {
 
   private fun safeCanonicalPath(file: File): String? {
     return runCatching { file.canonicalFile.path }.getOrNull()
+  }
+
+  private fun querySafStatVfs(context: Context, treeUri: Uri): Pair<Long, Long> {
+    return runCatching {
+      val docId = DocumentsContract.getTreeDocumentId(treeUri)
+      val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+      context.contentResolver.openFileDescriptor(docUri, "r")?.use { pfd ->
+        val vfs = Os.fstatvfs(pfd.fileDescriptor)
+        val total = (vfs.f_blocks * vfs.f_frsize).coerceAtLeast(0L)
+        val avail = (vfs.f_bavail * vfs.f_frsize).coerceAtLeast(0L)
+        total to avail
+      } ?: (0L to 0L)
+    }.getOrDefault(0L to 0L)
   }
 
   fun setTestVolumes(volumes: List<StorageVolumeInfo>?) {

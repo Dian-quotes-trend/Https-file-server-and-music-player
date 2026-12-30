@@ -11,6 +11,7 @@ import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -57,15 +58,18 @@ import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.AddToDrive
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
@@ -89,6 +93,7 @@ import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -107,6 +112,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -132,6 +138,7 @@ import com.example.ServerPreferences
 import androidx.compose.foundation.layout.aspectRatio
 import com.example.DeviceStats
 import com.example.QrCodeGenerator
+import com.example.lanfilebox.ExternalDriveTelemetryManager
 import com.example.lanfilebox.HostAudioManager
 import com.example.lanfilebox.RecycleBinManager
 import com.example.lanfilebox.RecycleBinOpResult
@@ -144,12 +151,24 @@ import com.example.lanfilebox.StorageFileCategory
 import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.StorageVolumeInfo
 import com.example.lanfilebox.StorageVolumeRegistry
+import com.example.lanfilebox.StorageVolumeType
 import com.example.lanfilebox.ThumbnailManager
+import com.example.lanfilebox.cloud.DriveAuthState
+import com.example.lanfilebox.cloud.DriveConsentRequiredException
+import com.example.lanfilebox.cloud.DriveFileEntry
+import com.example.lanfilebox.cloud.GoogleDriveAuthManager
+import com.example.lanfilebox.cloud.GoogleDriveClient
 import com.example.lanfilebox.hub.BrowserPreferences
 import com.example.lanfilebox.hub.FileFavoritesStore
+import com.example.lanfilebox.hub.WifiDirectShareManager
+import com.example.ui.ExternalDriveTelemetryPanel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -213,11 +232,29 @@ fun ServerHubFilesScreen(
   activeLanBaseUrl: String,
   initialRelativePath: String = "/",
   initialShowBreakdown: Boolean = false,
+  onOpenWifiDirect: (() -> Unit)? = null,
   onBackToHub: () -> Unit,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val prefs = remember(context) { ServerPreferences(context) }
+
+  var signedInUser by remember {
+    mutableStateOf(runCatching { Firebase.auth.currentUser }.getOrNull())
+  }
+  DisposableEffect(Unit) {
+    val auth = runCatching { Firebase.auth }.getOrNull()
+    if (auth == null) {
+      onDispose {}
+    } else {
+      val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        signedInUser = firebaseAuth.currentUser
+      }
+      auth.addAuthStateListener(listener)
+      onDispose { auth.removeAuthStateListener(listener) }
+    }
+  }
+  val driveAuthState by GoogleDriveAuthManager.authState.collectAsStateWithLifecycle()
 
   var volumes by remember {
     mutableStateOf(
@@ -226,24 +263,50 @@ fun ServerHubFilesScreen(
     )
   }
   var selectedDriveId by remember { mutableStateOf(StorageVolumeRegistry.INTERNAL_ID) }
+  val isGoogleDriveMode = signedInUser != null && selectedDriveId == DRIVE_ID_GOOGLE_DRIVE
   val activeVolume: StorageVolumeInfo? =
     volumes.firstOrNull { it.id == selectedDriveId } ?: volumes.firstOrNull()
+  val driveBenchmarks by ExternalDriveTelemetryManager.benchmarks.collectAsStateWithLifecycle()
+  val driveTemperatures by ExternalDriveTelemetryManager.temperatures.collectAsStateWithLifecycle()
+
+  LaunchedEffect(activeVolume?.id, activeVolume?.readable) {
+    val vol = activeVolume
+    if (vol != null && vol.type != StorageVolumeType.INTERNAL && vol.readable) {
+      withContext(Dispatchers.IO) {
+        ExternalDriveTelemetryManager.readDriveTemperature(context, vol)
+      }
+    }
+  }
   val rootDir: File =
     remember(activeVolume, prefs) {
       activeVolume?.rootDir ?: prefs.getRootDirectory()
     }
   val safTreeUri: Uri? =
-    remember(activeVolume) {
-      activeVolume
-        ?.takeIf { it.hasSafGrant && it.accessSource == "saf" && !it.treeUri.isNullOrBlank() }
-        ?.treeUri
-        ?.let { Uri.parse(it) }
+    remember(activeVolume, isGoogleDriveMode) {
+      if (isGoogleDriveMode) null
+      else {
+        activeVolume
+          ?.takeIf { it.hasSafGrant && it.accessSource == "saf" && !it.treeUri.isNullOrBlank() }
+          ?.treeUri
+          ?.let { Uri.parse(it) }
+      }
     }
-  val isDetachedVolume = activeVolume?.mountState == "detached"
-  val isVolumeReadable = !isDetachedVolume && (activeVolume?.readable ?: true)
-  val isVolumeWritable = !isDetachedVolume && isVolumeReadable && (activeVolume?.writable ?: true)
+  val isDetachedVolume = !isGoogleDriveMode && activeVolume?.mountState == "detached"
+  val isVolumeReadable =
+    if (isGoogleDriveMode) driveAuthState is DriveAuthState.Connected
+    else !isDetachedVolume && (activeVolume?.readable ?: true)
+  val isVolumeWritable =
+    if (isGoogleDriveMode) driveAuthState is DriveAuthState.Connected
+    else !isDetachedVolume && isVolumeReadable && (activeVolume?.writable ?: true)
 
   var currentRelPath by remember { mutableStateOf(initialRelativePath.ifBlank { "/" }) }
+  var driveFolderStack by remember {
+    mutableStateOf(
+      listOf(DriveFolderBreadcrumb(GoogleDriveClient.ROOT_FOLDER_ID, "My Drive")),
+    )
+  }
+  val currentDriveFolderId = driveFolderStack.lastOrNull()?.id ?: GoogleDriveClient.ROOT_FOLDER_ID
+  var driveEntriesMap by remember { mutableStateOf<Map<String, DriveFileEntry>>(emptyMap()) }
   var searchQuery by remember { mutableStateOf("") }
   var categoryFilter by remember { mutableStateOf(FilesCategoryFilter.ALL) }
   var sortMode by remember { mutableStateOf(FilesSortMode.NAME) }
@@ -279,6 +342,56 @@ fun ServerHubFilesScreen(
   var folderInput by remember { mutableStateOf("") }
   var renameInput by remember { mutableStateOf("") }
 
+  val driveConsentLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+      val next =
+        GoogleDriveAuthManager.handleResolutionResult(
+          context = context,
+          resultCode = result.resultCode,
+          data = result.data,
+          emailHint = signedInUser?.email,
+        )
+      when (next) {
+        is DriveAuthState.Connected -> {
+          noticeBanner = "Google Drive connected."
+          refreshNonce++
+        }
+        is DriveAuthState.Error -> {
+          noticeBanner = next.message
+        }
+        else -> Unit
+      }
+    }
+
+  LaunchedEffect(signedInUser?.uid) {
+    val user = signedInUser
+    if (user == null) {
+      if (selectedDriveId == DRIVE_ID_GOOGLE_DRIVE) {
+        selectedDriveId = StorageVolumeRegistry.INTERNAL_ID
+        currentRelPath = "/"
+        driveFolderStack = listOf(DriveFolderBreadcrumb(GoogleDriveClient.ROOT_FOLDER_ID, "My Drive"))
+        driveEntriesMap = emptyMap()
+      }
+    } else if (driveAuthState is DriveAuthState.Disconnected) {
+      GoogleDriveAuthManager.connectSilentlyOrPrepareResolution(context, user.email)
+    }
+  }
+
+  LaunchedEffect(isGoogleDriveMode, driveAuthState, signedInUser?.uid) {
+    val user = signedInUser
+    val dState = driveAuthState
+    if (
+      isGoogleDriveMode &&
+        user != null &&
+        dState is DriveAuthState.NeedsConsent &&
+        GoogleDriveAuthManager.shouldAutoPromptConsent(user.uid)
+    ) {
+      runCatching {
+        driveConsentLauncher.launch(IntentSenderRequest.Builder(dState.pendingIntent).build())
+      }
+    }
+  }
+
   fun resolveSafe(relPath: String): File? {
     val clean = relPath.trim().ifBlank { "/" }.removePrefix("/").replace('\\', '/')
     val canonRoot = runCatching { rootDir.canonicalFile }.getOrNull() ?: return null
@@ -300,7 +413,10 @@ fun ServerHubFilesScreen(
       searchQuery.isNotBlank() -> {
         searchQuery = ""
       }
-      currentRelPath != "/" -> {
+      isGoogleDriveMode && driveFolderStack.size > 1 -> {
+        driveFolderStack = driveFolderStack.dropLast(1)
+      }
+      !isGoogleDriveMode && currentRelPath != "/" -> {
         val parent = currentRelPath.trimEnd('/').substringBeforeLast('/', "")
         currentRelPath = if (parent.isEmpty()) "/" else parent
       }
@@ -331,6 +447,25 @@ fun ServerHubFilesScreen(
   val importLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
       if (uris.isEmpty()) return@rememberLauncherForActivityResult
+      if (isGoogleDriveMode) {
+        isTransferring = true
+        transferMessage = "Uploading ${uris.size} file(s) to Google Drive…"
+        scope.launch {
+          val (uploaded, lastErr) =
+            GoogleDriveBrowserHelper.uploadMultipleUris(
+              context = context,
+              emailHint = signedInUser?.email,
+              uris = uris,
+              parentFolderId = currentDriveFolderId,
+            )
+          isTransferring = false
+          noticeBanner =
+            if (uploaded > 0) "Uploaded $uploaded file(s) to Google Drive."
+            else lastErr ?: "Could not upload selected file(s) to Google Drive."
+          refreshNonce++
+        }
+        return@rememberLauncherForActivityResult
+      }
       if (!isVolumeWritable) {
         noticeBanner = "Selected drive is read-only or detached."
         return@rememberLauncherForActivityResult
@@ -366,7 +501,60 @@ fun ServerHubFilesScreen(
       }
     }
 
-  LaunchedEffect(rootDir, safTreeUri, isVolumeReadable, currentRelPath, searchQuery, refreshNonce, categoryFilter, favoritePaths, recentPaths) {
+  LaunchedEffect(
+    isGoogleDriveMode,
+    currentDriveFolderId,
+    driveAuthState,
+    rootDir,
+    safTreeUri,
+    isVolumeReadable,
+    currentRelPath,
+    searchQuery,
+    refreshNonce,
+    categoryFilter,
+    favoritePaths,
+    recentPaths,
+  ) {
+    if (isGoogleDriveMode) {
+      val dState = driveAuthState
+      if (dState is DriveAuthState.Connecting) {
+        isLoading = true
+        loadError = null
+        return@LaunchedEffect
+      }
+      if (dState !is DriveAuthState.Connected) {
+        rawEntries = emptyList()
+        driveEntriesMap = emptyMap()
+        loadError = null
+        isLoading = false
+        return@LaunchedEffect
+      }
+      isLoading = true
+      loadError = null
+      val driveResult =
+        GoogleDriveBrowserHelper.listEntries(
+          context = context,
+          emailHint = signedInUser?.email,
+          folderId = currentDriveFolderId,
+          query = searchQuery,
+        )
+      driveResult
+        .onSuccess { items ->
+          driveEntriesMap = items.associateBy { "${GoogleDriveClient.PATH_PREFIX}${it.id}" }
+          rawEntries = items.map { it.toStorageFileEntry() }
+          loadError = null
+        }
+        .onFailure { err ->
+          rawEntries = emptyList()
+          driveEntriesMap = emptyMap()
+          loadError =
+            if (err is DriveConsentRequiredException) null
+            else err.localizedMessage ?: "Could not load Google Drive files."
+        }
+      isLoading = false
+      return@LaunchedEffect
+    }
+
     isLoading = true
     loadError = null
     val result =
@@ -548,6 +736,24 @@ fun ServerHubFilesScreen(
   }
 
   fun deleteSingleEntryNow(entry: StorageOperations.FileEntry) {
+    if (isGoogleDriveMode) {
+      scope.launch {
+        isTransferring = true
+        transferMessage = "Moving \"${entry.name}\" to Google Drive Trash…"
+        val (trashed, lastErr) =
+          GoogleDriveBrowserHelper.trashItems(
+            context = context,
+            emailHint = signedInUser?.email,
+            paths = listOf(entry.path),
+          )
+        isTransferring = false
+        noticeBanner =
+          if (trashed > 0) "Moved \"${entry.name}\" to Google Drive Trash."
+          else lastErr ?: "Could not delete \"${entry.name}\" from Google Drive."
+        refreshNonce++
+      }
+      return
+    }
     if (!isVolumeWritable) {
       noticeBanner = "Drive is read-only or detached."
       return
@@ -582,6 +788,93 @@ fun ServerHubFilesScreen(
         noticeBanner = if (code in 200..299) "Deleted \"${entry.name}\"." else "Delete failed."
       }
       refreshNonce++
+    }
+  }
+
+  fun downloadDriveEntryToDevice(entry: StorageOperations.FileEntry) {
+    val driveEntry = driveEntriesMap[entry.path] ?: return
+    if (driveEntry.isFolder) return
+    isTransferring = true
+    transferMessage = "Downloading \"${driveEntry.name}\" from Google Drive…"
+    scope.launch {
+      val res =
+        GoogleDriveBrowserHelper.downloadToDevice(
+          context = context,
+          emailHint = signedInUser?.email,
+          entry = driveEntry,
+        )
+      isTransferring = false
+      noticeBanner =
+        res.fold(
+          onSuccess = { loc -> "Saved '${driveEntry.effectiveDownloadName()}' to $loc" },
+          onFailure = { err -> err.localizedMessage ?: "Google Drive download failed." },
+        )
+    }
+  }
+
+  fun uploadLocalEntryToGoogleDrive(entry: StorageOperations.FileEntry) {
+    if (entry.isDirectory) return
+    val emailHint = signedInUser?.email
+    isTransferring = true
+    transferMessage = "Uploading \"${entry.name}\" to Google Drive…"
+    scope.launch {
+      val res =
+        GoogleDriveBrowserHelper.uploadLocalOrSafFile(
+          context = context,
+          emailHint = emailHint,
+          entry = entry,
+          localFile = if (safTreeUri == null) resolveSafe(entry.path) else null,
+          safTreeUri = safTreeUri,
+        )
+      isTransferring = false
+      res.onSuccess { uploaded ->
+        noticeBanner = "Uploaded '${uploaded.name}' to Google Drive."
+      }.onFailure { err ->
+        if (err is DriveConsentRequiredException) {
+          noticeBanner = "Authorize Google Drive in Settings or switch to Google Drive tab."
+          runCatching {
+            driveConsentLauncher.launch(IntentSenderRequest.Builder(err.pendingIntent).build())
+          }
+        } else {
+          noticeBanner = err.localizedMessage ?: "Could not upload '${entry.name}' to Google Drive."
+        }
+      }
+    }
+  }
+
+  fun sendEntryViaWifiDirect(entry: StorageOperations.FileEntry) {
+    if (entry.isDirectory) return
+    val currentSaf = safTreeUri
+    if (currentSaf == null) {
+      val local = resolveSafe(entry.path)
+      if (local != null && WifiDirectShareManager.queueLocalFile(local)) {
+        if (onOpenWifiDirect != null) {
+          onOpenWifiDirect()
+        } else {
+          noticeBanner = "Queued '${entry.name}' for Wi-Fi Direct."
+        }
+      } else {
+        noticeBanner = "Cannot read '${entry.name}' for Wi-Fi Direct."
+      }
+      return
+    }
+    scope.launch {
+      isTransferring = true
+      transferMessage = "Preparing '${entry.name}' for Wi-Fi Direct…"
+      val staged =
+        withContext(Dispatchers.IO) {
+          SafDriveManager.copySafDocToCacheFile(context, currentSaf, entry.path)
+        }
+      isTransferring = false
+      if (staged != null && WifiDirectShareManager.queueLocalFile(staged)) {
+        if (onOpenWifiDirect != null) {
+          onOpenWifiDirect()
+        } else {
+          noticeBanner = "Queued '${entry.name}' for Wi-Fi Direct."
+        }
+      } else {
+        noticeBanner = "Cannot prepare '${entry.name}' for Wi-Fi Direct."
+      }
     }
   }
 
@@ -638,6 +931,37 @@ fun ServerHubFilesScreen(
         if (entry.path in selectedPaths) selectedPaths - entry.path
         else selectedPaths + entry.path
       if (selectedPaths.isEmpty()) selectionMode = false
+      return
+    }
+    if (isGoogleDriveMode) {
+      if (entry.isDirectory) {
+        val folderId = GoogleDriveClient.driveIdFromPath(entry.path) ?: return
+        searchQuery = ""
+        if (categoryFilter == FilesCategoryFilter.FAVORITES || categoryFilter == FilesCategoryFilter.RECENT) {
+          categoryFilter = FilesCategoryFilter.ALL
+        }
+        driveFolderStack = driveFolderStack + DriveFolderBreadcrumb(folderId, entry.name)
+        return
+      }
+      val driveEntry = driveEntriesMap[entry.path] ?: return
+      isTransferring = true
+      transferMessage = "Downloading \"${driveEntry.name}\" from Google Drive…"
+      scope.launch {
+        val res =
+          GoogleDriveBrowserHelper.downloadForViewer(
+            context = context,
+            emailHint = signedInUser?.email,
+            entry = driveEntry,
+          )
+        isTransferring = false
+        res
+          .onSuccess { (previewEntry, cachedFile) ->
+            openFileViewerWithFile(previewEntry, cachedFile, listOf(previewEntry to cachedFile))
+          }
+          .onFailure { err ->
+            noticeBanner = err.localizedMessage ?: "Unable to open \"${driveEntry.name}\" from Google Drive."
+          }
+      }
       return
     }
     if (entry.isDirectory) {
@@ -736,7 +1060,9 @@ fun ServerHubFilesScreen(
                   overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                  text = "${activeVolume?.label ?: rootDir.name} • ${displayedEntries.size} items",
+                  text =
+                    if (isGoogleDriveMode) "${stringResource(R.string.drive_label_google_drive)} • ${displayedEntries.size} items"
+                    else "${activeVolume?.label ?: rootDir.name} • ${displayedEntries.size} items",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
                   maxLines = 1,
@@ -751,23 +1077,27 @@ fun ServerHubFilesScreen(
                 ) {
                   Icon(Icons.Outlined.SelectAll, contentDescription = "Select all")
                 }
-                IconButton(
-                  onClick = {
-                    if (isVolumeWritable) {
-                      activeDialog = FilesDialogState.MoveOrCopy(selectedPaths.toList(), isCopy = false)
-                    } else {
-                      noticeBanner = "Drive is read-only; use Copy instead."
-                    }
-                  },
-                ) {
-                  Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = "Move selected")
+                if (!isGoogleDriveMode) {
+                  IconButton(
+                    onClick = {
+                      if (isVolumeWritable) {
+                        activeDialog = FilesDialogState.MoveOrCopy(selectedPaths.toList(), isCopy = false)
+                      } else {
+                        noticeBanner = "Drive is read-only; use Copy instead."
+                      }
+                    },
+                  ) {
+                    Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = "Move selected")
+                  }
                 }
                 IconButton(
                   onClick = {
                     if (isVolumeWritable) {
                       activeDialog = FilesDialogState.DeleteConfirm(
                         paths = selectedPaths.toList(),
-                        summary = "Delete ${selectedPaths.size} selected item(s)?",
+                        summary =
+                          if (isGoogleDriveMode) "Move ${selectedPaths.size} selected item(s) to Google Drive Trash?"
+                          else "Delete ${selectedPaths.size} selected item(s)?",
                       )
                     } else {
                       noticeBanner = "Drive is read-only; delete is disabled."
@@ -778,36 +1108,38 @@ fun ServerHubFilesScreen(
                   Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete selected", tint = MaterialTheme.colorScheme.error)
                 }
               } else {
-                IconButton(
-                  onClick = { showRecycleBin = true },
-                  modifier = Modifier.testTag("hub_files_recycle_bin_button"),
-                ) {
-                  Icon(
-                    imageVector = Icons.Outlined.RestoreFromTrash,
-                    contentDescription = stringResource(R.string.cd_hub_files_recycle_bin),
-                    tint = if (trashItemCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                  )
-                }
-                IconButton(
-                  onClick = { showCleanupWizard = true },
-                  modifier = Modifier.testTag("hub_files_cleanup_button"),
-                ) {
-                  Icon(
-                    imageVector = Icons.Outlined.CleaningServices,
-                    contentDescription = stringResource(R.string.cleanup_wizard_title),
-                  )
-                }
-                IconButton(
-                  onClick = { showBreakdown = !showBreakdown },
-                  modifier = Modifier.testTag("hub_files_breakdown_toggle"),
-                ) {
-                  Icon(
-                    imageVector = Icons.Outlined.PieChart,
-                    contentDescription = stringResource(R.string.storage_breakdown_title),
-                    tint =
-                      if (showBreakdown) MaterialTheme.colorScheme.primary
-                      else MaterialTheme.colorScheme.onSurface,
-                  )
+                if (!isGoogleDriveMode) {
+                  IconButton(
+                    onClick = { showRecycleBin = true },
+                    modifier = Modifier.testTag("hub_files_recycle_bin_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.RestoreFromTrash,
+                      contentDescription = stringResource(R.string.cd_hub_files_recycle_bin),
+                      tint = if (trashItemCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                  }
+                  IconButton(
+                    onClick = { showCleanupWizard = true },
+                    modifier = Modifier.testTag("hub_files_cleanup_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.CleaningServices,
+                      contentDescription = stringResource(R.string.cleanup_wizard_title),
+                    )
+                  }
+                  IconButton(
+                    onClick = { showBreakdown = !showBreakdown },
+                    modifier = Modifier.testTag("hub_files_breakdown_toggle"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.PieChart,
+                      contentDescription = stringResource(R.string.storage_breakdown_title),
+                      tint =
+                        if (showBreakdown) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface,
+                    )
+                  }
                 }
                 IconButton(
                   onClick = { isGridView = !isGridView },
@@ -884,8 +1216,8 @@ fun ServerHubFilesScreen(
               modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("hub_files_search_input"),
             )
 
-            // Drive switcher (shown if multiple storage roots exist)
-            if (volumes.size > 1) {
+            // Drive switcher (shown if multiple storage roots exist OR user is signed in for Google Drive)
+            if (volumes.size > 1 || signedInUser != null) {
               Row(
                 modifier =
                   Modifier.fillMaxWidth()
@@ -895,15 +1227,52 @@ fun ServerHubFilesScreen(
               ) {
                 volumes.forEach { vol ->
                   FilterChip(
-                    selected = vol.id == activeVolume?.id,
+                    selected = !isGoogleDriveMode && vol.id == activeVolume?.id,
                     onClick = {
                       selectedDriveId = vol.id
                       currentRelPath = "/"
                       searchQuery = ""
+                      selectionMode = false
+                      selectedPaths = emptySet()
                     },
                     leadingIcon = { Icon(Icons.Outlined.Storage, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text(vol.label) },
+                    label = {
+                      val chipLabel =
+                        if (vol.type != StorageVolumeType.INTERNAL && vol.totalBytes > 0L) {
+                          "${vol.label} (${vol.freePercent}% free)"
+                        } else {
+                          vol.label
+                        }
+                      Text(chipLabel)
+                    },
                     modifier = Modifier.heightIn(min = 48.dp),
+                  )
+                }
+                if (signedInUser != null) {
+                  FilterChip(
+                    selected = isGoogleDriveMode,
+                    onClick = {
+                      selectedDriveId = DRIVE_ID_GOOGLE_DRIVE
+                      searchQuery = ""
+                      showBreakdown = false
+                      if (categoryFilter == FilesCategoryFilter.FAVORITES || categoryFilter == FilesCategoryFilter.RECENT) {
+                        categoryFilter = FilesCategoryFilter.ALL
+                      }
+                      selectionMode = false
+                      selectedPaths = emptySet()
+                      refreshNonce++
+                    },
+                    leadingIcon = {
+                      Icon(
+                        imageVector =
+                          if (driveAuthState is DriveAuthState.Connected) Icons.Outlined.CloudDone
+                          else Icons.Outlined.AddToDrive,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                      )
+                    },
+                    label = { Text(stringResource(R.string.drive_label_google_drive)) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_google_drive_chip"),
                   )
                 }
               }
@@ -918,31 +1287,48 @@ fun ServerHubFilesScreen(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-              FilterChip(
-                selected = currentRelPath == "/",
-                onClick = {
-                  currentRelPath = "/"
-                  searchQuery = ""
-                },
-                label = { Text("Home") },
-                modifier = Modifier.heightIn(min = 48.dp),
-              )
-              pathSegments.forEachIndexed { idx, segment ->
-                Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                val segPath = "/" + pathSegments.take(idx + 1).joinToString("/")
+              if (isGoogleDriveMode) {
+                driveFolderStack.forEachIndexed { idx, crumb ->
+                  if (idx > 0) {
+                    Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  }
+                  FilterChip(
+                    selected = idx == driveFolderStack.lastIndex,
+                    onClick = {
+                      driveFolderStack = driveFolderStack.take(idx + 1)
+                      searchQuery = ""
+                    },
+                    label = { Text(crumb.label, maxLines = 1) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                  )
+                }
+              } else {
                 FilterChip(
-                  selected = idx == pathSegments.lastIndex,
+                  selected = currentRelPath == "/",
                   onClick = {
-                    currentRelPath = segPath
+                    currentRelPath = "/"
                     searchQuery = ""
                   },
-                  label = { Text(segment, maxLines = 1) },
+                  label = { Text("Home") },
                   modifier = Modifier.heightIn(min = 48.dp),
                 )
+                pathSegments.forEachIndexed { idx, segment ->
+                  Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  val segPath = "/" + pathSegments.take(idx + 1).joinToString("/")
+                  FilterChip(
+                    selected = idx == pathSegments.lastIndex,
+                    onClick = {
+                      currentRelPath = segPath
+                      searchQuery = ""
+                    },
+                    label = { Text(segment, maxLines = 1) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                  )
+                }
               }
             }
 
-            // Category filter strip (includes Storage Breakdown toggle chip)
+            // Category filter strip (includes local tools when browsing local drives)
             Row(
               modifier =
                 Modifier.fillMaxWidth()
@@ -950,65 +1336,75 @@ fun ServerHubFilesScreen(
                   .padding(horizontal = 12.dp, vertical = 2.dp),
               horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-              FilterChip(
-                selected = showRecycleBin,
-                onClick = { showRecycleBin = true },
-                leadingIcon = {
-                  Icon(
-                    imageVector = Icons.Outlined.RestoreFromTrash,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                  )
-                },
-                label = {
-                  Text(
-                    if (trashItemCount > 0) "${stringResource(R.string.recycle_bin_title)} ($trashItemCount)"
-                    else stringResource(R.string.recycle_bin_title),
-                  )
-                },
-                modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_recycle_bin_chip"),
-              )
-              FilterChip(
-                selected = showCleanupWizard,
-                onClick = { showCleanupWizard = true },
-                leadingIcon = {
-                  Icon(
-                    imageVector = Icons.Outlined.CleaningServices,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                  )
-                },
-                label = { Text(stringResource(R.string.cleanup_action_open)) },
-                modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_cleanup_chip"),
-              )
-              FilterChip(
-                selected = showBreakdown,
-                onClick = { showBreakdown = !showBreakdown },
-                leadingIcon = {
-                  Icon(
-                    imageVector = Icons.Outlined.PieChart,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                  )
-                },
-                label = { Text(stringResource(R.string.storage_breakdown_title)) },
-                modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_breakdown_chip"),
-              )
-              FilesCategoryFilter.entries.forEach { cat ->
+              if (!isGoogleDriveMode) {
                 FilterChip(
-                  selected = categoryFilter == cat,
-                  onClick = { categoryFilter = cat },
-                  label = { Text(cat.label) },
-                  modifier = Modifier.heightIn(min = 48.dp),
+                  selected = showRecycleBin,
+                  onClick = { showRecycleBin = true },
+                  leadingIcon = {
+                    Icon(
+                      imageVector = Icons.Outlined.RestoreFromTrash,
+                      contentDescription = null,
+                      modifier = Modifier.size(16.dp),
+                    )
+                  },
+                  label = {
+                    Text(
+                      if (trashItemCount > 0) "${stringResource(R.string.recycle_bin_title)} ($trashItemCount)"
+                      else stringResource(R.string.recycle_bin_title),
+                    )
+                  },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_recycle_bin_chip"),
+                )
+                FilterChip(
+                  selected = showCleanupWizard,
+                  onClick = { showCleanupWizard = true },
+                  leadingIcon = {
+                    Icon(
+                      imageVector = Icons.Outlined.CleaningServices,
+                      contentDescription = null,
+                      modifier = Modifier.size(16.dp),
+                    )
+                  },
+                  label = { Text(stringResource(R.string.cleanup_action_open)) },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_cleanup_chip"),
+                )
+                FilterChip(
+                  selected = showBreakdown,
+                  onClick = { showBreakdown = !showBreakdown },
+                  leadingIcon = {
+                    Icon(
+                      imageVector = Icons.Outlined.PieChart,
+                      contentDescription = null,
+                      modifier = Modifier.size(16.dp),
+                    )
+                  },
+                  label = { Text(stringResource(R.string.storage_breakdown_title)) },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_breakdown_chip"),
                 )
               }
+              FilesCategoryFilter.entries
+                .filter { cat ->
+                  if (isGoogleDriveMode) {
+                    cat != FilesCategoryFilter.FAVORITES && cat != FilesCategoryFilter.RECENT
+                  } else {
+                    true
+                  }
+                }
+                .forEach { cat ->
+                  FilterChip(
+                    selected = categoryFilter == cat,
+                    onClick = { categoryFilter = cat },
+                    label = { Text(cat.label) },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                  )
+                }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
           }
         }
 
         // Expandable interactive Storage Breakdown visualization
-        AnimatedVisibility(visible = showBreakdown) {
+        AnimatedVisibility(visible = showBreakdown && !isGoogleDriveMode) {
           Box(
             modifier =
               Modifier.fillMaxWidth()
@@ -1035,8 +1431,45 @@ fun ServerHubFilesScreen(
           }
         }
 
-        // Drive permission / read-only / detached banner
-        if (isDetachedVolume || !isVolumeReadable || !isVolumeWritable) {
+        // Google Drive status banner OR local Drive permission / read-only / detached banner
+        if (isGoogleDriveMode) {
+          GoogleDriveStatusBanner(
+            driveAuthState = driveAuthState,
+            onConnectClick = {
+              scope.launch {
+                GoogleDriveAuthManager.connectSilentlyOrPrepareResolution(
+                  context = context,
+                  emailHint = signedInUser?.email,
+                  forceRefresh = true,
+                )
+                refreshNonce++
+              }
+            },
+            onConsentClick = { pending ->
+              runCatching {
+                driveConsentLauncher.launch(IntentSenderRequest.Builder(pending).build())
+              }.onFailure { err ->
+                noticeBanner = err.localizedMessage ?: "Unable to launch Google Drive consent."
+              }
+            },
+          )
+        }
+        if (!isGoogleDriveMode && activeVolume != null && activeVolume.type != StorageVolumeType.INTERNAL && activeVolume.readable) {
+          Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+            ExternalDriveTelemetryPanel(
+              volume = activeVolume,
+              temperature = driveTemperatures[activeVolume.id],
+              benchmark = driveBenchmarks[activeVolume.id],
+              compact = true,
+              onRunBenchmark = {
+                scope.launch {
+                  ExternalDriveTelemetryManager.runBenchmark(context, activeVolume)
+                }
+              },
+            )
+          }
+        }
+        if (!isGoogleDriveMode && (isDetachedVolume || !isVolumeReadable || !isVolumeWritable)) {
           val bannerText =
             when {
               isDetachedVolume -> stringResource(R.string.saf_drive_detached)
@@ -1234,7 +1667,7 @@ fun ServerHubFilesScreen(
               ) {
                 gridItems(displayedEntries, key = { it.path }) { entry ->
                   val mediaFile =
-                    if (safTreeUri == null && (entry.kind == "image" || entry.kind == "video" || entry.kind == "audio")) resolveSafe(entry.path)
+                    if (!isGoogleDriveMode && safTreeUri == null && (entry.kind == "image" || entry.kind == "video" || entry.kind == "audio")) resolveSafe(entry.path)
                     else null
                   FileEntryGridCard(
                     entry = entry,
@@ -1245,6 +1678,7 @@ fun ServerHubFilesScreen(
                     isSelected = entry.path in selectedPaths,
                     isFavorite = entry.path in favoritePaths,
                     isWritable = isVolumeWritable,
+                    isCloudDrive = isGoogleDriveMode,
                     onClick = { openEntry(entry) },
                     onLongClick = {
                       selectionMode = true
@@ -1260,11 +1694,25 @@ fun ServerHubFilesScreen(
                     onCopy = { activeDialog = FilesDialogState.MoveOrCopy(listOf(entry.path), isCopy = true) },
                     onMove = { activeDialog = FilesDialogState.MoveOrCopy(listOf(entry.path), isCopy = false) },
                     onShareLink = { createShareLinkFor(entry) },
-                    onInfo = { activeDialog = FilesDialogState.Info(entry, if (safTreeUri == null) resolveSafe(entry.path) else null) },
+                    onDownloadToDevice =
+                      if (isGoogleDriveMode && !entry.isDirectory) {
+                        { downloadDriveEntryToDevice(entry) }
+                      } else null,
+                    onUploadToDrive =
+                      if (!isGoogleDriveMode && signedInUser != null && !entry.isDirectory) {
+                        { uploadLocalEntryToGoogleDrive(entry) }
+                      } else null,
+                    onSendWifiDirect =
+                      if (!isGoogleDriveMode && !entry.isDirectory) {
+                        { sendEntryViaWifiDirect(entry) }
+                      } else null,
+                    onInfo = { activeDialog = FilesDialogState.Info(entry, if (!isGoogleDriveMode && safTreeUri == null) resolveSafe(entry.path) else null) },
                     onDelete = {
                       activeDialog = FilesDialogState.DeleteConfirm(
                         paths = listOf(entry.path),
-                        summary = "Delete \"${entry.name}\"? This cannot be undone.",
+                        summary =
+                          if (isGoogleDriveMode) "Move \"${entry.name}\" to Google Drive Trash?"
+                          else "Delete \"${entry.name}\"? This cannot be undone.",
                       )
                     },
                   )
@@ -1279,7 +1727,7 @@ fun ServerHubFilesScreen(
               ) {
                 items(displayedEntries, key = { it.path }) { entry ->
                   val mediaFile =
-                    if (safTreeUri == null && (entry.kind == "image" || entry.kind == "video" || entry.kind == "audio")) resolveSafe(entry.path)
+                    if (!isGoogleDriveMode && safTreeUri == null && (entry.kind == "image" || entry.kind == "video" || entry.kind == "audio")) resolveSafe(entry.path)
                     else null
                   FileEntryRow(
                     entry = entry,
@@ -1290,6 +1738,7 @@ fun ServerHubFilesScreen(
                     isSelected = entry.path in selectedPaths,
                     isFavorite = entry.path in favoritePaths,
                     isWritable = isVolumeWritable,
+                    isCloudDrive = isGoogleDriveMode,
                     onClick = { openEntry(entry) },
                     onLongClick = {
                       selectionMode = true
@@ -1305,11 +1754,25 @@ fun ServerHubFilesScreen(
                     onCopy = { activeDialog = FilesDialogState.MoveOrCopy(listOf(entry.path), isCopy = true) },
                     onMove = { activeDialog = FilesDialogState.MoveOrCopy(listOf(entry.path), isCopy = false) },
                     onShareLink = { createShareLinkFor(entry) },
-                    onInfo = { activeDialog = FilesDialogState.Info(entry, if (safTreeUri == null) resolveSafe(entry.path) else null) },
+                    onDownloadToDevice =
+                      if (isGoogleDriveMode && !entry.isDirectory) {
+                        { downloadDriveEntryToDevice(entry) }
+                      } else null,
+                    onUploadToDrive =
+                      if (!isGoogleDriveMode && signedInUser != null && !entry.isDirectory) {
+                        { uploadLocalEntryToGoogleDrive(entry) }
+                      } else null,
+                    onSendWifiDirect =
+                      if (!isGoogleDriveMode && !entry.isDirectory) {
+                        { sendEntryViaWifiDirect(entry) }
+                      } else null,
+                    onInfo = { activeDialog = FilesDialogState.Info(entry, if (!isGoogleDriveMode && safTreeUri == null) resolveSafe(entry.path) else null) },
                     onDelete = {
                       activeDialog = FilesDialogState.DeleteConfirm(
                         paths = listOf(entry.path),
-                        summary = "Delete \"${entry.name}\"? This cannot be undone.",
+                        summary =
+                          if (isGoogleDriveMode) "Move \"${entry.name}\" to Google Drive Trash?"
+                          else "Delete \"${entry.name}\"? This cannot be undone.",
                       )
                     },
                   )
@@ -1393,18 +1856,36 @@ fun ServerHubFilesScreen(
               val name = folderInput.trim()
               activeDialog = null
               if (name.isNotEmpty()) {
-                val activeSafUri = safTreeUri
-                scope.launch {
-                  val (code, _) =
-                    withContext(Dispatchers.IO) {
-                      if (activeSafUri != null) {
-                        SafDriveManager.createFolder(context, activeSafUri, currentRelPath, name)
-                      } else {
-                        StorageOperations.createFolder(rootDir, resolveSafe(currentRelPath), name)
+                if (isGoogleDriveMode) {
+                  scope.launch {
+                    val res =
+                      GoogleDriveBrowserHelper.createFolder(
+                        context = context,
+                        emailHint = signedInUser?.email,
+                        parentFolderId = currentDriveFolderId,
+                        folderName = name,
+                      )
+                    noticeBanner =
+                      res.fold(
+                        onSuccess = { created -> "Created Drive folder \"${created.name}\"." },
+                        onFailure = { err -> err.localizedMessage ?: "Could not create folder." },
+                      )
+                    refreshNonce++
+                  }
+                } else {
+                  val activeSafUri = safTreeUri
+                  scope.launch {
+                    val (code, _) =
+                      withContext(Dispatchers.IO) {
+                        if (activeSafUri != null) {
+                          SafDriveManager.createFolder(context, activeSafUri, currentRelPath, name)
+                        } else {
+                          StorageOperations.createFolder(rootDir, resolveSafe(currentRelPath), name)
+                        }
                       }
-                    }
-                  noticeBanner = if (code in 200..299) "Created folder \"$name\"." else "Could not create folder."
-                  refreshNonce++
+                    noticeBanner = if (code in 200..299) "Created folder \"$name\"." else "Could not create folder."
+                    refreshNonce++
+                  }
                 }
               }
             },
@@ -1436,18 +1917,39 @@ fun ServerHubFilesScreen(
               val next = renameInput.trim()
               activeDialog = null
               if (next.isNotEmpty() && next != dlg.entry.name) {
-                val activeSafUri = safTreeUri
-                scope.launch {
-                  val (code, _) =
-                    withContext(Dispatchers.IO) {
-                      if (activeSafUri != null) {
-                        SafDriveManager.renameTarget(context, activeSafUri, dlg.entry.path, next)
-                      } else {
-                        StorageOperations.renameTarget(rootDir, resolveSafe(dlg.entry.path), next)
-                      }
+                if (isGoogleDriveMode) {
+                  val fileId = GoogleDriveClient.driveIdFromPath(dlg.entry.path)
+                  if (fileId != null) {
+                    scope.launch {
+                      val res =
+                        GoogleDriveBrowserHelper.renameItem(
+                          context = context,
+                          emailHint = signedInUser?.email,
+                          fileId = fileId,
+                          newName = next,
+                        )
+                      noticeBanner =
+                        res.fold(
+                          onSuccess = { renamed -> "Renamed to \"${renamed.name}\"." },
+                          onFailure = { err -> err.localizedMessage ?: "Rename failed." },
+                        )
+                      refreshNonce++
                     }
-                  noticeBanner = if (code in 200..299) "Renamed to \"$next\"." else "Rename failed."
-                  refreshNonce++
+                  }
+                } else {
+                  val activeSafUri = safTreeUri
+                  scope.launch {
+                    val (code, _) =
+                      withContext(Dispatchers.IO) {
+                        if (activeSafUri != null) {
+                          SafDriveManager.renameTarget(context, activeSafUri, dlg.entry.path, next)
+                        } else {
+                          StorageOperations.renameTarget(rootDir, resolveSafe(dlg.entry.path), next)
+                        }
+                      }
+                    noticeBanner = if (code in 200..299) "Renamed to \"$next\"." else "Rename failed."
+                    refreshNonce++
+                  }
                 }
               }
             },
@@ -1464,11 +1966,19 @@ fun ServerHubFilesScreen(
     is FilesDialogState.DeleteConfirm -> {
       val currentVol = activeVolume
       val binSupport = remember(currentVol) { RecycleBinManager.canUseRecycleBin(currentVol) }
-      val binSupportedHere = binSupport is RecycleBinSupport.Supported
-      val willMoveToTrash = recycleBinEnabled && binSupportedHere
+      val binSupportedHere = !isGoogleDriveMode && binSupport is RecycleBinSupport.Supported
+      val willMoveToTrash = !isGoogleDriveMode && recycleBinEnabled && binSupportedHere
       AlertDialog(
         onDismissRequest = { activeDialog = null },
-        title = { Text(if (willMoveToTrash) "Move to Recycle Bin?" else "Confirm Permanent Delete") },
+        title = {
+          Text(
+            when {
+              isGoogleDriveMode -> "Move to Google Drive Trash?"
+              willMoveToTrash -> "Move to Recycle Bin?"
+              else -> "Confirm Permanent Delete"
+            },
+          )
+        },
         text = {
           Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
@@ -1499,7 +2009,7 @@ fun ServerHubFilesScreen(
                   modifier = Modifier.testTag("delete_confirm_recycle_bin_toggle"),
                 )
               }
-            } else if (binSupport is RecycleBinSupport.Unsupported) {
+            } else if (!isGoogleDriveMode && binSupport is RecycleBinSupport.Unsupported) {
               Text(
                 text = binSupport.reason,
                 style = MaterialTheme.typography.bodySmall,
@@ -1512,6 +2022,26 @@ fun ServerHubFilesScreen(
           Button(
             onClick = {
               activeDialog = null
+              if (isGoogleDriveMode) {
+                scope.launch {
+                  isTransferring = true
+                  transferMessage = "Moving ${dlg.paths.size} item(s) to Google Drive Trash…"
+                  val (trashed, lastErr) =
+                    GoogleDriveBrowserHelper.trashItems(
+                      context = context,
+                      emailHint = signedInUser?.email,
+                      paths = dlg.paths,
+                    )
+                  isTransferring = false
+                  selectionMode = false
+                  selectedPaths = emptySet()
+                  noticeBanner =
+                    if (trashed > 0) "Moved $trashed item(s) to Google Drive Trash."
+                    else lastErr ?: "Could not move item(s) to Google Drive Trash."
+                  refreshNonce++
+                }
+                return@Button
+              }
               val activeSafUri = safTreeUri
               val appData = context.applicationInfo?.dataDir?.let { File(it) }
               scope.launch {
@@ -1569,7 +2099,7 @@ fun ServerHubFilesScreen(
               }
             },
             modifier = Modifier.heightIn(min = 48.dp).testTag("delete_confirm_button"),
-          ) { Text(if (willMoveToTrash) "Move to Bin" else "Delete") }
+          ) { Text(if (isGoogleDriveMode) "Move to Trash" else if (willMoveToTrash) "Move to Bin" else "Delete") }
         },
         dismissButton = {
           TextButton(onClick = { activeDialog = null }, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -1980,6 +2510,7 @@ private fun FileEntryGridCard(
   isSelected: Boolean,
   isFavorite: Boolean,
   isWritable: Boolean = true,
+  isCloudDrive: Boolean = false,
   onClick: () -> Unit,
   onLongClick: () -> Unit,
   onToggleFavorite: () -> Unit,
@@ -1987,6 +2518,9 @@ private fun FileEntryGridCard(
   onCopy: () -> Unit,
   onMove: () -> Unit,
   onShareLink: () -> Unit,
+  onDownloadToDevice: (() -> Unit)? = null,
+  onUploadToDrive: (() -> Unit)? = null,
+  onSendWifiDirect: (() -> Unit)? = null,
   onInfo: () -> Unit,
   onDelete: () -> Unit,
 ) {
@@ -2052,19 +2586,35 @@ private fun FileEntryGridCard(
               Icon(Icons.Outlined.MoreVert, contentDescription = "More actions", tint = if (loadedThumb != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.background(if (loadedThumb != null) Color.Black.copy(alpha = 0.4f) else Color.Transparent, CircleShape).padding(2.dp).size(18.dp))
             }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-              DropdownMenuItem(text = { Text(if (isFavorite) "Remove Favorite" else "Add to Favorites") }, onClick = { menuOpen = false; onToggleFavorite() })
-              DropdownMenuItem(text = { Text("Share Link") }, onClick = { menuOpen = false; onShareLink() })
+              if (onDownloadToDevice != null) {
+                DropdownMenuItem(text = { Text("Download to Device") }, onClick = { menuOpen = false; onDownloadToDevice() })
+              }
+              if (onUploadToDrive != null) {
+                DropdownMenuItem(text = { Text("Upload to Google Drive") }, onClick = { menuOpen = false; onUploadToDrive() })
+              }
+              if (onSendWifiDirect != null) {
+                DropdownMenuItem(text = { Text("Send via Wi-Fi Direct") }, onClick = { menuOpen = false; onSendWifiDirect() })
+              }
+              if (!isCloudDrive) {
+                DropdownMenuItem(text = { Text(if (isFavorite) "Remove Favorite" else "Add to Favorites") }, onClick = { menuOpen = false; onToggleFavorite() })
+                DropdownMenuItem(text = { Text("Share Link") }, onClick = { menuOpen = false; onShareLink() })
+              }
               if (isWritable) {
                 DropdownMenuItem(text = { Text("Rename") }, onClick = { menuOpen = false; onRename() })
               }
-              DropdownMenuItem(text = { Text("Copy") }, onClick = { menuOpen = false; onCopy() })
-              if (isWritable) {
-                DropdownMenuItem(text = { Text("Move") }, onClick = { menuOpen = false; onMove() })
+              if (!isCloudDrive) {
+                DropdownMenuItem(text = { Text("Copy") }, onClick = { menuOpen = false; onCopy() })
+                if (isWritable) {
+                  DropdownMenuItem(text = { Text("Move") }, onClick = { menuOpen = false; onMove() })
+                }
               }
               DropdownMenuItem(text = { Text("Info") }, onClick = { menuOpen = false; onInfo() })
               if (isWritable) {
                 HorizontalDivider()
-                DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, onClick = { menuOpen = false; onDelete() })
+                DropdownMenuItem(
+                  text = { Text(if (isCloudDrive) "Move to Trash" else "Delete", color = MaterialTheme.colorScheme.error) },
+                  onClick = { menuOpen = false; onDelete() },
+                )
               }
             }
           }
@@ -2102,6 +2652,7 @@ private fun FileEntryRow(
   isSelected: Boolean,
   isFavorite: Boolean,
   isWritable: Boolean = true,
+  isCloudDrive: Boolean = false,
   onClick: () -> Unit,
   onLongClick: () -> Unit,
   onToggleFavorite: () -> Unit,
@@ -2109,6 +2660,9 @@ private fun FileEntryRow(
   onCopy: () -> Unit,
   onMove: () -> Unit,
   onShareLink: () -> Unit,
+  onDownloadToDevice: (() -> Unit)? = null,
+  onUploadToDrive: (() -> Unit)? = null,
+  onSendWifiDirect: (() -> Unit)? = null,
   onInfo: () -> Unit,
   onDelete: () -> Unit,
 ) {
@@ -2210,16 +2764,39 @@ private fun FileEntryRow(
             Icon(Icons.Outlined.MoreVert, contentDescription = "More actions for ${entry.name}")
           }
           DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(
-              text = { Text(if (isFavorite) "Remove Favorite" else "Add to Favorites") },
-              leadingIcon = { Icon(if (isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder, contentDescription = null) },
-              onClick = { menuOpen = false; onToggleFavorite() },
-            )
-            DropdownMenuItem(
-              text = { Text("Share Link") },
-              leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
-              onClick = { menuOpen = false; onShareLink() },
-            )
+            if (onDownloadToDevice != null) {
+              DropdownMenuItem(
+                text = { Text("Download to Device") },
+                leadingIcon = { Icon(Icons.Outlined.Download, contentDescription = null) },
+                onClick = { menuOpen = false; onDownloadToDevice() },
+              )
+            }
+            if (onUploadToDrive != null) {
+              DropdownMenuItem(
+                text = { Text("Upload to Google Drive") },
+                leadingIcon = { Icon(Icons.Outlined.AddToDrive, contentDescription = null) },
+                onClick = { menuOpen = false; onUploadToDrive() },
+              )
+            }
+            if (onSendWifiDirect != null) {
+              DropdownMenuItem(
+                text = { Text("Send via Wi-Fi Direct") },
+                leadingIcon = { Icon(Icons.Outlined.WifiTethering, contentDescription = null) },
+                onClick = { menuOpen = false; onSendWifiDirect() },
+              )
+            }
+            if (!isCloudDrive) {
+              DropdownMenuItem(
+                text = { Text(if (isFavorite) "Remove Favorite" else "Add to Favorites") },
+                leadingIcon = { Icon(if (isFavorite) Icons.Filled.Star else Icons.Outlined.StarBorder, contentDescription = null) },
+                onClick = { menuOpen = false; onToggleFavorite() },
+              )
+              DropdownMenuItem(
+                text = { Text("Share Link") },
+                leadingIcon = { Icon(Icons.Outlined.Link, contentDescription = null) },
+                onClick = { menuOpen = false; onShareLink() },
+              )
+            }
             if (isWritable) {
               DropdownMenuItem(
                 text = { Text("Rename") },
@@ -2227,17 +2804,19 @@ private fun FileEntryRow(
                 onClick = { menuOpen = false; onRename() },
               )
             }
-            DropdownMenuItem(
-              text = { Text("Copy") },
-              leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
-              onClick = { menuOpen = false; onCopy() },
-            )
-            if (isWritable) {
+            if (!isCloudDrive) {
               DropdownMenuItem(
-                text = { Text("Move") },
-                leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null) },
-                onClick = { menuOpen = false; onMove() },
+                text = { Text("Copy") },
+                leadingIcon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                onClick = { menuOpen = false; onCopy() },
               )
+              if (isWritable) {
+                DropdownMenuItem(
+                  text = { Text("Move") },
+                  leadingIcon = { Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null) },
+                  onClick = { menuOpen = false; onMove() },
+                )
+              }
             }
             DropdownMenuItem(
               text = { Text("Info") },
@@ -2247,7 +2826,7 @@ private fun FileEntryRow(
             if (isWritable) {
               HorizontalDivider()
               DropdownMenuItem(
-                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                text = { Text(if (isCloudDrive) "Move to Trash" else "Delete", color = MaterialTheme.colorScheme.error) },
                 leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                 onClick = { menuOpen = false; onDelete() },
               )

@@ -1,0 +1,359 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private Google-authenticated user profile for Settings Cloud Sync.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name from Google profile."
+        },
+        "email": {
+          "type": "string",
+          "description": "User email address isolated inside owner-only /users/{userId} doc."
+        },
+        "photoUrl": {
+          "type": "string",
+          "description": "Optional profile avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "SettingsBackup": {
+      "title": "SettingsBackup",
+      "description": "Cloud settings snapshot backed up by an authenticated user from Settings.",
+      "type": "object",
+      "properties": {
+        "deviceName": {
+          "type": "string",
+          "description": "Friendly device name that created the backup."
+        },
+        "appVersion": {
+          "type": "string",
+          "description": "App version string when backup was created."
+        },
+        "versionCode": {
+          "type": "integer",
+          "description": "App version code when backup was created."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional label or note for the backup snapshot."
+        },
+        "settings": {
+          "type": "object",
+          "description": "Native key-value map of non-secret LAN FileBox server, hub, and preference settings."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["deviceName", "appVersion", "versionCode", "settings", "createdAt", "updatedAt"]
+    },
+    "CloudUploadedFile": {
+      "title": "CloudUploadedFile",
+      "description": "Small user-uploaded file stored per-user inside Firestore (up to 512 KB raw binary).",
+      "type": "object",
+      "properties": {
+        "fileName": {
+          "type": "string",
+          "description": "Original sanitized file name."
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "Detected MIME type."
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "Raw file byte length (1..524288)."
+        },
+        "contentBase64": {
+          "type": "string",
+          "description": "Base64-encoded file payload."
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Device name that uploaded the file."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional description note."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["fileName", "mimeType", "sizeBytes", "contentBase64", "deviceName", "createdAt", "updatedAt"]
+    },
+    "UserEntitlement": {
+      "title": "UserEntitlement",
+      "description": "Read-only premium monetization tier status provisioned exclusively by backend/billing.",
+      "type": "object",
+      "properties": {
+        "tier": {
+          "type": "string",
+          "enum": ["free", "pro", "supporter"],
+          "description": "Monetization tier identifier."
+        },
+        "planName": {
+          "type": "string",
+          "description": "Human-readable subscription or license plan name."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the premium entitlement is currently active."
+        },
+        "proFeaturesUnlocked": {
+          "type": "boolean",
+          "description": "Whether premium app features are unlocked."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional expiration server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last entitlement sync."
+        }
+      },
+      "required": ["tier", "planName", "active", "proFeaturesUnlocked"]
+    },
+    "PublicDeviceMetric": {
+      "title": "PublicDeviceMetric",
+      "description": "Write-only anonymous per-device usage and frequency heartbeat accessible without sign-in.",
+      "type": "object",
+      "properties": {
+        "installId": {
+          "type": "string",
+          "description": "Random per-install UUID rotated by user reset."
+        },
+        "appVersion": {
+          "type": "string",
+          "description": "Installed app version name."
+        },
+        "versionCode": {
+          "type": "integer",
+          "description": "Installed app version code."
+        },
+        "deviceManufacturer": {
+          "type": "string",
+          "description": "Device manufacturer from Build.MANUFACTURER."
+        },
+        "deviceModel": {
+          "type": "string",
+          "description": "Device model from Build.MODEL."
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Friendly manufacturer and model display string."
+        },
+        "androidVersion": {
+          "type": "string",
+          "description": "Android OS release version."
+        },
+        "apiLevel": {
+          "type": "integer",
+          "description": "Android SDK API level."
+        },
+        "countryCode": {
+          "type": "string",
+          "description": "ISO country code from device locale."
+        },
+        "countryName": {
+          "type": "string",
+          "description": "Country display name from device locale."
+        },
+        "locale": {
+          "type": "string",
+          "description": "BCP-47 language tag."
+        },
+        "timezone": {
+          "type": "string",
+          "description": "Device timezone ID."
+        },
+        "totalOpens": {
+          "type": "integer",
+          "description": "Cumulative app opens recorded on device."
+        },
+        "opensLast7Days": {
+          "type": "integer",
+          "description": "Rolling 7-day app opens."
+        },
+        "activeDaysLast7Days": {
+          "type": "integer",
+          "description": "Unique active days in the last 7 days."
+        },
+        "serverStarts": {
+          "type": "integer",
+          "description": "Cumulative local server starts."
+        },
+        "lastActiveDate": {
+          "type": "string",
+          "description": "Last active calendar date (yyyy-MM-dd)."
+        },
+        "signedIn": {
+          "type": "boolean",
+          "description": "Whether the device currently has an optional Cloud Account signed in (no PII)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "installId",
+        "appVersion",
+        "versionCode",
+        "deviceManufacturer",
+        "deviceModel",
+        "deviceName",
+        "androidVersion",
+        "apiLevel",
+        "countryCode",
+        "countryName",
+        "locale",
+        "timezone",
+        "totalOpens",
+        "opensLast7Days",
+        "activeDaysLast7Days",
+        "serverStarts",
+        "lastActiveDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicBugReport": {
+      "title": "PublicBugReport",
+      "description": "Write-only bug report and sanitized crash submission accessible without sign-in.",
+      "type": "object",
+      "properties": {
+        "installId": {
+          "type": "string",
+          "description": "Random per-install UUID."
+        },
+        "category": {
+          "type": "string",
+          "description": "Bug report category."
+        },
+        "description": {
+          "type": "string",
+          "description": "User description of the issue."
+        },
+        "appVersion": {
+          "type": "string",
+          "description": "Installed app version string."
+        },
+        "versionCode": {
+          "type": "integer",
+          "description": "Installed app version code."
+        },
+        "source": {
+          "type": "string",
+          "description": "Submission surface (e.g. android)."
+        },
+        "includeDeviceInfo": {
+          "type": "boolean",
+          "description": "Whether sanitized device context was attached."
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Optional device display name when includeDeviceInfo is true."
+        },
+        "androidVersion": {
+          "type": "string",
+          "description": "Optional Android OS version string."
+        },
+        "countryCode": {
+          "type": "string",
+          "description": "Optional device locale country code."
+        },
+        "totalOpens": {
+          "type": "integer",
+          "description": "Optional cumulative opens count."
+        },
+        "crashTrace": {
+          "type": "string",
+          "description": "Optional sanitized stack trace."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "installId",
+        "category",
+        "description",
+        "appVersion",
+        "versionCode",
+        "source",
+        "includeDeviceInfo",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only Google account profile and isolated email PII."
+    },
+    "/users/{userId}/settings_backups/{backupId}": {
+      "schema": { "$ref": "#/entities/SettingsBackup" },
+      "description": "Owner-only cloud settings backups created from Settings."
+    },
+    "/users/{userId}/cloud_files/{fileId}": {
+      "schema": { "$ref": "#/entities/CloudUploadedFile" },
+      "description": "Owner-only small uploaded files (<= 512 KB raw binary)."
+    },
+    "/users/{userId}/entitlements/{entitlementId}": {
+      "schema": { "$ref": "#/entities/UserEntitlement" },
+      "description": "Read-only premium monetization tier status per user; server-managed writes only."
+    },
+    "/public_device_metrics/{installId}": {
+      "schema": { "$ref": "#/entities/PublicDeviceMetric" },
+      "description": "Open write-only per-device telemetry counters for developer awareness without sign-in."
+    },
+    "/public_bug_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/PublicBugReport" },
+      "description": "Open write-only bug report and sanitized crash inbox without sign-in."
+    }
+  }
+}

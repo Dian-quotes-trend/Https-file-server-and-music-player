@@ -39,6 +39,11 @@ class BootReceiver : BroadcastReceiver() {
       } catch (e: Exception) {
         Log.e(TAG, "Failed to restore Trusted Wi-Fi monitor on boot", e)
       }
+      try {
+        com.example.lanfilebox.hub.FloatingHubBubbleManager.sync(context)
+      } catch (e: Exception) {
+        Log.e(TAG, "Failed to restore floating Hub bubble on boot", e)
+      }
     }
   }
 }

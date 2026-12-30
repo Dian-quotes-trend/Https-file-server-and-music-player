@@ -449,6 +449,127 @@ fun BrowserTabsDialog(
 }
 
 /**
+ * Installs a lightweight, idempotent in-page shim that keeps recently created `Blob` object URLs
+ * readable even when websites immediately call `URL.revokeObjectURL(...)` after `a.click()`,
+ * and remembers the `download` filename attribute that Android WebView otherwise drops.
+ */
+fun installBlobCaptureShim(webView: WebView?) {
+  val wv = webView ?: return
+  val shimJs =
+    """
+    (function(){
+      if (window.__lfbBlobShimInstalled) return;
+      window.__lfbBlobShimInstalled = true;
+      var MAX_ENTRIES = 16;
+      var REVOKE_DELAY_MS = 15000;
+      var store = window.__lfbBlobStore = window.__lfbBlobStore || {};
+      var order = window.__lfbBlobOrder = window.__lfbBlobOrder || [];
+      var names = window.__lfbBlobNames = window.__lfbBlobNames || {};
+      var origCreate = (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function')
+        ? URL.createObjectURL.bind(URL) : null;
+      var origRevoke = (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function')
+        ? URL.revokeObjectURL.bind(URL) : null;
+
+      function rememberName(url, rawName) {
+        if (!url || typeof url !== 'string' || url.indexOf('blob:') !== 0) return;
+        var clean = String(rawName || '').trim();
+        if (!clean) return;
+        names[url] = clean;
+        if (store[url]) store[url].name = clean;
+      }
+
+      function evictIfNeeded() {
+        while (order.length > MAX_ENTRIES) {
+          var oldest = order.shift();
+          var rec = store[oldest];
+          if (rec) {
+            if (rec.revokeTimer) clearTimeout(rec.revokeTimer);
+            delete store[oldest];
+            if (origRevoke && rec.revokedByPage) {
+              try { origRevoke(oldest); } catch(e) {}
+            }
+          }
+          delete names[oldest];
+        }
+      }
+
+      if (origCreate) {
+        URL.createObjectURL = function(obj) {
+          var out = origCreate(obj);
+          try {
+            if (out && typeof out === 'string' && out.indexOf('blob:') === 0 &&
+                typeof Blob !== 'undefined' && obj instanceof Blob) {
+              store[out] = {
+                blob: obj,
+                type: obj.type || '',
+                name: names[out] || '',
+                revokedByPage: false,
+                revokeTimer: null
+              };
+              order.push(out);
+              evictIfNeeded();
+            }
+          } catch(e) {}
+          return out;
+        };
+      }
+
+      if (origRevoke) {
+        URL.revokeObjectURL = function(u) {
+          try {
+            var rec = (u && store[u]) ? store[u] : null;
+            if (rec) {
+              rec.revokedByPage = true;
+              if (!rec.revokeTimer) {
+                rec.revokeTimer = setTimeout(function() {
+                  var r = store[u];
+                  delete store[u];
+                  delete names[u];
+                  if (r && origRevoke) {
+                    try { origRevoke(u); } catch(e) {}
+                  }
+                }, REVOKE_DELAY_MS);
+              }
+              return;
+            }
+          } catch(e) {}
+          return origRevoke(u);
+        };
+      }
+
+      if (typeof HTMLAnchorElement !== 'undefined' && HTMLAnchorElement.prototype &&
+          typeof HTMLAnchorElement.prototype.click === 'function') {
+        var origAnchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function() {
+          try {
+            var href = this.getAttribute('href') || this.href || '';
+            var dl = this.getAttribute('download') || this.download || '';
+            if (href && dl) rememberName(href, dl);
+          } catch(e) {}
+          return origAnchorClick.apply(this, arguments);
+        };
+      }
+
+      document.addEventListener('click', function(ev) {
+        try {
+          var node = ev.target;
+          while (node && node !== document) {
+            if (node.tagName && node.tagName.toLowerCase() === 'a') {
+              var href = node.getAttribute('href') || node.href || '';
+              var dl = node.getAttribute('download') || node.download || '';
+              if (href && dl) rememberName(href, dl);
+              break;
+            }
+            node = node.parentNode;
+          }
+        } catch(e) {}
+      }, true);
+    })();
+    """.trimIndent()
+  runCatching { wv.evaluateJavascript(shimJs, null) }
+}
+
+/**
  * Streams a WebView `blob:` URL into `<SharedRoot>/Downloads` using bounded fixed-size slices
  * (`Blob.slice` + `FileReader.readAsDataURL` per 512 KB chunk), avoiding full-file base64
  * memory copies and never exposing an unrestricted `addJavascriptInterface`.
@@ -459,8 +580,13 @@ fun extractAndEnqueueBlobDownload(
   rootDir: java.io.File,
   mimeType: String?,
   contentDisposition: String?,
+  suggestedFileName: String? = null,
   onMessage: (String) -> Unit,
 ) {
+  if (!blobUrl.trim().startsWith("blob:", ignoreCase = true)) {
+    onMessage("Reload the page to download this temporary file link.")
+    return
+  }
   val safeJsUrl = org.json.JSONObject.quote(blobUrl)
   val token = UUID.randomUUID().toString().replace("-", "")
   val chunkSize = BrowserDownloadManager.BLOB_CHUNK_BYTES
@@ -470,16 +596,47 @@ fun extractAndEnqueueBlobDownload(
     """
     (function(){
       window.__lfbBlob = window.__lfbBlob || {};
-      var slot = { state: 'loading', size: 0, type: '', chunk: '', error: '', _blob: null };
+      var store = window.__lfbBlobStore || {};
+      var names = window.__lfbBlobNames || {};
+      var captured = store[$safeJsUrl];
+      var capturedName = (captured && captured.name) ? captured.name : (names[$safeJsUrl] || '');
+      var slot = { state: 'loading', size: 0, type: '', name: capturedName, chunk: '', error: '', _blob: null };
       window.__lfbBlob['$token'] = slot;
+
+      function isMediaElementBlob(u) {
+        try {
+          var media = document.querySelectorAll('video,audio');
+          for (var i = 0; i < media.length; i++) {
+            if (media[i].currentSrc === u || media[i].getAttribute('src') === u) return true;
+          }
+        } catch(e) {}
+        return false;
+      }
+
+      function failWithReadError(detail) {
+        slot.state = 'error';
+        if (isMediaElementBlob($safeJsUrl)) {
+          slot.error = 'This media uses a live stream (MediaSource blob) and cannot be saved directly as a single file.';
+        } else {
+          slot.error = detail || 'Could not read blob resource. Reload the page and try again.';
+        }
+      }
+
       function acceptBlob(b) {
-        if (!b || b.size <= 0) { slot.state = 'error'; slot.error = 'Empty blob.'; return; }
+        if (!b || b.size <= 0) { slot.state = 'error'; slot.error = 'Empty blob download.'; return; }
         if (b.size > $maxBytes) { slot.state = 'error'; slot.error = 'Blob exceeds safety limit.'; return; }
         slot._blob = b;
         slot.size = b.size;
-        slot.type = b.type || '';
+        slot.type = b.type || (captured && captured.type) || '';
+        slot.name = slot.name || capturedName || '';
         slot.state = 'meta_ready';
       }
+
+      if (captured && captured.blob) {
+        acceptBlob(captured.blob);
+        return;
+      }
+
       function tryXhr() {
         try {
           var xhr = new XMLHttpRequest();
@@ -489,18 +646,15 @@ fun extractAndEnqueueBlobDownload(
             if (xhr.status === 0 || (xhr.status >= 200 && xhr.status < 300)) {
               acceptBlob(xhr.response);
             } else {
-              slot.state = 'error';
-              slot.error = 'Could not read blob (HTTP ' + xhr.status + ').';
+              failWithReadError('Could not read blob (HTTP ' + xhr.status + ').');
             }
           };
           xhr.onerror = function(){
-            slot.state = 'error';
-            slot.error = 'Could not read blob resource.';
+            failWithReadError('Could not read blob resource.');
           };
           xhr.send();
         } catch(e) {
-          slot.state = 'error';
-          slot.error = 'Could not read blob resource.';
+          failWithReadError('Could not read blob resource.');
         }
       }
       if (typeof fetch === 'function') {
@@ -632,7 +786,7 @@ fun extractAndEnqueueBlobDownload(
       return
     }
     webView.evaluateJavascript(
-      "(function(){var o=(window.__lfbBlob||{})['$token'];if(!o)return '';if(o.state==='loading')return 'LOADING';return JSON.stringify({state:o.state,size:o.size||0,type:o.type||'',error:o.error||''});})();",
+      "(function(){var o=(window.__lfbBlob||{})['$token'];if(!o)return '';if(o.state==='loading')return 'LOADING';return JSON.stringify({state:o.state,size:o.size||0,type:o.type||'',name:o.name||'',error:o.error||''});})();",
     ) { raw ->
       if (aborted) return@evaluateJavascript
       val decoded =
@@ -640,19 +794,23 @@ fun extractAndEnqueueBlobDownload(
           org.json.JSONTokener(raw ?: "\"\"").nextValue()?.toString().orEmpty()
         }.getOrDefault("")
       when {
-        decoded == "LOADING" -> handler.postDelayed(::pollMeta, 200L)
+        decoded == "LOADING" -> handler.postDelayed(::pollMeta, 150L)
         decoded.startsWith("{") -> {
           val obj = runCatching { org.json.JSONObject(decoded) }.getOrNull()
           val state = obj?.optString("state").orEmpty()
           if (state == "meta_ready") {
             totalSize = obj?.optLong("size") ?: 0L
             val resolvedType = obj?.optString("type").orEmpty().ifBlank { mimeType.orEmpty() }
+            val resolvedName =
+              suggestedFileName?.takeIf { it.isNotBlank() }
+                ?: obj?.optString("name")?.takeIf { it.isNotBlank() }
             val (createdId, msg) =
               BrowserDownloadManager.beginChunkedBlobDownload(
                 rootDir = rootDir,
                 mimeTypeHint = resolvedType,
                 contentDisposition = contentDisposition,
                 totalBytes = totalSize,
+                suggestedFileName = resolvedName,
               )
             if (createdId == null) {
               abortTransfer(msg)
@@ -669,7 +827,7 @@ fun extractAndEnqueueBlobDownload(
       }
     }
   }
-  handler.postDelayed(::pollMeta, 200L)
+  handler.postDelayed(::pollMeta, 60L)
 }
 
 data class DetectedPageMediaItem(
@@ -955,7 +1113,14 @@ fun SplitWebPane(
                       onDownloadEnqueued("Saving ${item.fileName}…")
                     }
                     "blob" -> {
-                      extractAndEnqueueBlobDownload(this, dlUrl, rootDir, mime, disp, onDownloadEnqueued)
+                      extractAndEnqueueBlobDownload(
+                        webView = this,
+                        blobUrl = dlUrl,
+                        rootDir = rootDir,
+                        mimeType = mime,
+                        contentDisposition = disp,
+                        onMessage = onDownloadEnqueued,
+                      )
                     }
                     else -> {
                       val cookie = runCatching { CookieManager.getInstance().getCookie(dlUrl) }.getOrNull()
@@ -1012,9 +1177,27 @@ fun SplitWebPane(
                       request: WebResourceRequest?,
                     ): Boolean {
                       val reqUri = request?.url ?: return true
-                      val scheme = reqUri.scheme
+                      val scheme = reqUri.scheme?.lowercase()
                       if (request.isForMainFrame == false && BrowserUrlHelper.isSubframeAllowedScheme(scheme)) {
                         return false
+                      }
+                      if (scheme == "blob" && view != null) {
+                        val rootDir = ServerPreferences(ctx).getRootDirectory()
+                        extractAndEnqueueBlobDownload(
+                          webView = view,
+                          blobUrl = reqUri.toString(),
+                          rootDir = rootDir,
+                          mimeType = null,
+                          contentDisposition = null,
+                          onMessage = onDownloadEnqueued,
+                        )
+                        return true
+                      }
+                      if (scheme == "data") {
+                        val rootDir = ServerPreferences(ctx).getRootDirectory()
+                        val item = BrowserDownloadManager.enqueueDataUriDownload(reqUri.toString(), rootDir, null, null)
+                        onDownloadEnqueued("Saving ${item.fileName}…")
+                        return true
                       }
                       if (BrowserUrlHelper.isAllowedNavigationScheme(scheme)) return false
                       return true
@@ -1034,8 +1217,17 @@ fun SplitWebPane(
                       )
                     }
 
+                    override fun onPageStarted(
+                      view: WebView?,
+                      url: String?,
+                      favicon: android.graphics.Bitmap?,
+                    ) {
+                      installBlobCaptureShim(view)
+                    }
+
                     override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                       isLoading = false
+                      installBlobCaptureShim(view)
                       if (!loadedUrl.isNullOrBlank()) {
                         input = loadedUrl
                         targetUrl = loadedUrl

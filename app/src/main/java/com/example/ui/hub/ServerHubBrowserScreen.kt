@@ -246,6 +246,7 @@ private fun destroyWebViewSafely(webView: WebView?) {
 fun ServerHubBrowserScreen(
   localServerUrl: String,
   isServerRunning: Boolean,
+  initialUrl: String? = null,
   onOpenDownloadsFolder: (() -> Unit)? = null,
   onBackToHub: () -> Unit,
 ) {
@@ -493,6 +494,13 @@ fun ServerHubBrowserScreen(
     pendingLoadNonce += 1
     isLoading = true
     loadProgress = 10
+  }
+
+  LaunchedEffect(initialUrl) {
+    val safeInitial = com.example.lanfilebox.hub.AppIntentRouter.sanitizeWebUrl(initialUrl)
+    if (safeInitial != null && activeUrl == null) {
+      navigateToResolved(safeInitial)
+    }
   }
 
   fun handleWebIntentNavigation(
@@ -2015,7 +2023,30 @@ fun ServerHubBrowserScreen(
                               hit?.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) &&
                             hitExtra.isNotBlank()
                           ) {
-                            val hitScheme = runCatching { Uri.parse(hitExtra).scheme }.getOrNull()
+                            val hitScheme = runCatching { Uri.parse(hitExtra).scheme?.lowercase() }.getOrNull()
+                            if (hitScheme == "blob" && view != null) {
+                              val rootDir = ServerPreferences(view.context).getRootDirectory()
+                              extractAndEnqueueBlobDownload(
+                                webView = view,
+                                blobUrl = hitExtra,
+                                rootDir = rootDir,
+                                mimeType = null,
+                                contentDisposition = null,
+                              ) { msg -> infoBanner = msg }
+                              return false
+                            }
+                            if (hitScheme == "data" && view != null) {
+                              val rootDir = ServerPreferences(view.context).getRootDirectory()
+                              val item =
+                                BrowserDownloadManager.enqueueDataUriDownload(
+                                  dataUri = hitExtra,
+                                  rootDir = rootDir,
+                                  mimeTypeHint = null,
+                                  contentDisposition = null,
+                                )
+                              infoBanner = "Saving ${item.fileName} to ${rootDir.name}/Downloads…"
+                              return false
+                            }
                             if (BrowserUrlHelper.isAllowedNavigationScheme(hitScheme)) {
                               navigateToResolved(hitExtra)
                               return false
@@ -2123,9 +2154,32 @@ fun ServerHubBrowserScreen(
                                     request: WebResourceRequest?,
                                   ): Boolean {
                                     val uri = request?.url ?: return true
-                                    val scheme = uri.scheme
+                                    val scheme = uri.scheme?.lowercase()
                                     if (request.isForMainFrame == false && BrowserUrlHelper.isSubframeAllowedScheme(scheme)) {
                                       return false
+                                    }
+                                    if (scheme == "blob" && pv != null) {
+                                      val rootDir = ServerPreferences(hostView.context).getRootDirectory()
+                                      extractAndEnqueueBlobDownload(
+                                        webView = pv,
+                                        blobUrl = uri.toString(),
+                                        rootDir = rootDir,
+                                        mimeType = null,
+                                        contentDisposition = null,
+                                      ) { msg -> infoBanner = msg }
+                                      return true
+                                    }
+                                    if (scheme == "data") {
+                                      val rootDir = ServerPreferences(hostView.context).getRootDirectory()
+                                      val item =
+                                        BrowserDownloadManager.enqueueDataUriDownload(
+                                          dataUri = uri.toString(),
+                                          rootDir = rootDir,
+                                          mimeTypeHint = null,
+                                          contentDisposition = null,
+                                        )
+                                      infoBanner = "Saving ${item.fileName} to ${rootDir.name}/Downloads…"
+                                      return true
                                     }
                                     if (BrowserUrlHelper.isAllowedNavigationScheme(scheme)) {
                                       popupUrl = uri.toString()
@@ -2154,7 +2208,12 @@ fun ServerHubBrowserScreen(
                                     )
                                   }
 
+                                  override fun onPageStarted(pv: WebView?, url: String?, favicon: Bitmap?) {
+                                    installBlobCaptureShim(pv)
+                                  }
+
                                   override fun onPageFinished(pv: WebView?, url: String?) {
+                                    installBlobCaptureShim(pv)
                                     if (!url.isNullOrBlank()) {
                                       popupUrl = url
                                     }
@@ -2300,9 +2359,32 @@ fun ServerHubBrowserScreen(
                           request: WebResourceRequest?,
                         ): Boolean {
                           val uri = request?.url ?: return true
-                          val scheme = uri.scheme
+                          val scheme = uri.scheme?.lowercase()
                           if (request.isForMainFrame == false && BrowserUrlHelper.isSubframeAllowedScheme(scheme)) {
                             return false
+                          }
+                          if (scheme == "blob" && view != null) {
+                            val rootDir = ServerPreferences(ctx).getRootDirectory()
+                            extractAndEnqueueBlobDownload(
+                              webView = view,
+                              blobUrl = uri.toString(),
+                              rootDir = rootDir,
+                              mimeType = null,
+                              contentDisposition = null,
+                            ) { msg -> infoBanner = msg }
+                            return true
+                          }
+                          if (scheme == "data") {
+                            val rootDir = ServerPreferences(ctx).getRootDirectory()
+                            val item =
+                              BrowserDownloadManager.enqueueDataUriDownload(
+                                dataUri = uri.toString(),
+                                rootDir = rootDir,
+                                mimeTypeHint = null,
+                                contentDisposition = null,
+                              )
+                            infoBanner = "Saving ${item.fileName} to ${rootDir.name}/Downloads…"
+                            return true
                           }
                           if (BrowserUrlHelper.isAllowedNavigationScheme(scheme)) {
                             val hop = uri.toString()
@@ -2356,6 +2438,7 @@ fun ServerHubBrowserScreen(
                           url: String?,
                           favicon: Bitmap?,
                         ) {
+                          installBlobCaptureShim(view)
                           if (!url.isNullOrBlank()) {
                             activeUrl = url
                             if (!isUrlFieldFocused) {
@@ -2406,6 +2489,7 @@ fun ServerHubBrowserScreen(
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
+                          installBlobCaptureShim(view)
                           isLoading = false
                           loadProgress = 100
                           if (!url.isNullOrBlank()) {
@@ -3114,6 +3198,7 @@ fun ServerHubBrowserScreen(
                                 rootDir = rootDir,
                                 mimeType = media.mimeType,
                                 contentDisposition = media.suggestedName?.let { "attachment; filename=\"$it\"" },
+                                suggestedFileName = media.suggestedName,
                               ) { msg -> infoBanner = msg }
                             }
                             else -> {

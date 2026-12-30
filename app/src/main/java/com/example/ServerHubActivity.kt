@@ -109,6 +109,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -180,8 +181,21 @@ import com.example.ui.hub.ServerHubLudoScreen
 import com.example.ui.hub.ServerHubPhoneScreen
 import com.example.ui.hub.ServerHubQuickControlsScreen
 import com.example.ui.hub.FsiFileChooserRequest
+import com.example.lanfilebox.hub.WifiDirectShareManager
+import com.example.lanfilebox.hub.WifiDirectTransferStatus
 import com.example.ui.hub.InAppFsiFileSelectorDialog
 import com.example.ui.hub.ServerHubWhatsAppScreen
+import com.example.ui.hub.ServerHubWifiDirectScreen
+import com.example.ui.FeatureSearchDialog
+import com.example.ui.UnifiedTransferDialog
+import com.example.ui.ProUpgradeDialog
+import com.example.ui.DiagnosticsViewerDialog
+import com.example.lanfilebox.FeatureSpotlightCatalog
+import com.example.lanfilebox.SpotlightDestination
+import com.example.lanfilebox.TelemetryAndReportManager
+import com.example.lanfilebox.hub.AppIntentRouter
+import com.example.lanfilebox.TelemetryAndReportManager
+import com.example.lanfilebox.hub.AppIntentRouter
 import com.example.ui.theme.ServerHubTheme
 import com.example.ui.theme.ServerHubThemeOptions
 import java.net.NetworkInterface
@@ -195,16 +209,28 @@ import kotlinx.coroutines.delay
  */
 class ServerHubActivity : ComponentActivity() {
 
+  private val requestedFeatureKeyState = mutableStateOf<String?>(null)
+  private val requestedBrowserUrlState = mutableStateOf<String?>(null)
+  private val requestedFeatureNonceState = mutableIntStateOf(0)
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     configureLockScreenWindow()
     enableEdgeToEdge()
+    applyIncomingFeatureIntent(intent)
     setContent {
       val prefs = remember(this) { ServerPreferences(this) }
       var hubThemePreset by remember { mutableStateOf(prefs.getHubThemePreset()) }
       ServerHubTheme(preset = hubThemePreset) {
         ServerHubScreen(
           currentThemePreset = hubThemePreset,
+          initialFeatureKey = requestedFeatureKeyState.value,
+          initialBrowserUrl = requestedBrowserUrlState.value,
+          initialFeatureNonce = requestedFeatureNonceState.intValue,
+          onInitialFeatureHandled = {
+            requestedFeatureKeyState.value = null
+            requestedBrowserUrlState.value = null
+          },
           onThemePresetChanged = { preset ->
             prefs.setHubThemePreset(preset)
             hubThemePreset = preset
@@ -228,13 +254,33 @@ class ServerHubActivity : ComponentActivity() {
     }
   }
 
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    applyIncomingFeatureIntent(intent)
+  }
+
+  private fun applyIncomingFeatureIntent(intent: Intent?) {
+    val feature = intent?.getStringExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_FEATURE)
+    if (!feature.isNullOrBlank()) {
+      requestedFeatureKeyState.value = feature
+      requestedBrowserUrlState.value =
+        com.example.lanfilebox.hub.AppIntentRouter.sanitizeWebUrl(
+          intent.getStringExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_BROWSER_URL),
+        )
+      requestedFeatureNonceState.intValue += 1
+    }
+  }
+
   override fun onResume() {
     super.onResume()
     FsiScheduler.isHubVisible = true
+    com.example.lanfilebox.hub.FloatingHubBubbleManager.setHubVisible(this, true)
   }
 
   override fun onPause() {
     FsiScheduler.isHubVisible = false
+    com.example.lanfilebox.hub.FloatingHubBubbleManager.setHubVisible(this, false)
     super.onPause()
   }
 
@@ -301,6 +347,10 @@ private data class PendingProtectedAction(
 @Composable
 private fun ServerHubScreen(
   currentThemePreset: String,
+  initialFeatureKey: String? = null,
+  initialBrowserUrl: String? = null,
+  initialFeatureNonce: Int = 0,
+  onInitialFeatureHandled: () -> Unit = {},
   onThemePresetChanged: (String) -> Unit,
   onDismissAndClose: () -> Unit,
   onSnoozeAndClose: () -> Unit,
@@ -319,6 +369,7 @@ private fun ServerHubScreen(
   val waUnreadCount by WhatsAppNotificationHelper.unreadCount.collectAsStateWithLifecycle()
   val downloads by BrowserDownloadManager.downloads.collectAsStateWithLifecycle()
   val notifSnapshot by HostNotificationManager.state.collectAsStateWithLifecycle()
+  val wifiDirectState by WifiDirectShareManager.state.collectAsStateWithLifecycle()
   val activeDownloadCount = downloads.count { it.status == BrowserDownloadStatus.DOWNLOADING }
 
   var stats by remember { mutableStateOf(statsProvider.getStats(prefs.getRootDirectory())) }
@@ -345,6 +396,7 @@ private fun ServerHubScreen(
   var showChess by remember { mutableStateOf(false) }
   var showLudo by remember { mutableStateOf(false) }
   var showWebBrowser by remember { mutableStateOf(false) }
+  var browserInitialUrl by remember { mutableStateOf<String?>(null) }
   var showFilesBrowser by remember { mutableStateOf(false) }
   var filesInitialPath by remember { mutableStateOf("/") }
   var filesInitialShowBreakdown by remember { mutableStateOf(false) }
@@ -353,7 +405,16 @@ private fun ServerHubScreen(
   var showAlerts by remember { mutableStateOf(false) }
   var showWhatsApp by remember { mutableStateOf(false) }
   var showAssistant by remember { mutableStateOf(false) }
+  var showWifiDirect by remember { mutableStateOf(false) }
   var showCustomizeDialog by remember { mutableStateOf(false) }
+  var showFeatureSearch by remember { mutableStateOf(false) }
+  var showUnifiedTransfers by remember { mutableStateOf(false) }
+  var showProUpgrade by remember { mutableStateOf(false) }
+  var showDiagnosticsViewer by remember { mutableStateOf(false) }
+  var showFeatureSearch by remember { mutableStateOf(false) }
+  var showUnifiedTransfers by remember { mutableStateOf(false) }
+  var showProUpgrade by remember { mutableStateOf(false) }
+  var showDiagnosticsViewer by remember { mutableStateOf(false) }
   val blockedIps by IpBlocklistManager.blockedIps.collectAsStateWithLifecycle()
   val trustedDevices by TrustedDeviceManager.devices.collectAsStateWithLifecycle()
   val trimMemoryGen by LanFileBoxApp.trimMemoryGeneration.collectAsStateWithLifecycle()
@@ -399,8 +460,8 @@ private fun ServerHubScreen(
   }
 
   // Live lightweight polling only while hub is open and showing native home view
-  LaunchedEffect(showWebUi, showChess, showLudo, showWebBrowser, showWhatsApp, showAssistant) {
-    while (!showWebUi && !showChess && !showLudo && !showWebBrowser && !showWhatsApp && !showAssistant) {
+  LaunchedEffect(showWebUi, showChess, showLudo, showWebBrowser, showWhatsApp, showAssistant, showWifiDirect) {
+    while (!showWebUi && !showChess && !showLudo && !showWebBrowser && !showWhatsApp && !showAssistant && !showWifiDirect) {
       refreshSnapshot()
       delay(3_000L)
     }
@@ -516,6 +577,55 @@ private fun ServerHubScreen(
     showWebUi = true
   }
 
+  LaunchedEffect(initialFeatureNonce, initialFeatureKey) {
+    val key = initialFeatureKey ?: return@LaunchedEffect
+    if (initialFeatureNonce <= 0) return@LaunchedEffect
+    showWebUi = false
+    showChess = false
+    showLudo = false
+    showWebBrowser = false
+    browserInitialUrl = null
+    showFilesBrowser = false
+    showPhoneDialer = false
+    showQuickControls = false
+    showAlerts = false
+    showWhatsApp = false
+    showAssistant = false
+    showWifiDirect = false
+    when (key) {
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_HUB -> Unit
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_FILES -> {
+        runSensitiveAction("Browse Files") {
+          filesInitialPath = "/"
+          showFilesBrowser = true
+        }
+      }
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_BROWSER -> {
+        browserInitialUrl = com.example.lanfilebox.hub.AppIntentRouter.sanitizeWebUrl(initialBrowserUrl)
+        showWebBrowser = true
+      }
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_LUDO -> showLudo = true
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_CHESS -> showChess = true
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_WHATSAPP -> {
+        runSensitiveAction("WhatsApp") { showWhatsApp = true }
+      }
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_ALERTS -> showAlerts = true
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_QUICK_CONTROLS -> showQuickControls = true
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_PHONE -> {
+        runSensitiveAction("Phone & SMS") { showPhoneDialer = true }
+      }
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_ASSISTANT -> {
+        if (prefs.isGeminiEnabled()) {
+          showAssistant = true
+        }
+      }
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_WIFI_DIRECT -> {
+        runSensitiveAction("Wi-Fi Direct") { showWifiDirect = true }
+      }
+    }
+    onInitialFeatureHandled()
+  }
+
   if (showChess) {
     ServerHubChessScreen(onBackToHub = { showChess = false })
     return
@@ -531,11 +641,27 @@ private fun ServerHubScreen(
       activeLanBaseUrl = activeLanUrl,
       initialRelativePath = filesInitialPath,
       initialShowBreakdown = filesInitialShowBreakdown,
+      onOpenWifiDirect = {
+        showFilesBrowser = false
+        showWifiDirect = true
+      },
       onBackToHub = {
         showFilesBrowser = false
         filesInitialPath = "/"
         filesInitialShowBreakdown = false
       },
+    )
+    return
+  }
+
+  if (showWifiDirect) {
+    ServerHubWifiDirectScreen(
+      onOpenReceivedFolder = { relPath ->
+        showWifiDirect = false
+        filesInitialPath = relPath
+        showFilesBrowser = true
+      },
+      onBackToHub = { showWifiDirect = false },
     )
     return
   }
@@ -590,12 +716,17 @@ private fun ServerHubScreen(
     ServerHubBrowserScreen(
       localServerUrl = loopbackWebUrl,
       isServerRunning = isRunning,
+      initialUrl = browserInitialUrl,
       onOpenDownloadsFolder = {
         showWebBrowser = false
+        browserInitialUrl = null
         filesInitialPath = "/Downloads"
         showFilesBrowser = true
       },
-      onBackToHub = { showWebBrowser = false },
+      onBackToHub = {
+        showWebBrowser = false
+        browserInitialUrl = null
+      },
     )
     return
   }
@@ -633,8 +764,11 @@ private fun ServerHubScreen(
             waUnreadCount = waUnreadCount,
             activeDownloadCount = activeDownloadCount,
             notificationCount = notifSnapshot.items.size,
+            hasActiveTransfers = runtime.activeTransfers.isNotEmpty(),
             isPowerSaveMode = isPowerSaveMode,
             onOpenSettings = { onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER) },
+            onOpenSearch = { showFeatureSearch = true },
+            onOpenTransfers = { showUnifiedTransfers = true },
             onCustomize = { showCustomizeDialog = true },
             onClose = onDismissAndClose,
           )
@@ -845,6 +979,8 @@ private fun ServerHubScreen(
                 ),
               HubLayoutPrefs.CARD_BROWSE_FILES to
                 Triple("hub_action_browse_files", Icons.Outlined.FolderOpen, MaterialTheme.colorScheme.primary),
+              HubLayoutPrefs.CARD_WIFI_DIRECT to
+                Triple("hub_action_wifi_direct", Icons.Outlined.WifiTethering, MaterialTheme.colorScheme.tertiary),
               HubLayoutPrefs.CARD_TOGGLE_SERVER to
                 Triple(
                   "hub_action_toggle_server",
@@ -926,6 +1062,34 @@ private fun ServerHubScreen(
                     }
                   },
                 )
+              HubLayoutPrefs.CARD_WIFI_DIRECT -> {
+                val activeP2pCount =
+                  wifiDirectState.transfers.count {
+                    it.status == WifiDirectTransferStatus.TRANSFERRING ||
+                      it.status == WifiDirectTransferStatus.CONNECTING
+                  }
+                val p2pSub =
+                  when {
+                    activeP2pCount > 0 -> "$activeP2pCount active P2P transfer(s)"
+                    wifiDirectState.connection.groupFormed ->
+                      "Linked • ${wifiDirectState.connection.groupOwnerIp}"
+                    wifiDirectState.peers.isNotEmpty() ->
+                      "${wifiDirectState.peers.size} peer(s) nearby"
+                    else -> stringResource(R.string.fsi_hub_wifi_direct_subtitle)
+                  }
+                HubActionTile(
+                  modifier = modifier.testTag(tag),
+                  icon = icon,
+                  accentColor = accent,
+                  title = stringResource(R.string.fsi_hub_wifi_direct),
+                  subtitle = p2pSub,
+                  badgeCount = activeP2pCount,
+                  contentDescription = stringResource(R.string.cd_hub_wifi_direct),
+                  onClick = {
+                    runSensitiveAction("Wi-Fi Direct") { showWifiDirect = true }
+                  },
+                )
+              }
               HubLayoutPrefs.CARD_TOGGLE_SERVER ->
                 HubActionTile(
                   modifier = modifier.testTag(tag),
@@ -1285,6 +1449,144 @@ private fun ServerHubScreen(
     )
   }
 
+  if (showFeatureSearch) {
+    FeatureSearchDialog(
+      geminiEnabled = prefs.isGeminiEnabled(),
+      onSelectEntry = { entry ->
+        showFeatureSearch = false
+        when (val dest = entry.destination) {
+          is SpotlightDestination.MainTab -> {
+            onOpenMainDestination(dest.tabKey)
+          }
+          is SpotlightDestination.HubFeature -> {
+            when (dest.featureKey) {
+              AppIntentRouter.FEATURE_FILES -> { showFilesBrowser = true }
+              AppIntentRouter.FEATURE_WIFI_DIRECT -> { showWifiDirect = true }
+              AppIntentRouter.FEATURE_BROWSER -> { showWebBrowser = true }
+              AppIntentRouter.FEATURE_LUDO -> { showLudo = true }
+              AppIntentRouter.FEATURE_CHESS -> { showChess = true }
+              AppIntentRouter.FEATURE_WHATSAPP -> { showWhatsApp = true }
+              AppIntentRouter.FEATURE_ALERTS -> { showAlerts = true }
+              AppIntentRouter.FEATURE_QUICK_CONTROLS -> { showQuickControls = true }
+              AppIntentRouter.FEATURE_PHONE -> { showPhoneDialer = true }
+              AppIntentRouter.FEATURE_ASSISTANT -> { showAssistant = true }
+              else -> Unit
+            }
+          }
+          is SpotlightDestination.Action -> {
+            when (dest.actionId) {
+              FeatureSpotlightCatalog.ACTION_UNIFIED_TRANSFERS -> showUnifiedTransfers = true
+              FeatureSpotlightCatalog.ACTION_PRO_UPGRADE -> showProUpgrade = true
+              FeatureSpotlightCatalog.ACTION_DIAGNOSTICS_VIEWER -> showDiagnosticsViewer = true
+              FeatureSpotlightCatalog.ACTION_PRIVACY_CENTER -> {
+                onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER)
+              }
+            }
+          }
+        }
+      },
+      onDismiss = { showFeatureSearch = false },
+    )
+  }
+
+  if (showUnifiedTransfers) {
+    UnifiedTransferDialog(
+      rootDir = prefs.getRootDirectory(),
+      onDismiss = { showUnifiedTransfers = false },
+    )
+  }
+
+  if (showProUpgrade) {
+    ProUpgradeDialog(
+      onOpenCloudSettings = {
+        onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER)
+      },
+      onDismiss = { showProUpgrade = false },
+    )
+  }
+
+  if (showDiagnosticsViewer) {
+    DiagnosticsViewerDialog(
+      snapshot = TelemetryAndReportManager.getSnapshot(context),
+      runtime = runtime,
+      onCopyDiagnostics = { summary ->
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Redacted Diagnostics", summary))
+      },
+      onOpenBugReport = { _ -> },
+      onDismiss = { showDiagnosticsViewer = false },
+    )
+  }
+
+  if (showFeatureSearch) {
+    FeatureSearchDialog(
+      geminiEnabled = prefs.isGeminiEnabled(),
+      onSelectEntry = { entry ->
+        showFeatureSearch = false
+        when (val dest = entry.destination) {
+          is SpotlightDestination.MainTab -> {
+            onOpenMainDestination(dest.tabKey)
+          }
+          is SpotlightDestination.HubFeature -> {
+            when (dest.featureKey) {
+              AppIntentRouter.FEATURE_FILES -> { showFilesBrowser = true }
+              AppIntentRouter.FEATURE_WIFI_DIRECT -> { showWifiDirect = true }
+              AppIntentRouter.FEATURE_BROWSER -> { showWebBrowser = true }
+              AppIntentRouter.FEATURE_LUDO -> { showLudo = true }
+              AppIntentRouter.FEATURE_CHESS -> { showChess = true }
+              AppIntentRouter.FEATURE_WHATSAPP -> { showWhatsApp = true }
+              AppIntentRouter.FEATURE_ALERTS -> { showAlerts = true }
+              AppIntentRouter.FEATURE_QUICK_CONTROLS -> { showQuickControls = true }
+              AppIntentRouter.FEATURE_PHONE -> { showPhoneDialer = true }
+              AppIntentRouter.FEATURE_ASSISTANT -> { showAssistant = true }
+              else -> Unit
+            }
+          }
+          is SpotlightDestination.Action -> {
+            when (dest.actionId) {
+              FeatureSpotlightCatalog.ACTION_UNIFIED_TRANSFERS -> showUnifiedTransfers = true
+              FeatureSpotlightCatalog.ACTION_PRO_UPGRADE -> showProUpgrade = true
+              FeatureSpotlightCatalog.ACTION_DIAGNOSTICS_VIEWER -> showDiagnosticsViewer = true
+              FeatureSpotlightCatalog.ACTION_PRIVACY_CENTER -> {
+                onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER)
+              }
+            }
+          }
+        }
+      },
+      onDismiss = { showFeatureSearch = false },
+    )
+  }
+
+  if (showUnifiedTransfers) {
+    UnifiedTransferDialog(
+      rootDir = prefs.getRootDirectory(),
+      onDismiss = { showUnifiedTransfers = false },
+    )
+  }
+
+  if (showProUpgrade) {
+    ProUpgradeDialog(
+      onOpenCloudSettings = {
+        onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER)
+      },
+      onDismiss = { showProUpgrade = false },
+    )
+  }
+
+  if (showDiagnosticsViewer) {
+    DiagnosticsViewerDialog(
+      snapshot = TelemetryAndReportManager.getSnapshot(context),
+      runtime = runtime,
+      onCopyDiagnostics = { summary ->
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Redacted Diagnostics", summary))
+      },
+      onOpenBugReport = { _ -> },
+      onDismiss = { showDiagnosticsViewer = false },
+    )
+  }
+
   val pending = pendingPinAction
   if (pending != null) {
     val hostActivity = remember(context) { context.findHostActivity() }
@@ -1352,6 +1654,75 @@ private fun ServerHubScreen(
       },
     )
   }
+
+  if (showFeatureSearch) {
+    FeatureSearchDialog(
+      geminiEnabled = prefs.isGeminiEnabled(),
+      onSelectEntry = { entry ->
+        showFeatureSearch = false
+        when (val dest = entry.destination) {
+          is SpotlightDestination.MainTab -> {
+            onOpenMainDestination(dest.tabKey)
+          }
+          is SpotlightDestination.HubFeature -> {
+            when (dest.featureKey) {
+              AppIntentRouter.FEATURE_FILES -> { showFilesBrowser = true }
+              AppIntentRouter.FEATURE_WIFI_DIRECT -> { showWifiDirect = true }
+              AppIntentRouter.FEATURE_BROWSER -> { showWebBrowser = true }
+              AppIntentRouter.FEATURE_LUDO -> { showLudo = true }
+              AppIntentRouter.FEATURE_CHESS -> { showChess = true }
+              AppIntentRouter.FEATURE_WHATSAPP -> { showWhatsApp = true }
+              AppIntentRouter.FEATURE_ALERTS -> { showAlerts = true }
+              AppIntentRouter.FEATURE_QUICK_CONTROLS -> { showQuickControls = true }
+              AppIntentRouter.FEATURE_PHONE -> { showPhoneDialer = true }
+              AppIntentRouter.FEATURE_ASSISTANT -> { showAssistant = true }
+              else -> Unit
+            }
+          }
+          is SpotlightDestination.Action -> {
+            when (dest.actionId) {
+              FeatureSpotlightCatalog.ACTION_UNIFIED_TRANSFERS -> showUnifiedTransfers = true
+              FeatureSpotlightCatalog.ACTION_PRO_UPGRADE -> showProUpgrade = true
+              FeatureSpotlightCatalog.ACTION_DIAGNOSTICS_VIEWER -> showDiagnosticsViewer = true
+              FeatureSpotlightCatalog.ACTION_PRIVACY_CENTER -> {
+                onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER)
+              }
+            }
+          }
+        }
+      },
+      onDismiss = { showFeatureSearch = false },
+    )
+  }
+
+  if (showUnifiedTransfers) {
+    UnifiedTransferDialog(
+      rootDir = prefs.getRootDirectory(),
+      onDismiss = { showUnifiedTransfers = false },
+    )
+  }
+
+  if (showProUpgrade) {
+    ProUpgradeDialog(
+      onOpenCloudSettings = {
+        onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER)
+      },
+      onDismiss = { showProUpgrade = false },
+    )
+  }
+
+  if (showDiagnosticsViewer) {
+    DiagnosticsViewerDialog(
+      snapshot = TelemetryAndReportManager.getSnapshot(context),
+      runtime = runtime,
+      onCopyDiagnostics = { summary ->
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("Redacted Diagnostics", summary))
+      },
+      onOpenBugReport = { _ -> },
+      onDismiss = { showDiagnosticsViewer = false },
+    )
+  }
 }
 
 private tailrec fun Context.findHostActivity(): android.app.Activity? {
@@ -1370,8 +1741,11 @@ private fun HubTopHeader(
   waUnreadCount: Int,
   activeDownloadCount: Int,
   notificationCount: Int,
+  hasActiveTransfers: Boolean,
   isPowerSaveMode: Boolean,
   onOpenSettings: () -> Unit,
+  onOpenSearch: () -> Unit,
+  onOpenTransfers: () -> Unit,
   onCustomize: () -> Unit,
   onClose: () -> Unit,
 ) {
@@ -2233,6 +2607,7 @@ private fun HubCustomizeLayoutDialog(
   val labelMap =
     mapOf(
       HubLayoutPrefs.CARD_BROWSE_FILES to "Browse Files",
+      HubLayoutPrefs.CARD_WIFI_DIRECT to "Wi-Fi Direct",
       HubLayoutPrefs.CARD_WHATSAPP to "WhatsApp",
       HubLayoutPrefs.CARD_ALERTS to "Alerts & Clipboard",
       HubLayoutPrefs.CARD_ASSISTANT to "AI Assistant",

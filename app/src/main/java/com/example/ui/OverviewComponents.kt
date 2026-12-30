@@ -1283,6 +1283,7 @@ fun ResumableTransfersCard(
   onRetry: (String) -> Unit,
   onCancel: (String) -> Unit,
   onCleanupPartials: () -> Unit,
+  onOpenTransferCenter: (() -> Unit)? = null,
 ) {
   if (records.isEmpty()) return
 
@@ -1313,11 +1314,21 @@ fun ResumableTransfersCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
         }
-        TextButton(
-          onClick = onCleanupPartials,
-          modifier = Modifier.minimumInteractiveComponentSize().testTag("resumable_transfers_cleanup"),
-        ) {
-          Text("Clean Partials")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          if (onOpenTransferCenter != null) {
+            TextButton(
+              onClick = onOpenTransferCenter,
+              modifier = Modifier.minimumInteractiveComponentSize().testTag("resumable_open_transfer_center"),
+            ) {
+              Text(stringResource(R.string.action_open_transfers))
+            }
+          }
+          TextButton(
+            onClick = onCleanupPartials,
+            modifier = Modifier.minimumInteractiveComponentSize().testTag("resumable_transfers_cleanup"),
+          ) {
+            Text("Clean Partials")
+          }
         }
       }
 

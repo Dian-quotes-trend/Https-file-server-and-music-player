@@ -37,6 +37,7 @@ import com.example.lanfilebox.TlsCertificateManager
 import com.example.lanfilebox.TlsOperationResult
 import com.example.lanfilebox.TrustedWifiSyncManager
 import com.example.lanfilebox.TrustedWifiSyncState
+import com.example.lanfilebox.cloud.CloudRepository
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -1036,13 +1037,26 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     HostPhoneManager.clearCallHistory(appContext)
   }
 
+  @Volatile private var publicMetricSyncedThisSession = false
+
   fun onAppOpened() {
     TelemetryAndReportManager.recordAppOpen(appContext)
-    if (TelemetryAndReportManager.shouldSendHeartbeat(appContext)) {
+    if (!publicMetricSyncedThisSession || TelemetryAndReportManager.shouldSendHeartbeat(appContext)) {
       viewModelScope.launch {
         _uiState.update { it.copy(isTelemetrySyncing = true) }
-        withContext(Dispatchers.IO) {
-          TelemetryAndReportManager.syncTelemetryIfDue(appContext, force = false)
+        val uploadedCloud =
+          withContext(Dispatchers.IO) {
+            runCatching {
+              CloudRepository(appContext).uploadPublicDeviceMetric(appContext).isSuccess
+            }.getOrDefault(false)
+          }
+        if (uploadedCloud) {
+          publicMetricSyncedThisSession = true
+        }
+        if (TelemetryAndReportManager.shouldSendHeartbeat(appContext)) {
+          withContext(Dispatchers.IO) {
+            TelemetryAndReportManager.syncTelemetryIfDue(appContext, force = false)
+          }
         }
         _uiState.update { it.copy(isTelemetrySyncing = false) }
       }
@@ -1065,6 +1079,13 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
     viewModelScope.launch {
       _uiState.update { it.copy(isTelemetrySyncing = true) }
       withContext(Dispatchers.IO) {
+        val cloudOk =
+          runCatching {
+            CloudRepository(appContext).uploadPublicDeviceMetric(appContext).isSuccess
+          }.getOrDefault(false)
+        if (cloudOk) {
+          publicMetricSyncedThisSession = true
+        }
         TelemetryAndReportManager.syncTelemetryIfDue(appContext, force = true)
       }
       _uiState.update { it.copy(isTelemetrySyncing = false) }
@@ -1102,14 +1123,69 @@ class ServerViewModel(application: Application) : AndroidViewModel(application) 
       _uiState.update { it.copy(isSubmittingReport = true, lastReportResult = null) }
       val result =
         withContext(Dispatchers.IO) {
-          TelemetryAndReportManager.submitBugReport(
-            context = appContext,
-            category = category,
-            description = description,
-            includeDeviceInfo = includeDeviceInfo,
-            includePendingCrash = includePendingCrash,
-            source = "android",
-          )
+          val pendingCrash =
+            if (includePendingCrash) TelemetryAndReportManager.getSnapshot(appContext).pendingCrashSummary
+            else null
+          val cloudRes =
+            runCatching {
+              CloudRepository(appContext).uploadPublicBugReport(
+                context = appContext,
+                category = category,
+                description = description,
+                includeDeviceInfo = includeDeviceInfo,
+                crashTrace = pendingCrash,
+                source = "android",
+              )
+            }.getOrElse { Result.failure(it) }
+
+          val webhookRes =
+            if (TelemetryAndReportManager.isWebhookConfigured()) {
+              TelemetryAndReportManager.submitBugReport(
+                context = appContext,
+                category = category,
+                description = description,
+                includeDeviceInfo = includeDeviceInfo,
+                includePendingCrash = includePendingCrash,
+                source = "android",
+              )
+            } else {
+              null
+            }
+
+          if (cloudRes.isSuccess) {
+            if (includePendingCrash) {
+              TelemetryAndReportManager.clearPendingCrash(appContext)
+            }
+            val reportId = cloudRes.getOrNull().orEmpty()
+            TelemetryAndReportManager.recordCloudBugReport(
+              context = appContext,
+              reportId = reportId,
+              category = category,
+              description = description,
+              hasCrashTrace = !pendingCrash.isNullOrBlank(),
+            )
+            TelemetryAndReportManager.getSnapshot(appContext)
+            ReportDispatchResult(
+              ok = true,
+              uploaded = true,
+              queued = false,
+              endpointConfigured = true,
+              statusMessage =
+                "Bug report uploaded to developer cloud bucket (ID: $reportId). Thank you!",
+            )
+          } else if (webhookRes != null) {
+            webhookRes
+          } else {
+            val reason = cloudRes.exceptionOrNull()?.localizedMessage ?: "Network unavailable"
+            ReportDispatchResult(
+              ok = false,
+              uploaded = false,
+              queued = false,
+              endpointConfigured = true,
+              statusMessage =
+                "Cloud upload failed ($reason). You can send directly via Email or WhatsApp below.",
+            )
+          }
         }
       _uiState.update { it.copy(isSubmittingReport = false, lastReportResult = result) }
     }

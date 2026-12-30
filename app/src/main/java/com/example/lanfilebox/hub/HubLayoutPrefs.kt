@@ -12,6 +12,7 @@ object HubLayoutPrefs {
   private const val KEY_ORDER_IDS = "ordered_card_ids"
 
   const val CARD_BROWSE_FILES = "browse_files"
+  const val CARD_WIFI_DIRECT = "wifi_direct"
   const val CARD_WHATSAPP = "whatsapp"
   const val CARD_ALERTS = "alerts"
   const val CARD_ASSISTANT = "assistant"
@@ -28,6 +29,7 @@ object HubLayoutPrefs {
   val DEFAULT_ORDER: List<String> =
     listOf(
       CARD_BROWSE_FILES,
+      CARD_WIFI_DIRECT,
       CARD_WHATSAPP,
       CARD_ALERTS,
       CARD_ASSISTANT,
@@ -43,7 +45,7 @@ object HubLayoutPrefs {
     )
 
   val DEFAULT_PINNED: Set<String> =
-    setOf(CARD_BROWSE_FILES, CARD_WHATSAPP, CARD_ALERTS, CARD_ASSISTANT, CARD_QUICK_CONTROLS)
+    setOf(CARD_BROWSE_FILES, CARD_WIFI_DIRECT, CARD_WHATSAPP, CARD_ALERTS, CARD_ASSISTANT, CARD_QUICK_CONTROLS)
 
   fun getPinnedIds(context: Context): Set<String> {
     val raw =

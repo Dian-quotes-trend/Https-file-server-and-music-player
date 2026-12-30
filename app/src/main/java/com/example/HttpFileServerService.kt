@@ -351,6 +351,7 @@ class HttpFileServerService : Service() {
     HostUtilitiesManager.init(this)
     HostPhoneManager.init(this)
     HostBluetoothManager.init(this)
+    com.example.lanfilebox.hub.FloatingHubBubbleManager.sync(this)
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

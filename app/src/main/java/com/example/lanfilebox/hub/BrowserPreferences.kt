@@ -397,6 +397,13 @@ object BrowserPreferences {
     }
     val parsed = runCatching { Uri.parse(trimmed) }.getOrNull()
     val scheme = parsed?.scheme?.lowercase(Locale.US).orEmpty()
+    if (scheme == "blob") {
+      return BrowserDownloadResult(
+        ok = false,
+        isExpiredOrDenied = true,
+        message = "This temporary blob link must be saved directly from the active page. Reload the page and tap download again.",
+      )
+    }
     if (scheme in setOf("file", "content", "javascript", "about", "android-app", "intent")) {
       return BrowserDownloadResult(
         ok = false,

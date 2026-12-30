@@ -199,6 +199,7 @@ object BrowserDownloadManager {
     mimeTypeHint: String? = null,
     contentDisposition: String? = null,
     totalBytes: Long = -1L,
+    suggestedFileName: String? = null,
   ): Pair<String?, String> {
     if (totalBytes > MAX_BLOB_DOWNLOAD_BYTES) {
       val limitMb = MAX_BLOB_DOWNLOAD_BYTES / (1024L * 1024L)
@@ -209,7 +210,7 @@ object BrowserDownloadManager {
 
     val safeName =
       BrowserPreferences.sanitizeDownloadFilename(
-        rawFileName = null,
+        rawFileName = suggestedFileName?.takeIf { it.isNotBlank() },
         url = "https://local.export/blob_download",
         mimeType = mimeTypeHint,
         contentDisposition = contentDisposition,

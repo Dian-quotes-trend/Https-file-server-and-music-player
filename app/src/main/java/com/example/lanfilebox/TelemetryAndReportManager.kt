@@ -47,6 +47,21 @@ data class ReportDispatchResult(
   val statusMessage: String,
 )
 
+data class DailyActivityPoint(
+  val dateLabel: String,
+  val shortDayLabel: String,
+  val opensCount: Int,
+)
+
+data class LocalBugReportRecord(
+  val reportId: String,
+  val category: String,
+  val summary: String,
+  val status: String,
+  val createdAtMs: Long,
+  val hasCrashTrace: Boolean = false,
+)
+
 object TelemetryAndReportManager {
   private const val TAG = "TelemetryReport"
   private const val PREFS_NAME = "lan_filebox_telemetry"
@@ -60,12 +75,15 @@ object TelemetryAndReportManager {
   private const val KEY_LAST_STATUS = "last_status"
   private const val KEY_PENDING_REPORTS = "pending_reports_json"
   private const val KEY_PENDING_CRASH = "pending_crash_trace"
+  private const val KEY_REPORT_HISTORY = "local_report_history_json"
 
   private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
+  private const val ONE_DAY_MS = 24L * 60L * 60L * 1000L
   private const val HEARTBEAT_INTERVAL_MS = 24L * 60L * 60L * 1000L
   private const val OPEN_DEBOUNCE_MS = 10_000L
   private const val MAX_OPEN_TIMESTAMPS = 200
   private const val MAX_PENDING_REPORTS = 10
+  private const val MAX_REPORT_HISTORY = 20
   private const val MAX_CRASH_TRACE_CHARS = 3_000
   private const val MAX_DESCRIPTION_CHARS = 2_000
   private const val CONNECT_TIMEOUT_MS = 8_000
@@ -411,6 +429,18 @@ object TelemetryAndReportManager {
 
     val (code, body) = postJson(url, payload.toString())
     return if (isWebhookSuccess(code, body)) {
+      appendReportHistory(
+        p = p,
+        record =
+          LocalBugReportRecord(
+            reportId = payload.optString("reportId", UUID.randomUUID().toString().take(8)),
+            category = category.trim().ifBlank { "Other" }.take(60),
+            summary = cleanDesc.take(160),
+            status = "Sent",
+            createdAtMs = nowMs,
+            hasCrashTrace = !crashTrace.isNullOrBlank(),
+          ),
+      )
       if (includePendingCrash) {
         p.edit().remove(KEY_PENDING_CRASH).apply()
       }
@@ -424,6 +454,18 @@ object TelemetryAndReportManager {
       )
     } else {
       enqueueReport(p, payload)
+      appendReportHistory(
+        p = p,
+        record =
+          LocalBugReportRecord(
+            reportId = payload.optString("reportId", UUID.randomUUID().toString().take(8)),
+            category = category.trim().ifBlank { "Other" }.take(60),
+            summary = cleanDesc.take(160),
+            status = "Queued",
+            createdAtMs = nowMs,
+            hasCrashTrace = !crashTrace.isNullOrBlank(),
+          ),
+      )
       if (includePendingCrash) {
         p.edit().remove(KEY_PENDING_CRASH).apply()
       }
@@ -485,6 +527,151 @@ object TelemetryAndReportManager {
         append("\nSanitized Crash Trace:\n").append(sanitizeCrashTrace(crashTrace).take(1_200)).append('\n')
       }
     }
+  }
+
+  fun recordCloudBugReport(
+    context: Context,
+    reportId: String,
+    category: String,
+    description: String,
+    hasCrashTrace: Boolean,
+    nowMs: Long = System.currentTimeMillis(),
+  ) {
+    appendReportHistory(
+      p = prefs(context),
+      record =
+        LocalBugReportRecord(
+          reportId = reportId.ifBlank { UUID.randomUUID().toString().take(8) },
+          category = category.trim().ifBlank { "Other" }.take(60),
+          summary = description.trim().take(160),
+          status = "Cloud Bucket",
+          createdAtMs = nowMs,
+          hasCrashTrace = hasCrashTrace,
+        ),
+    )
+  }
+
+  fun getLocalReportHistory(context: Context): List<LocalBugReportRecord> {
+    val raw = prefs(context).getString(KEY_REPORT_HISTORY, "[]").orEmpty()
+    val list = ArrayList<LocalBugReportRecord>()
+    runCatching {
+      val arr = JSONArray(raw)
+      for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        list.add(
+          LocalBugReportRecord(
+            reportId = obj.optString("reportId", ""),
+            category = obj.optString("category", "Other"),
+            summary = obj.optString("summary", ""),
+            status = obj.optString("status", "Logged"),
+            createdAtMs = obj.optLong("createdAtMs", 0L),
+            hasCrashTrace = obj.optBoolean("hasCrashTrace", false),
+          ),
+        )
+      }
+    }
+    return list.sortedByDescending { it.createdAtMs }
+  }
+
+  fun getLast7DaysActivity(
+    context: Context,
+    nowMs: Long = System.currentTimeMillis(),
+  ): List<DailyActivityPoint> {
+    val timestamps = readOpenTimestamps(prefs(context))
+    val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    val shortFmt = SimpleDateFormat("EEE", Locale.US)
+    val countsByDate = HashMap<String, Int>()
+    for (ts in timestamps) {
+      val key = dateFmt.format(Date(ts))
+      countsByDate[key] = (countsByDate[key] ?: 0) + 1
+    }
+    val points = ArrayList<DailyActivityPoint>(7)
+    for (daysAgo in 6 downTo 0) {
+      val dayMs = nowMs - (daysAgo.toLong() * ONE_DAY_MS)
+      val d = Date(dayMs)
+      val dateKey = dateFmt.format(d)
+      points.add(
+        DailyActivityPoint(
+          dateLabel = dateKey,
+          shortDayLabel = shortFmt.format(d),
+          opensCount = countsByDate[dateKey] ?: 0,
+        ),
+      )
+    }
+    return points
+  }
+
+  fun buildDiagnosticsExportJson(
+    context: Context,
+    serverStatus: String,
+    port: Int,
+    httpsActive: Boolean,
+    privacySummaryText: String = "",
+    nowMs: Long = System.currentTimeMillis(),
+  ): String {
+    val snap = getSnapshot(context, nowMs)
+    val activity = getLast7DaysActivity(context, nowMs)
+    val history = getLocalReportHistory(context)
+    val root = JSONObject()
+      .put("exportedAtIso", formatIsoUtc(nowMs))
+      .put("deviceSnapshot", buildDeviceSnapshotJson(context, nowMs))
+      .put(
+        "runtime",
+        JSONObject()
+          .put("status", serverStatus)
+          .put("port", port)
+          .put("httpsActive", httpsActive)
+          .put("telemetryOptIn", snap.optIn)
+          .put("queuedReportsCount", snap.queuedReportsCount)
+          .put("hasPendingCrash", snap.hasPendingCrash),
+      )
+    val daysArr = JSONArray()
+    activity.forEach { pt ->
+      daysArr.put(
+        JSONObject()
+          .put("date", pt.dateLabel)
+          .put("day", pt.shortDayLabel)
+          .put("opens", pt.opensCount),
+      )
+    }
+    root.put("last7DaysActivity", daysArr)
+    val histArr = JSONArray()
+    history.forEach { r ->
+      histArr.put(
+        JSONObject()
+          .put("reportId", r.reportId)
+          .put("category", r.category)
+          .put("status", r.status)
+          .put("createdAtIso", formatIsoUtc(r.createdAtMs)),
+      )
+    }
+    root.put("recentBugReports", histArr)
+    if (snap.hasPendingCrash) {
+      root.put("pendingCrashPreview", snap.pendingCrashSummary.take(800))
+    }
+    if (privacySummaryText.isNotBlank()) {
+      root.put("privacyAuditPreview", sanitizeCrashTrace(privacySummaryText).take(1_500))
+    }
+    return root.toString(2)
+  }
+
+  private fun appendReportHistory(p: android.content.SharedPreferences, record: LocalBugReportRecord) {
+    val raw = p.getString(KEY_REPORT_HISTORY, "[]").orEmpty()
+    val arr = runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
+    val obj = JSONObject()
+      .put("reportId", record.reportId)
+      .put("category", record.category)
+      .put("summary", record.summary)
+      .put("status", record.status)
+      .put("createdAtMs", record.createdAtMs)
+      .put("hasCrashTrace", record.hasCrashTrace)
+    arr.put(obj)
+    val trimmed = JSONArray()
+    val start = (arr.length() - MAX_REPORT_HISTORY).coerceAtLeast(0)
+    for (i in start until arr.length()) {
+      arr.optJSONObject(i)?.let { trimmed.put(it) }
+    }
+    p.edit().putString(KEY_REPORT_HISTORY, trimmed.toString()).apply()
   }
 
   internal fun computeRolling7DayStats(timestampsMs: List<Long>, nowMs: Long): Pair<Int, Int> {

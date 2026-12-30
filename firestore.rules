@@ -1,0 +1,233 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidServerTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500));
+    }
+
+    function isValidSettingsBackup(data) {
+      return data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 120 &&
+             data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32 &&
+             data.versionCode is int && data.versionCode >= 0 && data.versionCode <= 1000000 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+             data.settings is map &&
+             data.settings.keys().size() >= 1 &&
+             data.settings.keys().size() <= 40;
+    }
+
+    function isValidCloudFile(data) {
+      return data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160 &&
+             data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 120 &&
+             data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 524288 &&
+             data.contentBase64 is string && data.contentBase64.size() >= 1 && data.contentBase64.size() <= 720000 &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 120 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 200));
+    }
+
+    function isValidPublicDeviceMetric(data) {
+      return isValidId(data.installId) &&
+             data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32 &&
+             data.versionCode is int && data.versionCode >= 0 && data.versionCode <= 1000000 &&
+             data.deviceManufacturer is string && data.deviceManufacturer.size() <= 80 &&
+             data.deviceModel is string && data.deviceModel.size() <= 80 &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 120 &&
+             data.androidVersion is string && data.androidVersion.size() <= 32 &&
+             data.apiLevel is int && data.apiLevel >= 21 && data.apiLevel <= 100 &&
+             data.countryCode is string && data.countryCode.size() >= 1 && data.countryCode.size() <= 16 &&
+             data.countryName is string && data.countryName.size() >= 1 && data.countryName.size() <= 80 &&
+             data.locale is string && data.locale.size() >= 1 && data.locale.size() <= 40 &&
+             data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 80 &&
+             data.totalOpens is int && data.totalOpens >= 0 && data.totalOpens <= 100000000 &&
+             data.opensLast7Days is int && data.opensLast7Days >= 0 && data.opensLast7Days <= 10000000 &&
+             data.activeDaysLast7Days is int && data.activeDaysLast7Days >= 0 && data.activeDaysLast7Days <= 7 &&
+             data.serverStarts is int && data.serverStarts >= 0 && data.serverStarts <= 100000000 &&
+             data.lastActiveDate is string && data.lastActiveDate.size() <= 32 &&
+             (!('signedIn' in data) || data.signedIn is bool);
+    }
+
+    function isValidPublicBugReport(data) {
+      return isValidId(data.installId) &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 64 &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 2000 &&
+             data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32 &&
+             data.versionCode is int && data.versionCode >= 0 && data.versionCode <= 1000000 &&
+             data.source is string && data.source.size() >= 1 && data.source.size() <= 32 &&
+             data.includeDeviceInfo is bool &&
+             (!('deviceName' in data) || (data.deviceName is string && data.deviceName.size() <= 120)) &&
+             (!('androidVersion' in data) || (data.androidVersion is string && data.androidVersion.size() <= 32)) &&
+             (!('countryCode' in data) || (data.countryCode is string && data.countryCode.size() <= 16)) &&
+             (!('totalOpens' in data) || (data.totalOpens is int && data.totalOpens >= 0 && data.totalOpens <= 100000000)) &&
+             (!('crashTrace' in data) || (data.crashTrace is string && data.crashTrace.size() <= 3000));
+    }
+
+    // 4. Signed-In Owner-Scoped User Space (Settings Optional Account)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt']) &&
+                       isValidServerTimestamp(incoming().createdAt) &&
+                       isValidServerTimestamp(incoming().updatedAt) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidServerTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // 4a. Cloud Settings Backups
+      match /settings_backups/{backupId} {
+        allow get: if isOwner(userId) && isValidId(backupId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(backupId) &&
+                         incoming().keys().hasAll(['deviceName', 'appVersion', 'versionCode', 'settings', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['deviceName', 'appVersion', 'versionCode', 'note', 'settings', 'createdAt', 'updatedAt']) &&
+                         isValidServerTimestamp(incoming().createdAt) &&
+                         isValidServerTimestamp(incoming().updatedAt) &&
+                         isValidSettingsBackup(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(backupId) &&
+                         isValidSettingsBackup(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidServerTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'appVersion', 'versionCode', 'note', 'settings', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(backupId);
+      }
+
+      // 4b. Small Uploaded Cloud Files (<= 512 KB raw binary per doc)
+      match /cloud_files/{fileId} {
+        allow get: if isOwner(userId) && isValidId(fileId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(fileId) &&
+                         incoming().keys().hasAll(['fileName', 'mimeType', 'sizeBytes', 'contentBase64', 'deviceName', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['fileName', 'mimeType', 'sizeBytes', 'contentBase64', 'deviceName', 'note', 'createdAt', 'updatedAt']) &&
+                         isValidServerTimestamp(incoming().createdAt) &&
+                         isValidServerTimestamp(incoming().updatedAt) &&
+                         isValidCloudFile(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(fileId) &&
+                         isValidCloudFile(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().sizeBytes == existing().sizeBytes &&
+                         incoming().contentBase64 == existing().contentBase64 &&
+                         isValidServerTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'note', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(fileId);
+      }
+
+      // 4c. Premium Entitlement Status (Read-only on client; backend/billing-managed only)
+      match /entitlements/{entitlementId} {
+        allow get: if isOwner(userId) && isValidId(entitlementId);
+        allow list: if isOwner(userId);
+        allow create, update, delete: if false;
+      }
+    }
+
+    // 5. Open Write-Only Bucket (Accessible Without Sign-In; No Read/List/Delete to Prevent Scraping)
+    match /public_device_metrics/{installId} {
+      allow get, list, delete: if false;
+
+      allow create: if isValidId(installId) &&
+                       incoming().installId == installId &&
+                       incoming().keys().hasAll([
+                         'installId', 'appVersion', 'versionCode', 'deviceManufacturer',
+                         'deviceModel', 'deviceName', 'androidVersion', 'apiLevel',
+                         'countryCode', 'countryName', 'locale', 'timezone',
+                         'totalOpens', 'opensLast7Days', 'activeDaysLast7Days',
+                         'serverStarts', 'lastActiveDate', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'installId', 'appVersion', 'versionCode', 'deviceManufacturer',
+                         'deviceModel', 'deviceName', 'androidVersion', 'apiLevel',
+                         'countryCode', 'countryName', 'locale', 'timezone',
+                         'totalOpens', 'opensLast7Days', 'activeDaysLast7Days',
+                         'serverStarts', 'lastActiveDate', 'signedIn', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidServerTimestamp(incoming().createdAt) &&
+                       isValidServerTimestamp(incoming().updatedAt) &&
+                       isValidPublicDeviceMetric(incoming());
+
+      allow update: if isValidId(installId) &&
+                       isValidPublicDeviceMetric(incoming()) &&
+                       incoming().installId == existing().installId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidServerTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'appVersion', 'versionCode', 'deviceManufacturer', 'deviceModel',
+                         'deviceName', 'androidVersion', 'apiLevel', 'countryCode',
+                         'countryName', 'locale', 'timezone', 'totalOpens',
+                         'opensLast7Days', 'activeDaysLast7Days', 'serverStarts',
+                         'lastActiveDate', 'signedIn', 'updatedAt'
+                       ]);
+    }
+
+    match /public_bug_reports/{reportId} {
+      allow get, list, update, delete: if false;
+
+      allow create: if isValidId(reportId) &&
+                       incoming().keys().hasAll([
+                         'installId', 'category', 'description', 'appVersion',
+                         'versionCode', 'source', 'includeDeviceInfo', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'installId', 'category', 'description', 'appVersion',
+                         'versionCode', 'source', 'includeDeviceInfo', 'deviceName',
+                         'androidVersion', 'countryCode', 'totalOpens', 'crashTrace', 'createdAt'
+                       ]) &&
+                       isValidServerTimestamp(incoming().createdAt) &&
+                       isValidPublicBugReport(incoming());
+    }
+  }
+}
