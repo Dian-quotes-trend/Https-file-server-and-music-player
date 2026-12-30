@@ -244,6 +244,21 @@ class LudoEngineAndAiTest {
   }
 
   @Test
+  fun aiUsesEveryEquivalentLegalTokenInsteadOfFavoringFirstSlot() {
+    var state = twoPlayerGame(p2Controller = LudoControllerType.COMPUTER)
+    state = state.copy(currentDie = 6, phase = LudoPhase.AWAITING_TOKEN_SELECTION)
+    val legal = LudoEngine.legalMoves(state, 6)
+    assertEquals(listOf("red_0", "red_1", "red_2", "red_3"), legal)
+
+    LudoDifficulty.entries.forEach { difficulty ->
+      val selected = (1..64).mapNotNull { seed ->
+        LudoAi.chooseMoveSafe(state, difficulty, Random(seed))
+      }.toSet()
+      assertEquals("Difficulty $difficulty must consider every equivalent legal token", legal.toSet(), selected)
+    }
+  }
+
+  @Test
   fun pauseAndResume_preservesPhaseDieAndLegalMoves() {
     val rolled = LudoEngine.rollDie(twoPlayerGame(), { 6 }).state
     assertEquals(LudoPhase.AWAITING_TOKEN_SELECTION, rolled.phase)
