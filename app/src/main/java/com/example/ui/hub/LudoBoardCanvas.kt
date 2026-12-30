@@ -426,53 +426,83 @@ private fun DrawScope.drawYard(
   val top = oy + startRow * cell
   val yardSize = cell * 6f
   val fill = if (activeSeat) tokens.playerColor(color) else tokens.boardInactiveYard
-  drawRect(color = fill, topLeft = Offset(left, top), size = Size(yardSize, yardSize))
-  if (isCurrentTurn && activeSeat) {
-    drawRect(
-      color = Color.White.copy(alpha = 0.85f),
-      topLeft = Offset(left + 2f, top + 2f),
-      size = Size(yardSize - 4f, yardSize - 4f),
-      style = Stroke(width = (cell * 0.14f).coerceAtLeast(3f)),
-    )
-  } else {
-    drawRect(
-      color = tokens.mainBg.copy(alpha = 0.25f),
-      topLeft = Offset(left, top),
-      size = Size(yardSize, yardSize),
-      style = Stroke(width = 1.6f),
-    )
-  }
+  val dark = Color(color.darkHex)
 
-  val innerPad = cell * 0.88f
-  val trayRadius = cell * 0.55f
-  // Soft inner shadow grounding the white token tray inside the colored yard
+  // Raised coloured base with a restrained top-to-bottom material gradient.
   drawRoundRect(
-    color = Color.Black.copy(alpha = 0.14f),
-    topLeft = Offset(left + innerPad, top + innerPad + cell * 0.08f),
-    size = Size(yardSize - innerPad * 2f, yardSize - innerPad * 2f),
+    color = Color.Black.copy(alpha = 0.20f),
+    topLeft = Offset(left + cell * 0.07f, top + cell * 0.12f),
+    size = Size(yardSize - cell * 0.04f, yardSize - cell * 0.04f),
+    cornerRadius = CornerRadius(cell * 0.48f, cell * 0.48f),
+  )
+  drawRoundRect(
+    brush = androidx.compose.ui.graphics.Brush.linearGradient(
+      colors = listOf(fill.copy(alpha = if (activeSeat) 1f else 0.78f), dark.copy(alpha = if (activeSeat) 0.88f else 0.52f)),
+      start = Offset(left, top),
+      end = Offset(left + yardSize, top + yardSize),
+    ),
+    topLeft = Offset(left, top),
+    size = Size(yardSize, yardSize),
+    cornerRadius = CornerRadius(cell * 0.42f, cell * 0.42f),
+  )
+  drawRoundRect(
+    color = if (isCurrentTurn && activeSeat) Color.White.copy(alpha = 0.96f) else Color.White.copy(alpha = 0.20f),
+    topLeft = Offset(left + cell * 0.10f, top + cell * 0.10f),
+    size = Size(yardSize - cell * 0.20f, yardSize - cell * 0.20f),
+    cornerRadius = CornerRadius(cell * 0.34f, cell * 0.34f),
+    style = Stroke(width = if (isCurrentTurn && activeSeat) (cell * 0.13f).coerceAtLeast(3f) else 1.4f),
+  )
+
+  // Recessed four-token tray: bright inner surface, defined edge and four sockets.
+  val innerPad = cell * 0.88f
+  val trayLeft = left + innerPad
+  val trayTop = top + innerPad
+  val traySize = yardSize - innerPad * 2f
+  val trayRadius = cell * 0.48f
+  drawRoundRect(
+    color = Color.Black.copy(alpha = 0.22f),
+    topLeft = Offset(trayLeft, trayTop + cell * 0.10f),
+    size = Size(traySize, traySize),
     cornerRadius = CornerRadius(trayRadius, trayRadius),
   )
   drawRoundRect(
-    color = Color.White.copy(alpha = if (activeSeat) 0.98f else 0.74f),
-    topLeft = Offset(left + innerPad, top + innerPad),
-    size = Size(yardSize - innerPad * 2f, yardSize - innerPad * 2f),
+    color = Color(0xFFF8FAFC).copy(alpha = if (activeSeat) 1f else 0.82f),
+    topLeft = Offset(trayLeft, trayTop),
+    size = Size(traySize, traySize),
     cornerRadius = CornerRadius(trayRadius, trayRadius),
+  )
+  drawRoundRect(
+    color = dark.copy(alpha = 0.40f),
+    topLeft = Offset(trayLeft, trayTop),
+    size = Size(traySize, traySize),
+    cornerRadius = CornerRadius(trayRadius, trayRadius),
+    style = Stroke(width = (cell * 0.055f).coerceAtLeast(1.2f)),
   )
 
   for (slot in 0..3) {
     val sc = LudoEngine.yardCoord(color, slot)
     val cx = ox + (sc.col + 0.5f) * cell
     val cy = oy + (sc.row + 0.5f) * cell
+    val socketRadius = cell * 0.39f
     drawCircle(
-      color = fill.copy(alpha = 0.16f),
-      radius = cell * 0.41f,
+      color = dark.copy(alpha = 0.16f),
+      radius = socketRadius,
+      center = Offset(cx, cy + cell * 0.035f),
+    )
+    drawCircle(
+      brush = androidx.compose.ui.graphics.Brush.radialGradient(
+        colors = listOf(Color.White, Color(0xFFE2E8F0), fill.copy(alpha = 0.18f)),
+        center = Offset(cx - cell * 0.10f, cy - cell * 0.10f),
+        radius = socketRadius * 1.7f,
+      ),
+      radius = socketRadius,
       center = Offset(cx, cy),
     )
     drawCircle(
-      color = fill.copy(alpha = 0.58f),
-      radius = cell * 0.41f,
+      color = dark.copy(alpha = 0.48f),
+      radius = socketRadius,
       center = Offset(cx, cy),
-      style = Stroke(width = 1.8f),
+      style = Stroke(width = (cell * 0.045f).coerceAtLeast(1.1f)),
     )
   }
 }
@@ -536,10 +566,13 @@ private fun DrawScope.drawCenterFinish(
   tri(tr, br, center, tokens.yellowPlayer)
   tri(bl, br, center, tokens.bluePlayer)
 
-  // Center medallion
-  drawCircle(color = tokens.mainBg, radius = size * 0.165f, center = center)
-  drawCircle(color = Color.White, radius = size * 0.14f, center = center)
-  drawCircle(color = tokens.primaryBlue, radius = size * 0.085f, center = center)
+  // Raised centre rosette visually joins the four coloured home lanes.
+  drawCircle(color = Color.Black.copy(alpha = 0.20f), radius = size * 0.19f, center = Offset(center.x, center.y + size * 0.018f))
+  drawCircle(color = tokens.mainBg, radius = size * 0.175f, center = center)
+  drawCircle(color = Color.White, radius = size * 0.145f, center = center)
+  drawCircle(color = tokens.primaryBlue, radius = size * 0.105f, center = center)
+  drawCircle(color = Color.White.copy(alpha = 0.88f), radius = size * 0.072f, center = center, style = Stroke(width = (size * 0.018f).coerceAtLeast(1f)))
+  drawStar(center, size * 0.060f, size * 0.027f, Color.White)
 
   // Show finished counts inside active players' finish triangles
   state.players.forEach { player ->
