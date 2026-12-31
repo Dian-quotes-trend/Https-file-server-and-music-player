@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -49,6 +50,7 @@ import com.example.lanfilebox.hub.LudoControllerType
 import com.example.lanfilebox.hub.LudoDifficulty
 import com.example.lanfilebox.hub.LudoEngine
 import com.example.lanfilebox.hub.LudoGameState
+import com.example.lanfilebox.hub.LudoPace
 import com.example.lanfilebox.hub.LudoPersistence
 import com.example.lanfilebox.hub.LudoPhase
 import com.example.lanfilebox.hub.LudoPlayerSetup
@@ -96,6 +98,7 @@ private fun ServerHubLudoScreenContent(
       soundEngineOverride ?: LudoSoundEngine(enabled = LudoPersistence.isSoundEnabled(context), context = context).also { it.preload() }
     }
   var soundEnabled by remember { mutableStateOf(LudoPersistence.isSoundEnabled(context)) }
+  var gamePace by remember { mutableStateOf(LudoPersistence.getPace(context)) }
   LaunchedEffect(soundEnabled) {
     soundEngine.enabled = soundEnabled
   }
@@ -233,6 +236,11 @@ private fun ServerHubLudoScreenContent(
     gameState = gameState?.copy(soundEnabled = next)
   }
 
+  fun selectPace(next: LudoPace) {
+    gamePace = next
+    LudoPersistence.setPace(context, next)
+  }
+
   fun handlePauseOrOpenMenu(openMenu: Boolean) {
     val latest = flushPendingAnimationsAndClear() ?: return
     if (latest.phase != LudoPhase.PAUSED && latest.phase != LudoPhase.GAME_OVER) {
@@ -313,6 +321,7 @@ private fun ServerHubLudoScreenContent(
         finishedToken = finishedToken,
         reducedMotion = reducedMotion,
         random = turnPacerRandom,
+        pace = gamePace,
       )
     val path = result.animationPath
     if (reducedMotion || path.size < 2) {
@@ -336,32 +345,41 @@ private fun ServerHubLudoScreenContent(
       }
 
     scope.launch {
-      // Animate continuously between adjacent cell centres. The old implementation
-      // jumped directly to each square and waited only 38–85 ms, which looked like
-      // teleporting rather than a physical token moving around the board.
-      val framesPerCell = 12
-      val frameDelayMs = 16L
+      // Frame-rate independent interpolation driven by display vsync timestamps and the
+      // user's selected game pace (Slow 190ms / Normal 120ms / Fast 75ms per square).
+      val activePace = gamePace
+      val stepDurationNs = activePace.tokenStepMs.coerceAtLeast(60L) * 1_000_000L
+      val segmentCount = path.size - 1
+      val totalDurationNs = stepDurationNs * segmentCount
       val first = path.first()
       animatingCoord = Offset(first.col + 0.5f, first.row + 0.5f)
-      path.drop(1).forEach { coord ->
+      var lastSoundSegment = -1
+      val startNanos = withFrameNanos { it }
+      while (true) {
         if (actionGeneration != gen) return@launch
-        val from = animatingCoord ?: Offset(first.col + 0.5f, first.row + 0.5f)
-        val to = Offset(coord.col + 0.5f, coord.row + 0.5f)
-        soundEngine.play(LudoSoundEvent.TOKEN_STEP)
-        for (frame in 1..framesPerCell) {
-          if (actionGeneration != gen) return@launch
-          val fraction = frame / framesPerCell.toFloat()
-          // Smooth acceleration/deceleration within each square without overshooting
-          // the engine-provided cell centre.
-          val eased = fraction * fraction * (3f - 2f * fraction)
-          animatingCoord = Offset(
-            from.x + (to.x - from.x) * eased,
-            from.y + (to.y - from.y) * eased,
-          )
-          delay(frameDelayMs)
+        val nowNanos = withFrameNanos { it }
+        val elapsedNs = (nowNanos - startNanos).coerceAtLeast(0L)
+        if (elapsedNs >= totalDurationNs) break
+        val segIndex = (elapsedNs / stepDurationNs).toInt().coerceIn(0, segmentCount - 1)
+        if (segIndex != lastSoundSegment) {
+          lastSoundSegment = segIndex
+          soundEngine.play(LudoSoundEvent.TOKEN_STEP)
         }
+        val localFraction = ((elapsedNs % stepDurationNs).toFloat() / stepDurationNs.toFloat()).coerceIn(0f, 1f)
+        // Soft blend keeps momentum through consecutive squares while preserving a subtle hop rhythm.
+        val smooth = localFraction * localFraction * (3f - 2f * localFraction)
+        val eased = localFraction * 0.65f + smooth * 0.35f
+        val fromCell = path[segIndex]
+        val toCell = path[segIndex + 1]
+        animatingCoord =
+          Offset(
+            fromCell.col + (toCell.col - fromCell.col) * eased + 0.5f,
+            fromCell.row + (toCell.row - fromCell.row) * eased + 0.5f,
+          )
       }
       if (actionGeneration != gen) return@launch
+      val last = path.last()
+      animatingCoord = Offset(last.col + 0.5f, last.row + 0.5f)
       animatingTokenId = null
       animatingCoord = null
       pendingResult = null
@@ -372,17 +390,19 @@ private fun ServerHubLudoScreenContent(
       // Brief, non-blocking capture return-to-yard visual glide after state commits.
       if (capturedId != null && capturedStartCoord != null && capturedYardCoord != null) {
         returningCaptureTokenId = capturedId
-        val steps = 12
-        for (s in 1..steps) {
+        val returnDurationNs = activePace.captureReturnMs * 1_000_000L
+        val returnStartNs = withFrameNanos { it }
+        while (true) {
           if (actionGeneration != gen) return@launch
-          val fraction = s / steps.toFloat()
+          val nowNs = withFrameNanos { it }
+          val fraction = ((nowNs - returnStartNs).coerceAtLeast(0L).toFloat() / returnDurationNs.toFloat()).coerceIn(0f, 1f)
+          if (fraction >= 1f) break
           val eased = fraction * fraction * (3f - 2f * fraction)
           returningCaptureCoord =
             Offset(
               capturedStartCoord.col + (capturedYardCoord.col - capturedStartCoord.col) * eased + 0.5f,
               capturedStartCoord.row + (capturedYardCoord.row - capturedStartCoord.row) * eased + 0.5f,
             )
-          delay(16L)
         }
         if (actionGeneration == gen) {
           returningCaptureTokenId = null
@@ -430,7 +450,7 @@ private fun ServerHubLudoScreenContent(
           delay(carryPause)
           if (actionGeneration != genAtStart) return@LaunchedEffect
         }
-        val thinkMs = LudoTurnPacer.rollDecisionDelayMs(reducedMotion = reducedMotion, random = turnPacerRandom)
+        val thinkMs = LudoTurnPacer.rollDecisionDelayMs(reducedMotion = reducedMotion, random = turnPacerRandom, pace = gamePace)
         delay(thinkMs)
         if (actionGeneration != genAtStart) return@LaunchedEffect
         val latest = gameState ?: return@LaunchedEffect
@@ -455,7 +475,7 @@ private fun ServerHubLudoScreenContent(
           withContext(Dispatchers.Default) {
             LudoAi.chooseMoveSafe(s, s.aiDifficulty, turnPacerRandom)
           }
-        val targetThinkMs = LudoTurnPacer.tokenSelectionDelayMs(reducedMotion = reducedMotion, random = turnPacerRandom)
+        val targetThinkMs = LudoTurnPacer.tokenSelectionDelayMs(reducedMotion = reducedMotion, random = turnPacerRandom, pace = gamePace)
         val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
         val remainMs = (targetThinkMs - elapsedMs).coerceAtLeast(0L)
         if (remainMs > 0L) {
@@ -538,6 +558,8 @@ private fun ServerHubLudoScreenContent(
         ) {
           LudoSetupPanel(
             soundEnabled = soundEnabled,
+            gamePace = gamePace,
+            onSelectPace = { next -> selectPace(next) },
             onToggleSound = { next -> toggleSound(next) },
             onStartGame = { count, setups, diff -> startNewMatch(count, setups, diff) },
             onBackToGames = { handleExitToGames() },
@@ -730,6 +752,8 @@ private fun ServerHubLudoScreenContent(
             LudoPauseMenuOverlay(
               state = active,
               soundEnabled = soundEnabled,
+              gamePace = gamePace,
+              onSelectPace = { next -> selectPace(next) },
               onResume = { handleResumeFromMenu() },
               onRestart = { showRestartConfirm = true },
               onOpenRules = { showRulesDialog = true },

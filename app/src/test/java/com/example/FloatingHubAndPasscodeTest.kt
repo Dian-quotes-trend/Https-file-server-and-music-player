@@ -118,4 +118,37 @@ class FloatingHubAndPasscodeTest {
     assertEquals("", DialerPasscodeUtils.extractPlainDigitsFromHandle("*123#"))
     assertEquals("", DialerPasscodeUtils.extractPlainDigitsFromHandle(null))
   }
+
+  @Test
+  fun dialerPasscodeUtils_blocksEmergencyNumbersAndValidatesTriggerNumbers() {
+    assertTrue(DialerPasscodeUtils.isEmergencyNumber("911"))
+    assertTrue(DialerPasscodeUtils.isEmergencyNumber("112"))
+    assertTrue(DialerPasscodeUtils.isEmergencyNumber("999"))
+    assertFalse(DialerPasscodeUtils.isEmergencyNumber("526388"))
+
+    assertFalse(DialerPasscodeUtils.isValidTriggerNumber("911"))
+    assertFalse(DialerPasscodeUtils.isValidTriggerNumber("112"))
+    assertFalse(DialerPasscodeUtils.isValidTriggerNumber("12"))
+    assertFalse(DialerPasscodeUtils.isValidTriggerNumber("1234567890123456"))
+    assertFalse(DialerPasscodeUtils.isValidTriggerNumber("12+3456"))
+    assertFalse(DialerPasscodeUtils.isValidPasscode("911"))
+
+    assertTrue(DialerPasscodeUtils.isValidTriggerNumber("0700 123 456"))
+    assertTrue(DialerPasscodeUtils.isValidTriggerNumber("+256700123456"))
+    assertTrue(DialerPasscodeUtils.isValidTriggerNumber("555-1234"))
+    assertTrue(DialerPasscodeUtils.isValidTriggerNumber("(555) 123-4567"))
+  }
+
+  @Test
+  fun dialerPasscodeUtils_matchesTriggerNumber_supportsLocalAndCountryCodeNormalization() {
+    assertTrue(DialerPasscodeUtils.matchesTriggerNumber("0700123456", "0700123456"))
+    assertTrue(DialerPasscodeUtils.matchesTriggerNumber("256700123456", "0700123456"))
+    assertTrue(DialerPasscodeUtils.matchesTriggerNumber("0700123456", "+256 700 123 456"))
+    assertTrue(DialerPasscodeUtils.matchesTriggerNumber("700123456", "0700123456"))
+
+    assertFalse(DialerPasscodeUtils.matchesTriggerNumber("911", "911"))
+    assertFalse(DialerPasscodeUtils.matchesTriggerNumber("0700123457", "0700123456"))
+    assertFalse(DialerPasscodeUtils.matchesTriggerNumber("", "0700123456"))
+    assertFalse(DialerPasscodeUtils.matchesTriggerNumber("0700123456", ""))
+  }
 }

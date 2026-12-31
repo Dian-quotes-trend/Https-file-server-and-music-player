@@ -267,12 +267,14 @@ fun ServerHubFilesScreen(
   val activeVolume: StorageVolumeInfo? =
     volumes.firstOrNull { it.id == selectedDriveId } ?: volumes.firstOrNull()
   val driveBenchmarks by ExternalDriveTelemetryManager.benchmarks.collectAsStateWithLifecycle()
+  val driveHistory by ExternalDriveTelemetryManager.benchmarkHistory.collectAsStateWithLifecycle()
   val driveTemperatures by ExternalDriveTelemetryManager.temperatures.collectAsStateWithLifecycle()
 
   LaunchedEffect(activeVolume?.id, activeVolume?.readable) {
     val vol = activeVolume
     if (vol != null && vol.type != StorageVolumeType.INTERNAL && vol.readable) {
       withContext(Dispatchers.IO) {
+        ExternalDriveTelemetryManager.ensureLoaded(context)
         ExternalDriveTelemetryManager.readDriveTemperature(context, vol)
       }
     }
@@ -1461,6 +1463,10 @@ fun ServerHubFilesScreen(
               temperature = driveTemperatures[activeVolume.id],
               benchmark = driveBenchmarks[activeVolume.id],
               compact = true,
+              history = driveHistory[activeVolume.id].orEmpty(),
+              onClearHistory = {
+                ExternalDriveTelemetryManager.clearHistory(context, activeVolume.id)
+              },
               onRunBenchmark = {
                 scope.launch {
                   ExternalDriveTelemetryManager.runBenchmark(context, activeVolume)

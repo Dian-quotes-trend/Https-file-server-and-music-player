@@ -18,9 +18,19 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -41,7 +51,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,15 +59,9 @@ import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.AudioFile
-import androidx.compose.material.icons.automirrored.outlined.QueueMusic
-import androidx.compose.material.icons.outlined.Shuffle
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.json.JSONObject
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -152,7 +155,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -171,7 +176,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.example.lanfilebox.RepeatMode
 import com.example.lanfilebox.RepeatMode
 import com.example.lanfilebox.StorageOperations
 import com.example.lanfilebox.ThumbnailManager
@@ -1063,8 +1067,10 @@ fun InAppAudioPlayerOverlay(
   onClose: () -> Unit,
 ) {
   val context = LocalContext.current
+  val scope = rememberCoroutineScope()
   var shuffleEnabled by remember { mutableStateOf(false) }
   var repeatMode by remember { mutableStateOf(RepeatMode.OFF) }
+  var crossfadeEnabled by remember { mutableStateOf(true) }
   var showQueueSheet by remember { mutableStateOf(false) }
 
   val effectivePlaylist = remember(playlist, shuffleEnabled, initialIndex) {
@@ -1095,24 +1101,45 @@ fun InAppAudioPlayerOverlay(
   val (entry, file) = currentPair
 
   var player by remember { mutableStateOf<MediaPlayer?>(null) }
+  var fadingOutPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
   var isPlaying by remember { mutableStateOf(false) }
   var positionMs by remember { mutableLongStateOf(0L) }
   var durationMs by remember { mutableLongStateOf(0L) }
   var isSeeking by remember { mutableStateOf(false) }
   var isMuted by remember { mutableStateOf(false) }
-  var speed by remember { mutableFloatStateOf(1.0f) }
-  var artwork by remember(file) { mutableStateOf<Bitmap?>(null) }
+  var isCrossfading by remember { mutableStateOf(false) }
+  var autoCrossfadeTriggeredFor by remember { mutableStateOf<String?>(null) }
+  var artworkCache by remember { mutableStateOf<Map<String, Bitmap?>>(emptyMap()) }
   var showDeleteConfirm by remember { mutableStateOf(false) }
 
+  val crossfadeDurationMs = 1800L
+
   LaunchedEffect(file) {
-    artwork =
-      withContext(Dispatchers.IO) {
-        val bytes = ThumbnailManager.getThumbnailBytes(file, context.cacheDir) ?: return@withContext null
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-      }
+    if (!artworkCache.containsKey(file.absolutePath)) {
+      val decoded =
+        withContext(Dispatchers.IO) {
+          val bytes = ThumbnailManager.getThumbnailBytes(file, context.cacheDir) ?: return@withContext null
+          BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }
+      artworkCache = artworkCache + (file.absolutePath to decoded)
+    }
   }
 
-  DisposableEffect(file) {
+  fun releaseMediaPlayerSafely(mp: MediaPlayer?) {
+    if (mp == null) return
+    runCatching {
+      if (mp.isPlaying) mp.stop()
+    }
+    runCatching { mp.release() }
+  }
+
+  var activeFadeJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+  LaunchedEffect(file) {
+    activeFadeJob?.cancel()
+    activeFadeJob = null
+    val previousPlayer = player
+    val shouldFade = crossfadeEnabled && previousPlayer != null
     val mp =
       MediaPlayer().apply {
         setAudioAttributes(
@@ -1125,13 +1152,15 @@ fun InAppAudioPlayerOverlay(
           setDataSource(file.absolutePath)
           prepare()
           durationMs = duration.toLong().coerceAtLeast(0L)
+          positionMs = 0L
           isLooping = (repeatMode == RepeatMode.ONE)
-          val vol = if (isMuted) 0f else 1f
-          setVolume(vol, vol)
+          val startVol = if (isMuted || shouldFade) 0f else 1f
+          setVolume(startVol, startVol)
           start()
           isPlaying = true
         }
         setOnCompletionListener {
+          if (autoCrossfadeTriggeredFor == file.absolutePath) return@setOnCompletionListener
           when (repeatMode) {
             RepeatMode.ONE -> {
               runCatching {
@@ -1153,12 +1182,47 @@ fun InAppAudioPlayerOverlay(
         }
       }
     player = mp
+    autoCrossfadeTriggeredFor = null
+
+    if (shouldFade && previousPlayer != null) {
+      releaseMediaPlayerSafely(fadingOutPlayer)
+      fadingOutPlayer = previousPlayer
+      isCrossfading = true
+      activeFadeJob =
+        scope.launch {
+          val steps = 18
+          val stepDelay = (crossfadeDurationMs / steps).coerceAtLeast(40L)
+          for (i in 1..steps) {
+            val fraction = i.toFloat() / steps.toFloat()
+            val eased = fraction * fraction * (3f - 2f * fraction)
+            val inVol = if (isMuted) 0f else eased
+            val outVol = if (isMuted) 0f else (1f - eased)
+            runCatching { mp.setVolume(inVol, inVol) }
+            runCatching { previousPlayer.setVolume(outVol, outVol) }
+            delay(stepDelay)
+          }
+          releaseMediaPlayerSafely(previousPlayer)
+          if (fadingOutPlayer === previousPlayer) fadingOutPlayer = null
+          isCrossfading = false
+          activeFadeJob = null
+        }
+    } else {
+      releaseMediaPlayerSafely(fadingOutPlayer)
+      fadingOutPlayer = null
+      releaseMediaPlayerSafely(previousPlayer)
+      isCrossfading = false
+    }
+  }
+
+  // Ensure both active and fading-out players are released when leaving the overlay.
+  DisposableEffect(Unit) {
     onDispose {
-      runCatching {
-        mp.stop()
-        mp.release()
-      }
-      if (player === mp) player = null
+      activeFadeJob?.cancel()
+      activeFadeJob = null
+      releaseMediaPlayerSafely(fadingOutPlayer)
+      fadingOutPlayer = null
+      releaseMediaPlayerSafely(player)
+      player = null
     }
   }
 
@@ -1166,16 +1230,38 @@ fun InAppAudioPlayerOverlay(
     player?.isLooping = (repeatMode == RepeatMode.ONE)
   }
 
-  LaunchedEffect(player, isSeeking) {
+  LaunchedEffect(isMuted, player) {
+    if (!isCrossfading) {
+      val v = if (isMuted) 0f else 1f
+      runCatching { player?.setVolume(v, v) }
+    }
+  }
+
+  LaunchedEffect(player, isSeeking, crossfadeEnabled, repeatMode, currentIndex, effectivePlaylist.size) {
     while (true) {
       val mp = player
       if (mp != null && !isSeeking) {
         runCatching {
-          positionMs = mp.currentPosition.toLong().coerceAtLeast(0L)
-          durationMs = mp.duration.toLong().coerceAtLeast(0L)
+          val pos = mp.currentPosition.toLong().coerceAtLeast(0L)
+          val dur = mp.duration.toLong().coerceAtLeast(0L)
+          positionMs = pos
+          durationMs = dur
+          val canAdvance =
+            repeatMode == RepeatMode.ALL || (repeatMode == RepeatMode.OFF && currentIndex < effectivePlaylist.lastIndex)
+          if (
+            crossfadeEnabled &&
+              canAdvance &&
+              isPlaying &&
+              dur > crossfadeDurationMs * 3 &&
+              dur - pos <= crossfadeDurationMs &&
+              autoCrossfadeTriggeredFor != file.absolutePath
+          ) {
+            autoCrossfadeTriggeredFor = file.absolutePath
+            currentIndex = (currentIndex + 1) % effectivePlaylist.size
+          }
         }
       }
-      delay(250L)
+      delay(200L)
     }
   }
 
@@ -1186,7 +1272,7 @@ fun InAppAudioPlayerOverlay(
     color = MaterialTheme.colorScheme.background,
   ) {
     Column(
-      modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(20.dp),
+      modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 20.dp, vertical = 14.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
       Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1194,7 +1280,7 @@ fun InAppAudioPlayerOverlay(
           Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Close audio player")
         }
         Text("Audio Player", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-        
+
         IconButton(
           onClick = { showQueueSheet = true },
           modifier = Modifier.testTag("audio_queue_button"),
@@ -1206,6 +1292,8 @@ fun InAppAudioPlayerOverlay(
           TextButton(
             onClick = {
               runCatching { player?.pause() }
+              releaseMediaPlayerSafely(fadingOutPlayer)
+              fadingOutPlayer = null
               isPlaying = false
               onPlayInBackground(entry, file)
               onClose()
@@ -1223,40 +1311,116 @@ fun InAppAudioPlayerOverlay(
         }
       }
       Spacer(modifier = Modifier.weight(1f))
-      Surface(
-        shape = RoundedCornerShape(28.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier =
-          Modifier.size(220.dp)
-            .pointerInput(effectivePlaylist.size, currentIndex) {
-              if (effectivePlaylist.size <= 1) return@pointerInput
-              var dragAccum = 0f
-              detectHorizontalDragGestures(
-                onDragStart = { dragAccum = 0f },
-                onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
-                onDragEnd = {
-                  if (dragAccum < -90f && currentIndex < effectivePlaylist.lastIndex) currentIndex++
-                  else if (dragAccum > 90f && currentIndex > 0) currentIndex--
-                  dragAccum = 0f
-                },
+
+      // Smooth crossfading album art card with subtle breathing scale when playing
+      val artScale by animateFloatAsState(
+        targetValue = if (isPlaying) 1.0f else 0.94f,
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = "audio_artwork_scale",
+      )
+      Crossfade(
+        targetState = currentPair,
+        animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+        label = "audio_artwork_crossfade",
+      ) { (artEntry, artFile) ->
+        Surface(
+          shape = RoundedCornerShape(28.dp),
+          color = MaterialTheme.colorScheme.surfaceContainerHigh,
+          tonalElevation = 6.dp,
+          modifier =
+            Modifier.size(216.dp)
+              .graphicsLayer {
+                scaleX = artScale
+                scaleY = artScale
+              }
+              .pointerInput(effectivePlaylist.size, currentIndex) {
+                if (effectivePlaylist.size <= 1) return@pointerInput
+                var dragAccum = 0f
+                detectHorizontalDragGestures(
+                  onDragStart = { dragAccum = 0f },
+                  onHorizontalDrag = { _, dragAmount -> dragAccum += dragAmount },
+                  onDragEnd = {
+                    if (dragAccum < -90f && currentIndex < effectivePlaylist.lastIndex) currentIndex++
+                    else if (dragAccum > 90f && currentIndex > 0) currentIndex--
+                    dragAccum = 0f
+                  },
+                )
+              },
+        ) {
+          val art = artworkCache[artFile.absolutePath]
+          if (art != null) {
+            Image(
+              bitmap = art.asImageBitmap(),
+              contentDescription = artEntry.name,
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.fillMaxSize(),
+            )
+          } else {
+            Box(
+              contentAlignment = Alignment.Center,
+              modifier = Modifier.background(
+                Brush.linearGradient(
+                  listOf(
+                    MaterialTheme.colorScheme.primaryContainer,
+                    MaterialTheme.colorScheme.secondaryContainer,
+                  )
+                )
+              ),
+            ) {
+              Icon(
+                Icons.Outlined.MusicNote,
+                contentDescription = null,
+                modifier = Modifier.size(82.dp),
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
               )
-            },
-      ) {
-        val art = artwork
-        if (art != null) {
-          Image(bitmap = art.asImageBitmap(), contentDescription = entry.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        } else {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.MusicNote, contentDescription = null, modifier = Modifier.size(84.dp), tint = MaterialTheme.colorScheme.primary)
+            }
           }
         }
       }
-      Spacer(modifier = Modifier.height(24.dp))
-      Text(entry.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-      Text("${BrowserPreferences.formatBytes(entry.size)} • Track ${currentIndex + 1}/${effectivePlaylist.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-      Spacer(modifier = Modifier.height(24.dp))
+
+      Spacer(modifier = Modifier.height(18.dp))
+
+      // Live animated waveform visualizer seeded per track and synced to playback progress
+      val trackProgress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+      AudioWaveformVisualizer(
+        trackSeed = file.absolutePath.hashCode(),
+        isPlaying = isPlaying,
+        isMuted = isMuted,
+        progress = trackProgress,
+        modifier = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 4.dp).testTag("audio_waveform_visualizer"),
+      )
+
+      Spacer(modifier = Modifier.height(14.dp))
+
+      Crossfade(
+        targetState = entry to currentIndex,
+        animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing),
+        label = "audio_title_crossfade",
+      ) { (shownEntry, shownIdx) ->
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+          Text(
+            shownEntry.name,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+          )
+          Spacer(modifier = Modifier.height(4.dp))
+          Text(
+            buildString {
+              append("${BrowserPreferences.formatBytes(shownEntry.size)} • Track ${shownIdx + 1}/${effectivePlaylist.size}")
+              if (isCrossfading) append(" • Crossfading…")
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (isCrossfading) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
+      Spacer(modifier = Modifier.height(14.dp))
       Slider(
-        value = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+        value = trackProgress,
         onValueChange = {
           isSeeking = true
           positionMs = (it * durationMs).toLong()
@@ -1271,7 +1435,7 @@ fun InAppAudioPlayerOverlay(
         Text(formatDurationMs(positionMs), style = MaterialTheme.typography.labelSmall)
         Text(formatDurationMs(durationMs), style = MaterialTheme.typography.labelSmall)
       }
-      Spacer(modifier = Modifier.height(16.dp))
+      Spacer(modifier = Modifier.height(12.dp))
       Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(
           onClick = { if (currentIndex > 0) currentIndex-- else if (effectivePlaylist.isNotEmpty()) currentIndex = effectivePlaylist.lastIndex },
@@ -1299,7 +1463,12 @@ fun InAppAudioPlayerOverlay(
             },
         ) {
           Box(contentAlignment = Alignment.Center) {
-            Icon(if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, contentDescription = if (isPlaying) "Pause" else "Play", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(36.dp))
+            Icon(
+              if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+              contentDescription = if (isPlaying) "Pause" else "Play",
+              tint = MaterialTheme.colorScheme.onPrimary,
+              modifier = Modifier.size(36.dp),
+            )
           }
         }
         IconButton(onClick = { player?.let { val p = (it.currentPosition + 10_000).coerceAtMost(durationMs.toInt()); it.seekTo(p); positionMs = p.toLong() } }) {
@@ -1312,8 +1481,12 @@ fun InAppAudioPlayerOverlay(
           Icon(Icons.Outlined.SkipNext, contentDescription = "Next track", modifier = Modifier.size(32.dp))
         }
       }
-      Spacer(modifier = Modifier.height(16.dp))
-      Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+      Spacer(modifier = Modifier.height(12.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
         FilterChip(
           selected = shuffleEnabled,
           onClick = { shuffleEnabled = !shuffleEnabled },
@@ -1352,9 +1525,27 @@ fun InAppAudioPlayerOverlay(
           modifier = Modifier.heightIn(min = 48.dp).testTag("audio_repeat_button"),
         )
         FilterChip(
+          selected = crossfadeEnabled,
+          onClick = { crossfadeEnabled = !crossfadeEnabled },
+          leadingIcon = { Icon(Icons.Outlined.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp)) },
+          label = { Text(if (crossfadeEnabled) "Crossfade On" else "Crossfade Off") },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("audio_crossfade_button"),
+        )
+        FilterChip(
           selected = isMuted,
-          onClick = { isMuted = !isMuted; val v = if (isMuted) 0f else 1f; player?.setVolume(v, v) },
-          leadingIcon = { Icon(if (isMuted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp)) },
+          onClick = {
+            isMuted = !isMuted
+            val v = if (isMuted) 0f else 1f
+            runCatching { player?.setVolume(v, v) }
+            runCatching { fadingOutPlayer?.setVolume(0f, 0f) }
+          },
+          leadingIcon = {
+            Icon(
+              if (isMuted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
+              contentDescription = null,
+              modifier = Modifier.size(16.dp),
+            )
+          },
           label = { Text(if (isMuted) "Muted" else "Sound") },
           modifier = Modifier.heightIn(min = 48.dp),
         )
@@ -1387,14 +1578,17 @@ fun InAppAudioPlayerOverlay(
               Icon(Icons.Outlined.Close, contentDescription = "Close queue")
             }
           }
-          Spacer(modifier = Modifier.height(12.dp))
-          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Spacer(modifier = Modifier.height(10.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
             FilterChip(
               selected = shuffleEnabled,
               onClick = { shuffleEnabled = !shuffleEnabled },
               leadingIcon = { Icon(Icons.Outlined.Shuffle, contentDescription = null, modifier = Modifier.size(14.dp)) },
               label = { Text("Shuffle") },
-              modifier = Modifier.heightIn(min = 40.dp),
+              modifier = Modifier.heightIn(min = 48.dp),
             )
             FilterChip(
               selected = repeatMode != RepeatMode.OFF,
@@ -1407,10 +1601,17 @@ fun InAppAudioPlayerOverlay(
               },
               leadingIcon = { Icon(Icons.Outlined.Repeat, contentDescription = null, modifier = Modifier.size(14.dp)) },
               label = { Text(repeatMode.name) },
-              modifier = Modifier.heightIn(min = 40.dp),
+              modifier = Modifier.heightIn(min = 48.dp),
+            )
+            FilterChip(
+              selected = crossfadeEnabled,
+              onClick = { crossfadeEnabled = !crossfadeEnabled },
+              leadingIcon = { Icon(Icons.Outlined.GraphicEq, contentDescription = null, modifier = Modifier.size(14.dp)) },
+              label = { Text("Crossfade") },
+              modifier = Modifier.heightIn(min = 48.dp),
             )
           }
-          Spacer(modifier = Modifier.height(12.dp))
+          Spacer(modifier = Modifier.height(10.dp))
           HorizontalDivider()
           Spacer(modifier = Modifier.height(8.dp))
           LazyColumn(
@@ -1418,7 +1619,7 @@ fun InAppAudioPlayerOverlay(
             verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
             items(effectivePlaylist.size) { idx ->
-              val (itemEntry, itemFile) = effectivePlaylist[idx]
+              val (itemEntry, _) = effectivePlaylist[idx]
               val isCurrent = (idx == currentIndex)
               Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -1435,12 +1636,20 @@ fun InAppAudioPlayerOverlay(
                   modifier = Modifier.fillMaxWidth().padding(12.dp),
                   verticalAlignment = Alignment.CenterVertically,
                 ) {
-                  Icon(
-                    imageVector = if (isCurrent) Icons.Outlined.GraphicEq else Icons.Outlined.AudioFile,
-                    contentDescription = null,
-                    tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(24.dp),
-                  )
+                  if (isCurrent) {
+                    AnimatedMiniEqualizerBars(
+                      isPlaying = isPlaying && !isMuted,
+                      color = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.size(24.dp),
+                    )
+                  } else {
+                    Icon(
+                      imageVector = Icons.Outlined.AudioFile,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                      modifier = Modifier.size(24.dp),
+                    )
+                  }
                   Spacer(modifier = Modifier.width(12.dp))
                   Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -1459,7 +1668,7 @@ fun InAppAudioPlayerOverlay(
                   }
                   if (isCurrent) {
                     Text(
-                      "Playing",
+                      if (isPlaying) "Playing" else "Paused",
                       style = MaterialTheme.typography.labelSmall,
                       color = MaterialTheme.colorScheme.primary,
                       fontWeight = FontWeight.Bold,
@@ -1484,6 +1693,121 @@ fun InAppAudioPlayerOverlay(
       },
       dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") } },
     )
+  }
+}
+
+@Composable
+private fun AudioWaveformVisualizer(
+  trackSeed: Int,
+  isPlaying: Boolean,
+  isMuted: Boolean,
+  progress: Float,
+  modifier: Modifier = Modifier,
+) {
+  val barCount = 34
+  val primaryColor = MaterialTheme.colorScheme.primary
+  val tertiaryColor = MaterialTheme.colorScheme.tertiary
+  val idleTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+
+  // Deterministic track signature so each song exhibits a distinct waveform profile.
+  val baseAmplitudes = remember(trackSeed) {
+    val rng = java.util.Random(trackSeed.toLong())
+    FloatArray(barCount) { idx ->
+      val centerWeight = 1f - kotlin.math.abs((idx / (barCount - 1f)) - 0.5f) * 0.55f
+      ((0.28f + rng.nextFloat() * 0.68f) * centerWeight).coerceIn(0.18f, 0.96f)
+    }
+  }
+
+  val infinite = rememberInfiniteTransition(label = "audio_wave_anim")
+  val phase by infinite.animateFloat(
+    initialValue = 0f,
+    targetValue = (2.0 * kotlin.math.PI).toFloat(),
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 1600, easing = LinearEasing),
+      repeatMode = AnimRepeatMode.Restart,
+    ),
+    label = "audio_wave_phase",
+  )
+
+  val energy by animateFloatAsState(
+    targetValue = if (isPlaying && !isMuted) 1f else if (isPlaying) 0.35f else 0.14f,
+    animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+    label = "audio_wave_energy",
+  )
+
+  Canvas(modifier = modifier) {
+    val slotW = size.width / barCount
+    val barW = (slotW * 0.56f).coerceAtLeast(3f)
+    val midY = size.height / 2f
+    val maxH = size.height * 0.92f
+    val minH = size.height * 0.12f
+
+    for (i in 0 until barCount) {
+      val x = i * slotW + (slotW - barW) / 2f
+      val barPos = i.toFloat() / (barCount - 1).coerceAtLeast(1)
+      val waveMod =
+        if (isPlaying) {
+          val w1 = kotlin.math.sin(phase * 1.0f + i * 0.52f)
+          val w2 = kotlin.math.sin(phase * 2.0f - i * 0.37f) * 0.45f
+          (0.62f + (w1 + w2) * 0.28f).coerceIn(0.28f, 1.15f)
+        } else {
+          0.55f
+        }
+      val amp = (baseAmplitudes[i] * waveMod * energy).coerceIn(0f, 1f)
+      val barH = (minH + (maxH - minH) * amp).coerceAtMost(maxH)
+      val isPlayed = barPos <= progress
+      val barColor =
+        if (isPlayed) {
+          Brush.verticalGradient(listOf(primaryColor, tertiaryColor))
+        } else {
+          Brush.verticalGradient(listOf(idleTrackColor, idleTrackColor))
+        }
+      drawRoundRect(
+        brush = barColor,
+        topLeft = Offset(x, midY - barH / 2f),
+        size = Size(barW, barH),
+        cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+      )
+    }
+  }
+}
+
+@Composable
+private fun AnimatedMiniEqualizerBars(
+  isPlaying: Boolean,
+  color: Color,
+  modifier: Modifier = Modifier,
+) {
+  val infinite = rememberInfiniteTransition(label = "queue_eq_anim")
+  val t by infinite.animateFloat(
+    initialValue = 0f,
+    targetValue = (2.0 * kotlin.math.PI).toFloat(),
+    animationSpec = infiniteRepeatable(
+      animation = tween(durationMillis = 900, easing = LinearEasing),
+      repeatMode = AnimRepeatMode.Restart,
+    ),
+    label = "queue_eq_phase",
+  )
+
+  Canvas(modifier = modifier) {
+    val barCount = 4
+    val gap = size.width * 0.1f
+    val barW = (size.width - gap * (barCount - 1)) / barCount
+    for (i in 0 until barCount) {
+      val fraction =
+        if (isPlaying) {
+          0.28f + 0.65f * ((kotlin.math.sin(t + i * 1.15f) + 1f) / 2f)
+        } else {
+          0.22f
+        }
+      val h = (size.height * fraction).coerceAtLeast(barW)
+      drawRoundRect(
+        color = color,
+        topLeft = Offset(i * (barW + gap), size.height - h),
+        size = Size(barW, h),
+        cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+      )
+    }
   }
 }
 

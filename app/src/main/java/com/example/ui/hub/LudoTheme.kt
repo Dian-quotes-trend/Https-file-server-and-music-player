@@ -60,7 +60,7 @@ data class LudoThemeTokens(
   val diceReducedMotionDurationMs: Long = com.example.lanfilebox.hub.LudoDiceSpec.REDUCED_MOTION_DURATION_MS,
   val diceRollStepMs: Long = 100L,
   val diceRollSteps: Int = com.example.lanfilebox.hub.LudoDiceSpec.TUMBLE_FRAMES,
-  val tokenStepBaseMs: Long = 170L,
+  val tokenStepBaseMs: Long = 120L,
   val legalPulseMs: Int = 700,
 ) {
   fun playerColor(color: LudoColor): Color =

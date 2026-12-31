@@ -6,6 +6,7 @@ import com.example.lanfilebox.hub.LudoControllerType
 import com.example.lanfilebox.hub.LudoDifficulty
 import com.example.lanfilebox.hub.LudoEngine
 import com.example.lanfilebox.hub.LudoGameState
+import com.example.lanfilebox.hub.LudoPace
 import com.example.lanfilebox.hub.LudoPhase
 import com.example.lanfilebox.hub.LudoPlayerSetup
 import com.example.lanfilebox.hub.LudoPosition
@@ -311,6 +312,26 @@ class LudoEngineAndAiTest {
     assertTrue(homePause in pacer.CAPTURE_OR_HOME_MIN_MS..pacer.CAPTURE_OR_HOME_MAX_MS)
     val finishPause = pacer.postMovePauseMs(wasCapture = false, enteredHomeLane = false, finishedToken = true, random = Random(4))
     assertTrue(finishPause in pacer.FINISH_MIN_MS..pacer.FINISH_MAX_MS)
+  }
+
+  @Test
+  fun ludoPace_ordersPresetsAndScalesTurnPacerDelays() {
+    assertEquals(LudoPace.SLOW, LudoPace.fromId("slow"))
+    assertEquals(LudoPace.NORMAL, LudoPace.fromId("NORMAL"))
+    assertEquals(LudoPace.FAST, LudoPace.fromId("fast"))
+    assertEquals(LudoPace.NORMAL, LudoPace.fromId("unknown"))
+
+    assertTrue(LudoPace.SLOW.tokenStepMs > LudoPace.NORMAL.tokenStepMs)
+    assertTrue(LudoPace.NORMAL.tokenStepMs > LudoPace.FAST.tokenStepMs)
+    assertTrue(LudoPace.SLOW.captureReturnMs > LudoPace.NORMAL.captureReturnMs)
+    assertTrue(LudoPace.NORMAL.captureReturnMs > LudoPace.FAST.captureReturnMs)
+
+    val pacer = com.example.lanfilebox.hub.LudoTurnPacer
+    val slowDelay = pacer.rollDecisionDelayMs(reducedMotion = false, random = Random(7), pace = LudoPace.SLOW)
+    val normalDelay = pacer.rollDecisionDelayMs(reducedMotion = false, random = Random(7), pace = LudoPace.NORMAL)
+    val fastDelay = pacer.rollDecisionDelayMs(reducedMotion = false, random = Random(7), pace = LudoPace.FAST)
+    assertTrue("Slow delay ($slowDelay) must exceed Normal ($normalDelay)", slowDelay > normalDelay)
+    assertTrue("Fast delay ($fastDelay) must be shorter than Normal ($normalDelay)", fastDelay < normalDelay)
   }
 
   @Test

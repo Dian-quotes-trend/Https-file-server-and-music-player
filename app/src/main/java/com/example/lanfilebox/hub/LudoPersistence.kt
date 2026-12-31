@@ -18,6 +18,7 @@ object LudoPersistence {
   private const val PREFS_NAME = "lan_filebox_ludo_prefs"
   private const val KEY_SAVED_STATE = "ludo_saved_state_json"
   private const val KEY_SOUND_ENABLED = "ludo_sound_enabled"
+  private const val KEY_GAME_PACE = "ludo_game_pace"
 
   private fun prefs(context: Context) =
     context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -27,6 +28,13 @@ object LudoPersistence {
 
   fun setSoundEnabled(context: Context, enabled: Boolean) {
     prefs(context).edit().putBoolean(KEY_SOUND_ENABLED, enabled).apply()
+  }
+
+  fun getPace(context: Context): LudoPace =
+    LudoPace.fromId(prefs(context).getString(KEY_GAME_PACE, LudoPace.NORMAL.id))
+
+  fun setPace(context: Context, pace: LudoPace) {
+    prefs(context).edit().putString(KEY_GAME_PACE, pace.id).apply()
   }
 
   fun saveState(context: Context, state: LudoGameState) {

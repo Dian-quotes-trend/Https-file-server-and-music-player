@@ -917,8 +917,11 @@ fun HubFsiRulesDialog(
   pauseReason: FsiScheduler.PauseReason,
   onSaveQuietHours: (enabled: Boolean, startH: Int, startM: Int, endH: Int, endM: Int) -> Unit,
   onSaveBatteryPause: (enabled: Boolean, thresholdPercent: Int) -> Unit,
+  onSaveAlarmAndSnooze: ((alarmEnabled: Boolean, snoozeEnabled: Boolean) -> Unit)? = null,
   onDismiss: () -> Unit,
 ) {
+  var alarmEnabled by remember(rules) { mutableStateOf(rules.intervalMinutes > FsiScheduler.INTERVAL_OFF) }
+  var snoozeEnabled by remember(rules) { mutableStateOf(rules.snoozeEnabled) }
   var quietEnabled by remember(rules) { mutableStateOf(rules.quietHoursEnabled) }
   var startHour by remember(rules) { mutableIntStateOf(rules.quietStartHour) }
   var startMin by remember(rules) { mutableIntStateOf(rules.quietStartMinute) }
@@ -984,6 +987,71 @@ fun HubFsiRulesDialog(
               contentDescription = stringResource(R.string.cd_hub_close),
               tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+          }
+        }
+
+        // Alarm & Snooze Master Controls
+        if (onSaveAlarmAndSnooze != null) {
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(14.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = stringResource(R.string.label_fsi_alarm_enabled),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  Text(
+                    text = stringResource(R.string.desc_fsi_alarm_enabled),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Switch(
+                  checked = alarmEnabled,
+                  onCheckedChange = { alarmEnabled = it },
+                  modifier = Modifier.testTag("hub_rules_alarm_switch"),
+                )
+              }
+              HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = stringResource(R.string.label_fsi_snooze_enabled),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                  Text(
+                    text = stringResource(R.string.desc_fsi_snooze_enabled),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                }
+                Switch(
+                  checked = snoozeEnabled,
+                  onCheckedChange = { snoozeEnabled = it },
+                  modifier = Modifier.testTag("hub_rules_snooze_switch"),
+                )
+              }
+            }
           }
         }
 
@@ -1162,6 +1230,7 @@ fun HubFsiRulesDialog(
           }
           Button(
             onClick = {
+              onSaveAlarmAndSnooze?.invoke(alarmEnabled, snoozeEnabled)
               onSaveQuietHours(quietEnabled, startHour, startMin, endHour, endMin)
               onSaveBatteryPause(batteryEnabled, batteryThreshold)
               onDismiss()

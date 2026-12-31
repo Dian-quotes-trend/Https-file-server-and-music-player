@@ -393,7 +393,12 @@ class HttpFileServerService : Service() {
         }
       }
       ACTION_SNOOZE_HUB_10M -> {
-        FsiScheduler.snoozeForMinutes(applicationContext, 10)
+        if (FsiScheduler.isSnoozeEnabled(applicationContext)) {
+          FsiScheduler.snoozeForMinutes(applicationContext, 10)
+        } else {
+          FsiScheduler.clearSnooze(applicationContext)
+          FsiScheduler.dismissCurrent(applicationContext)
+        }
         if (engine?.isActive() == true) {
           updateNotification(currentNotifText)
         }
@@ -3148,9 +3153,10 @@ class HttpFileServerService : Service() {
       )
 
     val nowMs = System.currentTimeMillis()
+    val snoozeEnabled = FsiScheduler.isSnoozeEnabled(applicationContext)
     val snoozedUntil = FsiScheduler.getSnoozedUntilMs(applicationContext)
     val snoozeNote =
-      if (snoozedUntil > nowMs) {
+      if (snoozeEnabled && snoozedUntil > nowMs) {
         val remMin = ((snoozedUntil - nowMs) + 59_999L) / 60_000L
         " • Snoozed ${remMin}m"
       } else {
@@ -3159,24 +3165,28 @@ class HttpFileServerService : Service() {
     val shakeNote = if (shakeEnabled) "Shake ON" else "Shake OFF"
     val fullStatusLine = "$contentText • $shakeNote$snoozeNote"
 
-    return NotificationCompat.Builder(this, CHANNEL_ID)
-      .setSmallIcon(R.drawable.ic_launcher_foreground)
-      .setContentTitle(getString(R.string.app_name))
-      .setContentText(fullStatusLine)
-      .setStyle(NotificationCompat.BigTextStyle().bigText(fullStatusLine))
-      .setOngoing(true)
-      .setOnlyAlertOnce(true)
-      .setContentIntent(openPendingIntent)
-      .addAction(0, getString(R.string.notif_action_open_hub), hubPendingIntent)
-      .addAction(
-        0,
-        getString(
-          if (shakeEnabled) R.string.notif_action_pause_shake
-          else R.string.notif_action_resume_shake
-        ),
-        toggleShakePendingIntent,
-      )
-      .addAction(0, getString(R.string.notif_action_snooze_10m), snoozePendingIntent)
+    val builder =
+      NotificationCompat.Builder(this, CHANNEL_ID)
+        .setSmallIcon(R.drawable.ic_launcher_foreground)
+        .setContentTitle(getString(R.string.app_name))
+        .setContentText(fullStatusLine)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(fullStatusLine))
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setContentIntent(openPendingIntent)
+        .addAction(0, getString(R.string.notif_action_open_hub), hubPendingIntent)
+        .addAction(
+          0,
+          getString(
+            if (shakeEnabled) R.string.notif_action_pause_shake
+            else R.string.notif_action_resume_shake
+          ),
+          toggleShakePendingIntent,
+        )
+    if (snoozeEnabled) {
+      builder.addAction(0, getString(R.string.notif_action_snooze_10m), snoozePendingIntent)
+    }
+    return builder
       .addAction(
         android.R.drawable.ic_media_pause,
         getString(R.string.action_stop_server),

@@ -28,6 +28,8 @@ object FsiScheduler {
   private const val TAG = "FsiScheduler"
   private const val PREFS_NAME = "lan_filebox_prefs"
   private const val KEY_INTERVAL_MINUTES = "fsi_interval_minutes"
+  private const val KEY_LAST_ACTIVE_INTERVAL_MINUTES = "fsi_last_active_interval_minutes"
+  private const val KEY_SNOOZE_ENABLED = "fsi_snooze_enabled"
   private const val KEY_NEXT_TRIGGER_MS = "fsi_next_trigger_ms"
   private const val KEY_SNOOZED_UNTIL_MS = "fsi_snoozed_until_ms"
 
@@ -83,6 +85,7 @@ object FsiScheduler {
 
   data class FsiRules(
     val intervalMinutes: Int = DEFAULT_INTERVAL_MINUTES,
+    val snoozeEnabled: Boolean = true,
     val quietHoursEnabled: Boolean = false,
     val quietStartHour: Int = DEFAULT_QUIET_START_HOUR,
     val quietStartMinute: Int = DEFAULT_QUIET_START_MIN,
@@ -111,6 +114,7 @@ object FsiScheduler {
       else DEFAULT_BATTERY_PAUSE_THRESHOLD
     return FsiRules(
       intervalMinutes = getIntervalMinutes(context),
+      snoozeEnabled = isSnoozeEnabled(context),
       quietHoursEnabled = p.getBoolean(KEY_QUIET_HOURS_ENABLED, false),
       quietStartHour = p.getInt(KEY_QUIET_START_HOUR, DEFAULT_QUIET_START_HOUR).coerceIn(0, 23),
       quietStartMinute = p.getInt(KEY_QUIET_START_MIN, DEFAULT_QUIET_START_MIN).coerceIn(0, 59),
@@ -119,6 +123,38 @@ object FsiScheduler {
       batteryPauseEnabled = p.getBoolean(KEY_BATTERY_PAUSE_ENABLED, true),
       batteryPauseThresholdPercent = threshold,
     )
+  }
+
+  fun isAlarmEnabled(context: Context): Boolean = getIntervalMinutes(context) > INTERVAL_OFF
+
+  fun setAlarmEnabled(context: Context, enabled: Boolean): Long {
+    return if (!enabled) {
+      setIntervalMinutes(context, INTERVAL_OFF)
+    } else {
+      val saved = prefs(context).getInt(KEY_LAST_ACTIVE_INTERVAL_MINUTES, DEFAULT_INTERVAL_MINUTES)
+      val restore = if (saved > INTERVAL_OFF && saved in VALID_INTERVALS_MINUTES) saved else DEFAULT_INTERVAL_MINUTES
+      setIntervalMinutes(context, restore)
+    }
+  }
+
+  fun isSnoozeEnabled(context: Context): Boolean =
+    prefs(context).getBoolean(KEY_SNOOZE_ENABLED, true)
+
+  fun setSnoozeEnabled(context: Context, enabled: Boolean) {
+    prefs(context).edit().putBoolean(KEY_SNOOZE_ENABLED, enabled).apply()
+    if (!enabled) {
+      clearSnooze(context)
+    }
+  }
+
+  /**
+   * Turns off both scheduled alarm reminders and snooze so the Hub is launched
+   * strictly on-demand via outgoing calls, dialer code, floating bar, or shortcuts.
+   */
+  fun disableAlarmAndSnooze(context: Context) {
+    setAlarmEnabled(context, false)
+    setSnoozeEnabled(context, false)
+    cancelAll(context)
   }
 
   fun setQuietHours(
@@ -229,9 +265,14 @@ object FsiScheduler {
    */
   fun setIntervalMinutes(context: Context, minutes: Int): Long {
     val normalized = if (minutes in VALID_INTERVALS_MINUTES) minutes else DEFAULT_INTERVAL_MINUTES
-    prefs(context).edit().putInt(KEY_INTERVAL_MINUTES, normalized).apply()
+    val editor = prefs(context).edit().putInt(KEY_INTERVAL_MINUTES, normalized)
+    if (normalized > INTERVAL_OFF) {
+      editor.putInt(KEY_LAST_ACTIVE_INTERVAL_MINUTES, normalized)
+    }
+    editor.apply()
     return if (normalized == INTERVAL_OFF) {
       cancelAlarmOnly(context)
+      dismissCurrent(context)
       0L
     } else {
       scheduleNext(context, intervalMinutesOverride = normalized)
@@ -377,6 +418,7 @@ object FsiScheduler {
   }
 
   fun isSnoozed(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+    if (!isSnoozeEnabled(context)) return false
     return getSnoozedUntilMs(context) > nowMs
   }
 
@@ -386,6 +428,10 @@ object FsiScheduler {
     nowMs: Long = System.currentTimeMillis(),
   ): Long {
     dismissCurrent(context)
+    if (!isSnoozeEnabled(context)) {
+      clearSnooze(context)
+      return 0L
+    }
     val safeMin = minutes.coerceAtLeast(1)
     val untilMs = nowMs + safeMin * 60_000L
     prefs(context).edit().putLong(KEY_SNOOZED_UNTIL_MS, untilMs).apply()
@@ -400,9 +446,14 @@ object FsiScheduler {
    * Dismisses the active notification and reschedules the next reminder using the
    * user's persisted interval. Also sets a snooze deadline matching that interval
    * (capped to 10m if interval is off) so wake-on-lock respects the snooze.
+   * No-ops cleanly (dismiss only) when Snooze is configured to Off.
    */
   fun snooze(context: Context, nowMs: Long = System.currentTimeMillis()): Long {
     dismissCurrent(context)
+    if (!isSnoozeEnabled(context)) {
+      clearSnooze(context)
+      return 0L
+    }
     val interval = getIntervalMinutes(context)
     return if (interval > INTERVAL_OFF) {
       val nextTrigger = scheduleNext(context, intervalMinutesOverride = interval, nowMs = nowMs)
@@ -529,11 +580,17 @@ object FsiScheduler {
     assumeForeground: Boolean = false,
     forceImmediate: Boolean = false,
     isFromAlarm: Boolean = false,
+    isExplicitUserTrigger: Boolean = false,
   ) {
     val appCtx = context.applicationContext
     val nowElapsed = SystemClock.elapsedRealtime()
-    if (isHubVisible) return
-    if (!forceImmediate && lastHubTriggerElapsedMs > 0L && nowElapsed - lastHubTriggerElapsedMs < DUPLICATE_LAUNCH_WINDOW_MS) {
+    if (isHubVisible && !isExplicitUserTrigger) return
+    if (
+      !forceImmediate &&
+        !isExplicitUserTrigger &&
+        lastHubTriggerElapsedMs > 0L &&
+        nowElapsed - lastHubTriggerElapsedMs < DUPLICATE_LAUNCH_WINDOW_MS
+    ) {
       return
     }
     lastHubTriggerElapsedMs = nowElapsed
@@ -542,21 +599,35 @@ object FsiScheduler {
     val locked = isDeviceLocked(appCtx)
     val overlayAllowed = canDrawOverlays(appCtx)
 
-    if (isFromAlarm || forceImmediate) {
+    if (isFromAlarm || forceImmediate || isExplicitUserTrigger) {
       wakeScreenBriefly(appCtx)
     }
 
     val launchIntent =
       Intent(appCtx, ServerHubActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-        putExtra(EXTRA_FROM_FSI, isFromAlarm)
+        putExtra(EXTRA_FROM_FSI, isFromAlarm || (isExplicitUserTrigger && locked))
       }
 
     // Foreground or unlocked cross-app launch with overlay permission: start immediately.
-    if (!preferNotificationOnly && !locked && (inForeground || overlayAllowed)) {
+    if (!preferNotificationOnly && !locked && (inForeground || overlayAllowed || isExplicitUserTrigger)) {
       val started = runCatching { appCtx.startActivity(launchIntent) }.isSuccess
       if (started) return
       showHubNotification(appCtx, isFromAlarm = isFromAlarm)
+      return
+    }
+
+    // Explicit user trigger while locked (outgoing call, dialer code, floating bar, shortcut):
+    // attempt direct start immediately (works with showWhenLocked/turnScreenOn & telecom/BAL exemptions)
+    // and post a fallback FSI notification only when overlay is unavailable so lock-screen launch is reliable.
+    if (isExplicitUserTrigger && !preferNotificationOnly) {
+      if (locked && !overlayAllowed) {
+        showHubNotification(appCtx, isFromAlarm = true)
+      }
+      val started = runCatching { appCtx.startActivity(launchIntent) }.isSuccess
+      if (!started && !(locked && !overlayAllowed)) {
+        showHubNotification(appCtx, isFromAlarm = true)
+      }
       return
     }
 
@@ -687,7 +758,7 @@ object FsiScheduler {
         .setContentIntent(openPendingIntent)
         .addAction(0, appCtx.getString(R.string.fsi_hub_dismiss), dismissPendingIntent)
 
-    if (getIntervalMinutes(appCtx) > INTERVAL_OFF) {
+    if (isSnoozeEnabled(appCtx) && getIntervalMinutes(appCtx) > INTERVAL_OFF) {
       builder.addAction(0, appCtx.getString(R.string.fsi_hub_snooze), snoozePendingIntent)
     }
 

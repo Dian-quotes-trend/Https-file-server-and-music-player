@@ -930,6 +930,8 @@ private fun LudoPlayerCard(
 @Composable
 fun LudoSetupPanel(
   soundEnabled: Boolean,
+  gamePace: com.example.lanfilebox.hub.LudoPace = com.example.lanfilebox.hub.LudoPace.NORMAL,
+  onSelectPace: (com.example.lanfilebox.hub.LudoPace) -> Unit = {},
   onToggleSound: (Boolean) -> Unit,
   onStartGame: (Int, List<LudoPlayerSetup>, LudoDifficulty) -> Unit,
   onBackToGames: () -> Unit,
@@ -1160,6 +1162,12 @@ fun LudoSetupPanel(
         )
       }
     }
+
+    LudoPaceSelectorCard(
+      selectedPace = gamePace,
+      onSelectPace = onSelectPace,
+      testTagPrefix = "ludo_setup_pace",
+    )
 
     Surface(
       shape = RoundedCornerShape(tokens.radiusMd),

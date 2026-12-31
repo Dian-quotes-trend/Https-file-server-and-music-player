@@ -3,6 +3,48 @@ package com.example.lanfilebox.hub
 import kotlin.random.Random
 
 /**
+ * User-selectable Ludo token movement and turn pacing preset.
+ */
+enum class LudoPace(
+  val id: String,
+  val label: String,
+  val description: String,
+  val tokenStepMs: Long,
+  val captureReturnMs: Long,
+  val aiDelayScale: Float,
+) {
+  SLOW(
+    id = "slow",
+    label = "Slow",
+    description = "Relaxed movement with calm computer turns.",
+    tokenStepMs = 190L,
+    captureReturnMs = 340L,
+    aiDelayScale = 1.3f,
+  ),
+  NORMAL(
+    id = "normal",
+    label = "Normal",
+    description = "Balanced pace for smooth everyday play.",
+    tokenStepMs = 120L,
+    captureReturnMs = 220L,
+    aiDelayScale = 1.0f,
+  ),
+  FAST(
+    id = "fast",
+    label = "Fast",
+    description = "Brisk hops and quicker computer turns.",
+    tokenStepMs = 75L,
+    captureReturnMs = 140L,
+    aiDelayScale = 0.55f,
+  );
+
+  companion object {
+    fun fromId(id: String?): LudoPace =
+      entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: NORMAL
+  }
+}
+
+/**
  * Human-like bounded randomized decision-pacing policy for computer Ludo turns.
  * Accepts an injectable [Random] source so tests can verify determinism and bounds.
  */
@@ -23,19 +65,30 @@ object LudoTurnPacer {
     return random.nextLong(minMs, maxMs + 1L)
   }
 
+  private fun scaleMs(rawMs: Long, pace: LudoPace): Long =
+    (rawMs * pace.aiDelayScale).toLong().coerceAtLeast(180L)
+
   fun rollDecisionDelayMs(
     reducedMotion: Boolean = false,
     random: Random = Random.Default,
-  ): Long =
-    if (reducedMotion) sampleRange(REDUCED_MOTION_MIN_MS, REDUCED_MOTION_MAX_MS, random)
-    else sampleRange(ROLL_MIN_MS, ROLL_MAX_MS, random)
+    pace: LudoPace = LudoPace.NORMAL,
+  ): Long {
+    val base =
+      if (reducedMotion) sampleRange(REDUCED_MOTION_MIN_MS, REDUCED_MOTION_MAX_MS, random)
+      else sampleRange(ROLL_MIN_MS, ROLL_MAX_MS, random)
+    return if (pace == LudoPace.NORMAL) base else scaleMs(base, pace)
+  }
 
   fun tokenSelectionDelayMs(
     reducedMotion: Boolean = false,
     random: Random = Random.Default,
-  ): Long =
-    if (reducedMotion) sampleRange(REDUCED_MOTION_MIN_MS, REDUCED_MOTION_MAX_MS, random)
-    else sampleRange(SELECT_MIN_MS, SELECT_MAX_MS, random)
+    pace: LudoPace = LudoPace.NORMAL,
+  ): Long {
+    val base =
+      if (reducedMotion) sampleRange(REDUCED_MOTION_MIN_MS, REDUCED_MOTION_MAX_MS, random)
+      else sampleRange(SELECT_MIN_MS, SELECT_MAX_MS, random)
+    return if (pace == LudoPace.NORMAL) base else scaleMs(base, pace)
+  }
 
   fun postMovePauseMs(
     wasCapture: Boolean,
@@ -43,16 +96,20 @@ object LudoTurnPacer {
     finishedToken: Boolean,
     reducedMotion: Boolean = false,
     random: Random = Random.Default,
-  ): Long =
-    when {
-      finishedToken ->
-        if (reducedMotion) sampleRange(250L, 450L, random)
-        else sampleRange(FINISH_MIN_MS, FINISH_MAX_MS, random)
-      wasCapture || enteredHomeLane ->
-        if (reducedMotion) sampleRange(200L, 380L, random)
-        else sampleRange(CAPTURE_OR_HOME_MIN_MS, CAPTURE_OR_HOME_MAX_MS, random)
-      else -> 0L
-    }
+    pace: LudoPace = LudoPace.NORMAL,
+  ): Long {
+    val base =
+      when {
+        finishedToken ->
+          if (reducedMotion) sampleRange(250L, 450L, random)
+          else sampleRange(FINISH_MIN_MS, FINISH_MAX_MS, random)
+        wasCapture || enteredHomeLane ->
+          if (reducedMotion) sampleRange(200L, 380L, random)
+          else sampleRange(CAPTURE_OR_HOME_MIN_MS, CAPTURE_OR_HOME_MAX_MS, random)
+        else -> 0L
+      }
+    return if (base == 0L || pace == LudoPace.NORMAL) base else scaleMs(base, pace)
+  }
 }
 
 /**

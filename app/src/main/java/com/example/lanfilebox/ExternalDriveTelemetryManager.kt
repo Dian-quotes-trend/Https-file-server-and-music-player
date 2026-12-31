@@ -23,6 +23,31 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class DriveHealthLevel { HEALTHY, WARNING, CRITICAL }
+
+data class DriveHealthAssessment(
+  val level: DriveHealthLevel,
+  val headline: String,
+  val alerts: List<String> = emptyList(),
+)
+
+data class DriveBenchmarkRecord(
+  val readMBps: Double? = null,
+  val writeMBps: Double? = null,
+  val testBytes: Long = 0L,
+  val measuredAtMs: Long = 0L,
+  val note: String = "",
+  val tempC: Float? = null,
+) {
+  fun formattedRead(): String =
+    readMBps?.let { String.format(Locale.US, "%.1f MB/s", it) } ?: "—"
+
+  fun formattedWrite(): String =
+    writeMBps?.let { String.format(Locale.US, "%.1f MB/s", it) } ?: "—"
+}
 
 data class DriveTemperatureReading(
   val tempC: Float?,
@@ -68,13 +93,208 @@ object ExternalDriveTelemetryManager {
   private const val READ_ONLY_SAMPLE_CAP_BYTES = 8L * 1024L * 1024L
   private const val MIN_READ_ONLY_SAMPLE_BYTES = 64L * 1024L
   private const val IO_CHUNK_BYTES = 64 * 1024
+  private const val PREFS_NAME = "lan_filebox_drive_telemetry"
+  private const val KEY_HISTORY_JSON = "drive_benchmark_history_v1"
+  private const val MAX_HISTORY_PER_VOLUME = 10
 
   private val volumeMutexes = ConcurrentHashMap<String, Mutex>()
+  private val loadLock = Any()
+  @Volatile private var historyLoaded = false
+
   private val _benchmarks = MutableStateFlow<Map<String, DriveBenchmarkResult>>(emptyMap())
   val benchmarks: StateFlow<Map<String, DriveBenchmarkResult>> = _benchmarks.asStateFlow()
 
+  private val _benchmarkHistory = MutableStateFlow<Map<String, List<DriveBenchmarkRecord>>>(emptyMap())
+  val benchmarkHistory: StateFlow<Map<String, List<DriveBenchmarkRecord>>> = _benchmarkHistory.asStateFlow()
+
   private val _temperatures = MutableStateFlow<Map<String, DriveTemperatureReading>>(emptyMap())
   val temperatures: StateFlow<Map<String, DriveTemperatureReading>> = _temperatures.asStateFlow()
+
+  fun ensureLoaded(context: Context) {
+    if (historyLoaded) return
+    synchronized(loadLock) {
+      if (historyLoaded) return
+      val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+      val raw = prefs.getString(KEY_HISTORY_JSON, null)
+      if (!raw.isNullOrBlank()) {
+        val parsed = deserializeHistory(raw)
+        if (parsed.isNotEmpty()) {
+          _benchmarkHistory.value = parsed
+          _benchmarks.update { existing ->
+            val merged = existing.toMutableMap()
+            parsed.forEach { (volId, list) ->
+              if (!merged.containsKey(volId) && list.isNotEmpty()) {
+                val latest = list.first()
+                merged[volId] =
+                  DriveBenchmarkResult(
+                    volumeId = volId,
+                    readMBps = latest.readMBps,
+                    writeMBps = latest.writeMBps,
+                    testBytes = latest.testBytes,
+                    measuredAtMs = latest.measuredAtMs,
+                    note = latest.note,
+                  )
+              }
+            }
+            merged
+          }
+        }
+      }
+      historyLoaded = true
+    }
+  }
+
+  fun clearHistory(context: Context, volumeId: String) {
+    ensureLoaded(context)
+    val updated = _benchmarkHistory.value - volumeId
+    _benchmarkHistory.value = updated
+    persistHistory(context, updated)
+  }
+
+  private fun appendHistory(context: Context, result: DriveBenchmarkResult, tempC: Float?) {
+    if (result.error != null || (result.readMBps == null && result.writeMBps == null)) return
+    ensureLoaded(context)
+    val record =
+      DriveBenchmarkRecord(
+        readMBps = result.readMBps,
+        writeMBps = result.writeMBps,
+        testBytes = result.testBytes,
+        measuredAtMs = if (result.measuredAtMs > 0L) result.measuredAtMs else System.currentTimeMillis(),
+        note = result.note,
+        tempC = tempC,
+      )
+    val currentList = _benchmarkHistory.value[result.volumeId].orEmpty()
+    val nextList = (listOf(record) + currentList).take(MAX_HISTORY_PER_VOLUME)
+    val updated = _benchmarkHistory.value + (result.volumeId to nextList)
+    _benchmarkHistory.value = updated
+    persistHistory(context, updated)
+  }
+
+  private fun persistHistory(context: Context, map: Map<String, List<DriveBenchmarkRecord>>) {
+    runCatching {
+      val root = JSONObject()
+      map.forEach { (volId, records) ->
+        val arr = JSONArray()
+        records.forEach { r ->
+          val obj = JSONObject()
+          if (r.readMBps != null) obj.put("r", r.readMBps)
+          if (r.writeMBps != null) obj.put("w", r.writeMBps)
+          obj.put("b", r.testBytes)
+          obj.put("t", r.measuredAtMs)
+          obj.put("n", r.note)
+          if (r.tempC != null) obj.put("c", r.tempC.toDouble())
+          arr.put(obj)
+        }
+        root.put(volId, arr)
+      }
+      context.applicationContext
+        .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(KEY_HISTORY_JSON, root.toString())
+        .apply()
+    }
+  }
+
+  internal fun deserializeHistory(rawJson: String): Map<String, List<DriveBenchmarkRecord>> =
+    runCatching {
+      val root = JSONObject(rawJson)
+      val out = linkedMapOf<String, List<DriveBenchmarkRecord>>()
+      val keys = root.keys()
+      while (keys.hasNext()) {
+        val volId = keys.next()
+        val arr = root.optJSONArray(volId) ?: continue
+        val list = mutableListOf<DriveBenchmarkRecord>()
+        for (i in 0 until arr.length()) {
+          val obj = arr.optJSONObject(i) ?: continue
+          val read = if (obj.has("r") && !obj.isNull("r")) obj.optDouble("r").takeIf { !it.isNaN() && it >= 0.0 } else null
+          val write = if (obj.has("w") && !obj.isNull("w")) obj.optDouble("w").takeIf { !it.isNaN() && it >= 0.0 } else null
+          val temp = if (obj.has("c") && !obj.isNull("c")) obj.optDouble("c").toFloat().takeIf { !it.isNaN() } else null
+          list +=
+            DriveBenchmarkRecord(
+              readMBps = read,
+              writeMBps = write,
+              testBytes = obj.optLong("b", 0L),
+              measuredAtMs = obj.optLong("t", 0L),
+              note = obj.optString("n", ""),
+              tempC = temp,
+            )
+        }
+        if (list.isNotEmpty()) out[volId] = list.take(MAX_HISTORY_PER_VOLUME)
+      }
+      out
+    }.getOrDefault(emptyMap())
+
+  fun computeTrendDeltaPercent(current: Double?, previous: Double?): Int? {
+    if (current == null || previous == null || previous <= 0.05) return null
+    val pct = (((current - previous) / previous) * 100.0).toInt()
+    return pct.coerceIn(-99, 999)
+  }
+
+  fun evaluateDriveHealth(
+    volume: StorageVolumeInfo,
+    temperature: DriveTemperatureReading?,
+    benchmark: DriveBenchmarkResult?,
+    history: List<DriveBenchmarkRecord>,
+  ): DriveHealthAssessment {
+    val alerts = mutableListOf<String>()
+    var level = DriveHealthLevel.HEALTHY
+
+    fun elevate(next: DriveHealthLevel, message: String) {
+      alerts += message
+      if (next.ordinal > level.ordinal) level = next
+    }
+
+    // 1. Thermal checks
+    val tempC = temperature?.tempC
+    val thermalState = temperature?.thermalState?.lowercase(Locale.US).orEmpty()
+    when {
+      tempC != null && tempC >= 45f ->
+        elevate(DriveHealthLevel.CRITICAL, String.format(Locale.US, "High temp (%.1f °C) — let drive cool before heavy writes", tempC))
+      thermalState.contains("critical") || thermalState.contains("emergency") || thermalState.contains("shutdown") ->
+        elevate(DriveHealthLevel.CRITICAL, "System thermal status is $thermalState")
+      tempC != null && tempC >= 39f ->
+        elevate(DriveHealthLevel.WARNING, String.format(Locale.US, "Drive is warm (%.1f °C)", tempC))
+      thermalState.contains("severe") || thermalState.contains("hot") ->
+        elevate(DriveHealthLevel.WARNING, "Elevated thermal status ($thermalState)")
+    }
+
+    // 2. Free storage space checks
+    if (volume.totalBytes > 0L) {
+      when {
+        volume.freePercent <= 5 ->
+          elevate(DriveHealthLevel.CRITICAL, "Critically low space (${volume.freePercent}% free)")
+        volume.freePercent <= 15 ->
+          elevate(DriveHealthLevel.WARNING, "Low free space (${volume.freePercent}% free)")
+      }
+    }
+
+    // 3. Benchmark error check
+    if (!benchmark?.error.isNullOrBlank()) {
+      elevate(DriveHealthLevel.WARNING, "Last speed test failed: ${benchmark?.error}")
+    }
+
+    // 4. Speed degradation check against best recorded history (requires >= 2 runs)
+    if (history.size >= 2) {
+      val latest = history.first()
+      val priorBestRead = history.drop(1).mapNotNull { it.readMBps }.maxOrNull()
+      val priorBestWrite = history.drop(1).mapNotNull { it.writeMBps }.maxOrNull()
+      if (latest.writeMBps != null && priorBestWrite != null && priorBestWrite >= 1.0 && latest.writeMBps < priorBestWrite * 0.55) {
+        val dropPct = (((priorBestWrite - latest.writeMBps) / priorBestWrite) * 100.0).toInt()
+        elevate(DriveHealthLevel.WARNING, "Write speed down $dropPct% vs best — check cable or port")
+      } else if (latest.readMBps != null && priorBestRead != null && priorBestRead >= 1.0 && latest.readMBps < priorBestRead * 0.55) {
+        val dropPct = (((priorBestRead - latest.readMBps) / priorBestRead) * 100.0).toInt()
+        elevate(DriveHealthLevel.WARNING, "Read speed down $dropPct% vs best — check connection")
+      }
+    }
+
+    val headline =
+      when (level) {
+        DriveHealthLevel.CRITICAL -> "Critical Alert"
+        DriveHealthLevel.WARNING -> "Health Warning"
+        DriveHealthLevel.HEALTHY -> "Healthy"
+      }
+    return DriveHealthAssessment(level = level, headline = headline, alerts = alerts)
+  }
 
   fun normalizeThermalRawValue(rawValue: Double): Float? {
     if (rawValue.isNaN() || rawValue.isInfinite() || rawValue == 0.0) return null
@@ -194,6 +414,7 @@ object ExternalDriveTelemetryManager {
   }
 
   fun refreshTemperaturesForVolumes(context: Context, volumes: List<StorageVolumeInfo>) {
+    ensureLoaded(context)
     volumes
       .filter { it.type != StorageVolumeType.INTERNAL && it.readable }
       .forEach { vol -> readDriveTemperature(context, vol) }
@@ -203,6 +424,7 @@ object ExternalDriveTelemetryManager {
     context: Context,
     volume: StorageVolumeInfo,
   ): DriveBenchmarkResult {
+    ensureLoaded(context)
     val mutex = volumeMutexes.getOrPut(volume.id) { Mutex() }
     return mutex.withLock {
       val existing = _benchmarks.value[volume.id]
@@ -227,8 +449,9 @@ object ExternalDriveTelemetryManager {
         withContext(Dispatchers.IO) {
           executeBenchmarkIo(context.applicationContext, volume)
         }
+      val temp = readDriveTemperature(context, volume)
       _benchmarks.update { it + (volume.id to result) }
-      readDriveTemperature(context, volume)
+      appendHistory(context, result, temp.tempC)
       result
     }
   }

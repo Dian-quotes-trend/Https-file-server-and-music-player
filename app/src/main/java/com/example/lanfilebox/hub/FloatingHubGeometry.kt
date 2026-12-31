@@ -84,9 +84,17 @@ object DialerPasscodeUtils {
   const val DEFAULT_SECRET_CODE = "5263" // LANF
   const val MIN_LENGTH = 4
   const val MAX_LENGTH = 12
+  const val TRIGGER_MIN_LENGTH = 3
+  const val TRIGGER_MAX_LENGTH = 15
+
+  private val STANDARD_EMERGENCY_NUMBERS =
+    setOf(
+      "911", "112", "999", "000", "110", "118", "119",
+      "100", "101", "102", "108", "998", "997", "995",
+    )
 
   /**
-   * Strips formatting characters (spaces, hyphens, parentheses) and returns
+   * Strips formatting characters (spaces, hyphens, parentheses, plus) and returns
    * strictly digits if present, otherwise empty string.
    */
   fun normalizeDigits(raw: String?): String {
@@ -95,15 +103,66 @@ object DialerPasscodeUtils {
   }
 
   /**
+   * Never allow intercepting standard emergency service numbers.
+   */
+  fun isEmergencyNumber(digits: String): Boolean {
+    return digits in STANDARD_EMERGENCY_NUMBERS
+  }
+
+  /**
    * Validates that a raw user-entered passcode contains only digits/separators
-   * and resolves to between [MIN_LENGTH] and [MAX_LENGTH] digits.
+   * and resolves to between [MIN_LENGTH] and [MAX_LENGTH] digits, excluding emergency numbers.
    */
   fun isValidPasscode(raw: String?): Boolean {
     if (raw.isNullOrBlank()) return false
     val allowedChars = raw.trim().all { it.isDigit() || it == ' ' || it == '-' }
     if (!allowedChars) return false
     val digits = normalizeDigits(raw)
+    if (isEmergencyNumber(digits)) return false
     return digits.length in MIN_LENGTH..MAX_LENGTH
+  }
+
+  /**
+   * Validates a configured outgoing call trigger phone number (allows optional leading '+',
+   * spaces, hyphens, parentheses) while blocking standard emergency numbers.
+   */
+  fun isValidTriggerNumber(raw: String?): Boolean {
+    if (raw.isNullOrBlank()) return false
+    val trimmed = raw.trim()
+    val allowedChars =
+      trimmed.withIndex().all { (idx, ch) ->
+        ch.isDigit() || ch == ' ' || ch == '-' || ch == '(' || ch == ')' || (ch == '+' && idx == 0)
+      }
+    if (!allowedChars) return false
+    val digits = normalizeDigits(trimmed)
+    if (isEmergencyNumber(digits)) return false
+    return digits.length in TRIGGER_MIN_LENGTH..TRIGGER_MAX_LENGTH
+  }
+
+  /**
+   * Matches a dialed outgoing number against the user's configured trigger number.
+   * Supports exact match, leading-zero local normalization, and country-code prefix
+   * differences on 9+ digit phone numbers without accidentally matching unrelated numbers.
+   */
+  fun matchesTriggerNumber(dialedDigits: String, configuredDigits: String): Boolean {
+    val dialed = normalizeDigits(dialedDigits)
+    val configured = normalizeDigits(configuredDigits)
+    if (dialed.isEmpty() || configured.isEmpty()) return false
+    if (isEmergencyNumber(dialed)) return false
+    if (dialed == configured) return true
+
+    val dialedNoZero = dialed.trimStart('0')
+    val configuredNoZero = configured.trimStart('0')
+    if (dialedNoZero.isNotEmpty() && dialedNoZero == configuredNoZero) return true
+
+    if (dialedNoZero.length >= 9 && configuredNoZero.length >= 9) {
+      val lenDiff = kotlin.math.abs(dialedNoZero.length - configuredNoZero.length)
+      if (lenDiff in 1..4) {
+        val tail = dialedNoZero.takeLast(9)
+        if (tail == configuredNoZero.takeLast(9)) return true
+      }
+    }
+    return false
   }
 
   /**

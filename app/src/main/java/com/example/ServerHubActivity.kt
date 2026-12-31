@@ -194,8 +194,6 @@ import com.example.lanfilebox.FeatureSpotlightCatalog
 import com.example.lanfilebox.SpotlightDestination
 import com.example.lanfilebox.TelemetryAndReportManager
 import com.example.lanfilebox.hub.AppIntentRouter
-import com.example.lanfilebox.TelemetryAndReportManager
-import com.example.lanfilebox.hub.AppIntentRouter
 import com.example.ui.theme.ServerHubTheme
 import com.example.ui.theme.ServerHubThemeOptions
 import java.net.NetworkInterface
@@ -275,6 +273,7 @@ class ServerHubActivity : ComponentActivity() {
   override fun onResume() {
     super.onResume()
     FsiScheduler.isHubVisible = true
+    FsiScheduler.dismissCurrent(this)
     com.example.lanfilebox.hub.FloatingHubBubbleManager.setHubVisible(this, true)
   }
 
@@ -407,10 +406,6 @@ private fun ServerHubScreen(
   var showAssistant by remember { mutableStateOf(false) }
   var showWifiDirect by remember { mutableStateOf(false) }
   var showCustomizeDialog by remember { mutableStateOf(false) }
-  var showFeatureSearch by remember { mutableStateOf(false) }
-  var showUnifiedTransfers by remember { mutableStateOf(false) }
-  var showProUpgrade by remember { mutableStateOf(false) }
-  var showDiagnosticsViewer by remember { mutableStateOf(false) }
   var showFeatureSearch by remember { mutableStateOf(false) }
   var showUnifiedTransfers by remember { mutableStateOf(false) }
   var showProUpgrade by remember { mutableStateOf(false) }
@@ -1302,6 +1297,7 @@ private fun ServerHubScreen(
           // Reminder controls + Snooze & Dismiss cards placed cleanly at the bottom of the scroll list
           FsiControlsBar(
             selectedIntervalMinutes = selectedInterval,
+            snoozeEnabled = fsiRules.snoozeEnabled,
             nextTriggerMs = nextTriggerMs,
             exactAlarmGranted = canExactAlarm,
             pauseReason = pauseReason,
@@ -1428,6 +1424,14 @@ private fun ServerHubScreen(
         fsiRules = FsiScheduler.getRules(context)
         pauseReason = FsiScheduler.getCurrentPauseReason(context)
       },
+      onSaveAlarmAndSnooze = { alarmOn, snoozeOn ->
+        FsiScheduler.setAlarmEnabled(context, alarmOn)
+        FsiScheduler.setSnoozeEnabled(context, snoozeOn)
+        fsiRules = FsiScheduler.getRules(context)
+        selectedInterval = fsiRules.intervalMinutes
+        nextTriggerMs = FsiScheduler.getNextTriggerTimeMs(context)
+        pauseReason = FsiScheduler.getCurrentPauseReason(context)
+      },
       onDismiss = { showRulesDialog = false },
     )
   }
@@ -1446,75 +1450,6 @@ private fun ServerHubScreen(
         orderedCardIds = defOrder
       },
       onDismiss = { showCustomizeDialog = false },
-    )
-  }
-
-  if (showFeatureSearch) {
-    FeatureSearchDialog(
-      geminiEnabled = prefs.isGeminiEnabled(),
-      onSelectEntry = { entry ->
-        showFeatureSearch = false
-        when (val dest = entry.destination) {
-          is SpotlightDestination.MainTab -> {
-            onOpenMainDestination(dest.tabKey)
-          }
-          is SpotlightDestination.HubFeature -> {
-            when (dest.featureKey) {
-              AppIntentRouter.FEATURE_FILES -> { showFilesBrowser = true }
-              AppIntentRouter.FEATURE_WIFI_DIRECT -> { showWifiDirect = true }
-              AppIntentRouter.FEATURE_BROWSER -> { showWebBrowser = true }
-              AppIntentRouter.FEATURE_LUDO -> { showLudo = true }
-              AppIntentRouter.FEATURE_CHESS -> { showChess = true }
-              AppIntentRouter.FEATURE_WHATSAPP -> { showWhatsApp = true }
-              AppIntentRouter.FEATURE_ALERTS -> { showAlerts = true }
-              AppIntentRouter.FEATURE_QUICK_CONTROLS -> { showQuickControls = true }
-              AppIntentRouter.FEATURE_PHONE -> { showPhoneDialer = true }
-              AppIntentRouter.FEATURE_ASSISTANT -> { showAssistant = true }
-              else -> Unit
-            }
-          }
-          is SpotlightDestination.Action -> {
-            when (dest.actionId) {
-              FeatureSpotlightCatalog.ACTION_UNIFIED_TRANSFERS -> showUnifiedTransfers = true
-              FeatureSpotlightCatalog.ACTION_PRO_UPGRADE -> showProUpgrade = true
-              FeatureSpotlightCatalog.ACTION_DIAGNOSTICS_VIEWER -> showDiagnosticsViewer = true
-              FeatureSpotlightCatalog.ACTION_PRIVACY_CENTER -> {
-                onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER)
-              }
-            }
-          }
-        }
-      },
-      onDismiss = { showFeatureSearch = false },
-    )
-  }
-
-  if (showUnifiedTransfers) {
-    UnifiedTransferDialog(
-      rootDir = prefs.getRootDirectory(),
-      onDismiss = { showUnifiedTransfers = false },
-    )
-  }
-
-  if (showProUpgrade) {
-    ProUpgradeDialog(
-      onOpenCloudSettings = {
-        onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER)
-      },
-      onDismiss = { showProUpgrade = false },
-    )
-  }
-
-  if (showDiagnosticsViewer) {
-    DiagnosticsViewerDialog(
-      snapshot = TelemetryAndReportManager.getSnapshot(context),
-      runtime = runtime,
-      onCopyDiagnostics = { summary ->
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Redacted Diagnostics", summary))
-      },
-      onOpenBugReport = { _ -> },
-      onDismiss = { showDiagnosticsViewer = false },
     )
   }
 
@@ -1652,75 +1587,6 @@ private fun ServerHubScreen(
         pinError = null
         pendingPinAction = null
       },
-    )
-  }
-
-  if (showFeatureSearch) {
-    FeatureSearchDialog(
-      geminiEnabled = prefs.isGeminiEnabled(),
-      onSelectEntry = { entry ->
-        showFeatureSearch = false
-        when (val dest = entry.destination) {
-          is SpotlightDestination.MainTab -> {
-            onOpenMainDestination(dest.tabKey)
-          }
-          is SpotlightDestination.HubFeature -> {
-            when (dest.featureKey) {
-              AppIntentRouter.FEATURE_FILES -> { showFilesBrowser = true }
-              AppIntentRouter.FEATURE_WIFI_DIRECT -> { showWifiDirect = true }
-              AppIntentRouter.FEATURE_BROWSER -> { showWebBrowser = true }
-              AppIntentRouter.FEATURE_LUDO -> { showLudo = true }
-              AppIntentRouter.FEATURE_CHESS -> { showChess = true }
-              AppIntentRouter.FEATURE_WHATSAPP -> { showWhatsApp = true }
-              AppIntentRouter.FEATURE_ALERTS -> { showAlerts = true }
-              AppIntentRouter.FEATURE_QUICK_CONTROLS -> { showQuickControls = true }
-              AppIntentRouter.FEATURE_PHONE -> { showPhoneDialer = true }
-              AppIntentRouter.FEATURE_ASSISTANT -> { showAssistant = true }
-              else -> Unit
-            }
-          }
-          is SpotlightDestination.Action -> {
-            when (dest.actionId) {
-              FeatureSpotlightCatalog.ACTION_UNIFIED_TRANSFERS -> showUnifiedTransfers = true
-              FeatureSpotlightCatalog.ACTION_PRO_UPGRADE -> showProUpgrade = true
-              FeatureSpotlightCatalog.ACTION_DIAGNOSTICS_VIEWER -> showDiagnosticsViewer = true
-              FeatureSpotlightCatalog.ACTION_PRIVACY_CENTER -> {
-                onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER)
-              }
-            }
-          }
-        }
-      },
-      onDismiss = { showFeatureSearch = false },
-    )
-  }
-
-  if (showUnifiedTransfers) {
-    UnifiedTransferDialog(
-      rootDir = prefs.getRootDirectory(),
-      onDismiss = { showUnifiedTransfers = false },
-    )
-  }
-
-  if (showProUpgrade) {
-    ProUpgradeDialog(
-      onOpenCloudSettings = {
-        onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER)
-      },
-      onDismiss = { showProUpgrade = false },
-    )
-  }
-
-  if (showDiagnosticsViewer) {
-    DiagnosticsViewerDialog(
-      snapshot = TelemetryAndReportManager.getSnapshot(context),
-      runtime = runtime,
-      onCopyDiagnostics = { summary ->
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("Redacted Diagnostics", summary))
-      },
-      onOpenBugReport = { _ -> },
-      onDismiss = { showDiagnosticsViewer = false },
     )
   }
 }
@@ -2769,6 +2635,7 @@ private fun HubCustomizeLayoutDialog(
 @Composable
 private fun FsiControlsBar(
   selectedIntervalMinutes: Int,
+  snoozeEnabled: Boolean,
   nextTriggerMs: Long,
   exactAlarmGranted: Boolean,
   pauseReason: FsiScheduler.PauseReason,
@@ -2778,9 +2645,11 @@ private fun FsiControlsBar(
   onSnooze: () -> Unit,
 ) {
   val statusHint =
-    remember(selectedIntervalMinutes, nextTriggerMs, exactAlarmGranted, pauseReason) {
+    remember(selectedIntervalMinutes, snoozeEnabled, nextTriggerMs, exactAlarmGranted, pauseReason) {
       when (pauseReason) {
-        FsiScheduler.PauseReason.OFF -> "Reminders off"
+        FsiScheduler.PauseReason.OFF ->
+          if (!snoozeEnabled) "Alarms & snooze off • Call/Code/Bar"
+          else "Reminders off"
         FsiScheduler.PauseReason.QUIET_HOURS -> "Paused: Quiet Hours"
         FsiScheduler.PauseReason.LOW_BATTERY -> "Paused: Low Battery"
         FsiScheduler.PauseReason.NONE -> {
@@ -2882,31 +2751,33 @@ private fun FsiControlsBar(
       }
     }
 
-    // Snooze & Dismiss styled as bottom wide cards matching Open Browser / ES5 Web UI
-    HubBottomWideCard(
-      modifier = Modifier.testTag("hub_snooze_button"),
-      icon = Icons.Outlined.AccessAlarm,
-      accentColor = MaterialTheme.colorScheme.primary,
-      title =
-        if (selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF) {
-          "${stringResource(R.string.fsi_hub_snooze)} (${selectedIntervalMinutes}m)"
-        } else {
-          stringResource(R.string.fsi_hub_snooze)
+    // Snooze card only shown when Snooze is enabled
+    if (snoozeEnabled) {
+      HubBottomWideCard(
+        modifier = Modifier.testTag("hub_snooze_button"),
+        icon = Icons.Outlined.AccessAlarm,
+        accentColor = MaterialTheme.colorScheme.primary,
+        title =
+          if (selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF) {
+            "${stringResource(R.string.fsi_hub_snooze)} (${selectedIntervalMinutes}m)"
+          } else {
+            stringResource(R.string.fsi_hub_snooze)
+          },
+        subtitle =
+          if (selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF) {
+            "Pause alerts & close Hub for ${selectedIntervalMinutes} minute(s)"
+          } else {
+            "Select an interval above to enable snooze"
+          },
+        contentDescription = stringResource(R.string.fsi_hub_snooze),
+        highlighted = selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF,
+        onClick = {
+          if (selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF) {
+            onSnooze()
+          }
         },
-      subtitle =
-        if (selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF) {
-          "Pause alerts & close Hub for ${selectedIntervalMinutes} minute(s)"
-        } else {
-          "Select an interval above to enable snooze"
-        },
-      contentDescription = stringResource(R.string.fsi_hub_snooze),
-      highlighted = selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF,
-      onClick = {
-        if (selectedIntervalMinutes > FsiScheduler.INTERVAL_OFF) {
-          onSnooze()
-        }
-      },
-    )
+      )
+    }
 
     HubBottomWideCard(
       modifier = Modifier.testTag("hub_dismiss_button"),

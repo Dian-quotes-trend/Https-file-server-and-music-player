@@ -25,6 +25,7 @@ class SecretCodeHubReceiver : BroadcastReceiver() {
       assumeForeground = false,
       forceImmediate = true,
       isFromAlarm = FsiScheduler.isDeviceLocked(context.applicationContext),
+      isExplicitUserTrigger = true,
     )
   }
 

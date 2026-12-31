@@ -21,6 +21,7 @@ import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.Dialpad
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
@@ -81,6 +82,13 @@ fun FloatingHubAndDialerCard(
   var passcodeInput by remember { mutableStateOf("") }
   var passcodeError by remember { mutableStateOf<String?>(null) }
 
+  var triggerNumberDisplay by remember { mutableStateOf(prefs.getDialerTriggerNumberDisplay()) }
+  var triggerNumberInput by remember { mutableStateOf(prefs.getDialerTriggerNumberDisplay()) }
+  var triggerNumberError by remember { mutableStateOf<String?>(null) }
+
+  var alarmEnabled by remember { mutableStateOf(FsiScheduler.isAlarmEnabled(context)) }
+  var snoozeEnabled by remember { mutableStateOf(FsiScheduler.isSnoozeEnabled(context)) }
+
   val callRedirectionSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
   fun readCallRedirectionHeld(): Boolean {
@@ -98,6 +106,9 @@ fun FloatingHubAndDialerCard(
     overlayGranted = FsiScheduler.canDrawOverlays(context)
     canShowBubble = FloatingHubBubbleManager.canShowBubble(context)
     passcodeConfigured = prefs.isDialerPasscodeConfigured()
+    triggerNumberDisplay = prefs.getDialerTriggerNumberDisplay()
+    alarmEnabled = FsiScheduler.isAlarmEnabled(context)
+    snoozeEnabled = FsiScheduler.isSnoozeEnabled(context)
     callRedirectionHeld = readCallRedirectionHeld()
   }
 
@@ -120,6 +131,7 @@ fun FloatingHubAndDialerCard(
   }
 
   val invalidPasscodeMsg = stringResource(R.string.error_dialer_passcode_invalid)
+  val invalidTriggerNumberMsg = stringResource(R.string.error_dialer_trigger_number_invalid)
 
   ElevatedCard(
     modifier = Modifier.fillMaxWidth().testTag("floating_hub_dialer_card"),
@@ -280,6 +292,120 @@ fun FloatingHubAndDialerCard(
           )
         }
       }
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      // Configured Outgoing Call Trigger Number
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Phone,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.size(20.dp),
+            )
+            Text(
+              text = stringResource(R.string.label_dialer_trigger_number),
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.Medium,
+            )
+          }
+          Surface(
+            shape = RoundedCornerShape(8.dp),
+            color =
+              if (triggerNumberDisplay.isNotBlank()) MaterialTheme.colorScheme.primaryContainer
+              else MaterialTheme.colorScheme.surfaceVariant,
+          ) {
+            Text(
+              text =
+                if (triggerNumberDisplay.isNotBlank()) {
+                  stringResource(R.string.status_trigger_number_set, triggerNumberDisplay)
+                } else {
+                  stringResource(R.string.status_trigger_number_unset)
+                },
+              style = MaterialTheme.typography.labelSmall,
+              color =
+                if (triggerNumberDisplay.isNotBlank()) MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+          }
+        }
+
+        Text(
+          text = stringResource(R.string.desc_dialer_trigger_number),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        OutlinedTextField(
+          value = triggerNumberInput,
+          onValueChange = { raw ->
+            triggerNumberInput =
+              raw.filter { it.isDigit() || it == '+' || it == ' ' || it == '-' || it == '(' || it == ')' }
+                .take(20)
+            triggerNumberError = null
+          },
+          label = { Text(stringResource(R.string.hint_dialer_trigger_number)) },
+          singleLine = true,
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+          isError = triggerNumberError != null,
+          supportingText = triggerNumberError?.let { err -> { Text(err) } },
+          modifier = Modifier.fillMaxWidth().testTag("dialer_trigger_number_input"),
+        )
+
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Button(
+            onClick = {
+              if (DialerPasscodeUtils.isValidTriggerNumber(triggerNumberInput)) {
+                val saved = prefs.setDialerTriggerNumber(triggerNumberInput)
+                if (saved) {
+                  triggerNumberDisplay = prefs.getDialerTriggerNumberDisplay()
+                  triggerNumberInput = triggerNumberDisplay
+                  triggerNumberError = null
+                  onShowMessage("Outgoing call trigger number saved")
+                } else {
+                  triggerNumberError = invalidTriggerNumberMsg
+                }
+              } else {
+                triggerNumberError = invalidTriggerNumberMsg
+              }
+            },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("dialer_trigger_number_save_btn"),
+          ) {
+            Text(stringResource(R.string.action_save_trigger_number))
+          }
+
+          if (triggerNumberDisplay.isNotBlank()) {
+            OutlinedButton(
+              onClick = {
+                prefs.clearDialerTriggerNumber()
+                triggerNumberDisplay = ""
+                triggerNumberInput = ""
+                triggerNumberError = null
+                onShowMessage("Outgoing call trigger number cleared")
+              },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("dialer_trigger_number_clear_btn"),
+            ) {
+              Text(stringResource(R.string.action_clear_passcode))
+            }
+          }
+        }
+      }
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
 
       // Custom Call-Redirection Passcode
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -448,7 +574,37 @@ fun FloatingHubAndDialerCard(
         )
       }
 
-      // Honest OS limitation note
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      // Quick Alarm & Snooze Off mode summary for Calls / Code / Floating Bar launch
+      if (alarmEnabled || snoozeEnabled) {
+        OutlinedButton(
+          onClick = {
+            FsiScheduler.disableAlarmAndSnooze(context)
+            alarmEnabled = false
+            snoozeEnabled = false
+            onShowMessage("Alarm & Snooze turned off — launch Hub via Call, Code, or Floating Bar")
+          },
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("manual_launch_only_btn"),
+        ) {
+          Text(stringResource(R.string.action_manual_launch_only))
+        }
+      } else {
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+          modifier = Modifier.fillMaxWidth().testTag("manual_launch_only_status"),
+        ) {
+          Text(
+            text = stringResource(R.string.status_manual_launch_only),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+          )
+        }
+      }
+
+      // Emergency safety & behavior note
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,

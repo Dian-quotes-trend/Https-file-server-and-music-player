@@ -123,6 +123,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -130,7 +131,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.FsiScheduler
 import com.example.HttpFileServerService
 import com.example.ServerPreferences
 import kotlin.math.roundToInt
@@ -893,6 +899,49 @@ fun ReliabilityTogglesCard(
         checked = uiState.settings.wakeHubOnScreenOn,
         onCheckedChange = onWakeHubOnScreenOnToggle,
         testTag = "wake_hub_screen_on_switch",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      val fsiContext = LocalContext.current
+      val fsiLifecycleOwner = LocalLifecycleOwner.current
+      var alarmEnabled by remember { mutableStateOf(FsiScheduler.isAlarmEnabled(fsiContext)) }
+      var snoozeEnabled by remember { mutableStateOf(FsiScheduler.isSnoozeEnabled(fsiContext)) }
+      DisposableEffect(fsiLifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+          if (event == Lifecycle.Event.ON_RESUME) {
+            alarmEnabled = FsiScheduler.isAlarmEnabled(fsiContext)
+            snoozeEnabled = FsiScheduler.isSnoozeEnabled(fsiContext)
+          }
+        }
+        fsiLifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { fsiLifecycleOwner.lifecycle.removeObserver(obs) }
+      }
+
+      ToggleSettingRow(
+        icon = Icons.Outlined.Alarm,
+        title = stringResource(R.string.label_fsi_alarm_enabled),
+        subtitle = stringResource(R.string.desc_fsi_alarm_enabled),
+        checked = alarmEnabled,
+        onCheckedChange = { enabled ->
+          FsiScheduler.setAlarmEnabled(fsiContext, enabled)
+          alarmEnabled = FsiScheduler.isAlarmEnabled(fsiContext)
+        },
+        testTag = "fsi_alarm_enabled_switch",
+      )
+
+      HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+      ToggleSettingRow(
+        icon = Icons.Outlined.NotificationsOff,
+        title = stringResource(R.string.label_fsi_snooze_enabled),
+        subtitle = stringResource(R.string.desc_fsi_snooze_enabled),
+        checked = snoozeEnabled,
+        onCheckedChange = { enabled ->
+          FsiScheduler.setSnoozeEnabled(fsiContext, enabled)
+          snoozeEnabled = enabled
+        },
+        testTag = "fsi_snooze_enabled_switch",
       )
 
       HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)

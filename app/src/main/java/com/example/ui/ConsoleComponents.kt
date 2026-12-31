@@ -546,6 +546,7 @@ fun StorageDrivesStatusCard(
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val benchmarks by ExternalDriveTelemetryManager.benchmarks.collectAsStateWithLifecycle()
+  val benchmarkHistory by ExternalDriveTelemetryManager.benchmarkHistory.collectAsStateWithLifecycle()
   val temperatures by ExternalDriveTelemetryManager.temperatures.collectAsStateWithLifecycle()
 
   val scanTargetDir =
@@ -732,6 +733,10 @@ fun StorageDrivesStatusCard(
                   volume = vol,
                   temperature = temperatures[vol.id],
                   benchmark = benchmarks[vol.id],
+                  history = benchmarkHistory[vol.id].orEmpty(),
+                  onClearHistory = {
+                    ExternalDriveTelemetryManager.clearHistory(context, vol.id)
+                  },
                   onRunBenchmark = {
                     scope.launch {
                       ExternalDriveTelemetryManager.runBenchmark(context, vol)

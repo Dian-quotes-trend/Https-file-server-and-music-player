@@ -594,6 +594,39 @@ class ServerPreferences(context: Context) {
     )
   }
 
+  fun isDialerTriggerNumberConfigured(): Boolean =
+    !prefs.getString(KEY_DIALER_TRIGGER_NUMBER_DIGITS, null).isNullOrBlank()
+
+  fun getDialerTriggerNumberDisplay(): String =
+    prefs.getString(KEY_DIALER_TRIGGER_NUMBER_DISPLAY, "") ?: ""
+
+  fun getDialerTriggerNumberDigits(): String =
+    prefs.getString(KEY_DIALER_TRIGGER_NUMBER_DIGITS, "") ?: ""
+
+  fun setDialerTriggerNumber(rawNumber: String): Boolean {
+    if (!com.example.lanfilebox.hub.DialerPasscodeUtils.isValidTriggerNumber(rawNumber)) return false
+    val digits = com.example.lanfilebox.hub.DialerPasscodeUtils.normalizeDigits(rawNumber)
+    val display = rawNumber.trim()
+    prefs.edit()
+      .putString(KEY_DIALER_TRIGGER_NUMBER_DIGITS, digits)
+      .putString(KEY_DIALER_TRIGGER_NUMBER_DISPLAY, display)
+      .apply()
+    return true
+  }
+
+  fun clearDialerTriggerNumber() {
+    prefs.edit()
+      .remove(KEY_DIALER_TRIGGER_NUMBER_DIGITS)
+      .remove(KEY_DIALER_TRIGGER_NUMBER_DISPLAY)
+      .apply()
+  }
+
+  fun matchesDialerTriggerNumber(candidate: String): Boolean {
+    val configured = getDialerTriggerNumberDigits()
+    if (configured.isBlank()) return false
+    return com.example.lanfilebox.hub.DialerPasscodeUtils.matchesTriggerNumber(candidate, configured)
+  }
+
   fun isPinLockEnabled(): Boolean = prefs.getBoolean(KEY_PIN_LOCK_ENABLED, false)
 
   fun isPinConfigured(): Boolean = !prefs.getString(KEY_PIN_HASH, null).isNullOrBlank()
@@ -1050,6 +1083,8 @@ class ServerPreferences(context: Context) {
     private const val KEY_FLOATING_HUB_Y_FRACTION = "floating_hub_y_fraction"
     private const val KEY_DIALER_PASSCODE_SALT = "dialer_passcode_salt"
     private const val KEY_DIALER_PASSCODE_HASH = "dialer_passcode_hash"
+    private const val KEY_DIALER_TRIGGER_NUMBER_DIGITS = "dialer_trigger_number_digits"
+    private const val KEY_DIALER_TRIGGER_NUMBER_DISPLAY = "dialer_trigger_number_display"
     private const val HEX_CHARS = "0123456789abcdef"
 
     const val DEFAULT_RECYCLE_BIN_RETENTION_DAYS = 14

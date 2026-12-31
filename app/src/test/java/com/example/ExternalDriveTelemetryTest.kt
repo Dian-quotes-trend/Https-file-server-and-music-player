@@ -152,4 +152,57 @@ class ExternalDriveTelemetryTest {
     assertTrue(reading.formattedChipText().isNotBlank())
     assertEquals(reading, ExternalDriveTelemetryManager.temperatures.value[vol.id])
   }
+
+  @Test
+  fun `evaluateDriveHealth flags thermal space and speed drop alerts properly`() {
+    val healthyVol = volume(totalBytes = 100L, freeBytes = 60L)
+    val warmReading = com.example.lanfilebox.DriveTemperatureReading(41.5f, "USB Sensor", "Warm", true)
+    val hotReading = com.example.lanfilebox.DriveTemperatureReading(47.0f, "USB Sensor", "Hot", true)
+    val coolReading = com.example.lanfilebox.DriveTemperatureReading(32.0f, "USB Sensor", "Nominal", true)
+
+    assertEquals(
+      com.example.lanfilebox.DriveHealthLevel.HEALTHY,
+      ExternalDriveTelemetryManager.evaluateDriveHealth(healthyVol, coolReading, null, emptyList()).level,
+    )
+
+    val warmAssessment = ExternalDriveTelemetryManager.evaluateDriveHealth(healthyVol, warmReading, null, emptyList())
+    assertEquals(com.example.lanfilebox.DriveHealthLevel.WARNING, warmAssessment.level)
+    assertTrue(warmAssessment.alerts.any { it.contains("warm", ignoreCase = true) })
+
+    val hotAssessment = ExternalDriveTelemetryManager.evaluateDriveHealth(healthyVol, hotReading, null, emptyList())
+    assertEquals(com.example.lanfilebox.DriveHealthLevel.CRITICAL, hotAssessment.level)
+    assertTrue(hotAssessment.alerts.any { it.contains("High temp", ignoreCase = true) })
+
+    val lowSpaceVol = volume(totalBytes = 100L, freeBytes = 4L)
+    assertEquals(
+      com.example.lanfilebox.DriveHealthLevel.CRITICAL,
+      ExternalDriveTelemetryManager.evaluateDriveHealth(lowSpaceVol, coolReading, null, emptyList()).level,
+    )
+
+    val degradedHistory =
+      listOf(
+        com.example.lanfilebox.DriveBenchmarkRecord(readMBps = 40.0, writeMBps = 8.0, testBytes = 4_000_000L, measuredAtMs = 2000L),
+        com.example.lanfilebox.DriveBenchmarkRecord(readMBps = 45.0, writeMBps = 25.0, testBytes = 4_000_000L, measuredAtMs = 1000L),
+      )
+    val dropAssessment = ExternalDriveTelemetryManager.evaluateDriveHealth(healthyVol, coolReading, null, degradedHistory)
+    assertEquals(com.example.lanfilebox.DriveHealthLevel.WARNING, dropAssessment.level)
+    assertTrue(dropAssessment.alerts.any { it.contains("Write speed down", ignoreCase = true) })
+  }
+
+  @Test
+  fun `computeTrendDeltaPercent and deserializeHistory handle valid and malformed inputs`() {
+    assertEquals(25, ExternalDriveTelemetryManager.computeTrendDeltaPercent(25.0, 20.0))
+    assertEquals(-50, ExternalDriveTelemetryManager.computeTrendDeltaPercent(10.0, 20.0))
+    assertNull(ExternalDriveTelemetryManager.computeTrendDeltaPercent(10.0, null))
+    assertNull(ExternalDriveTelemetryManager.computeTrendDeltaPercent(10.0, 0.0))
+
+    val parsed =
+      ExternalDriveTelemetryManager.deserializeHistory(
+        """{"usb-1":[{"r":42.5,"w":18.2,"b":4194304,"t":12345,"n":"seq","c":35.0}]}""",
+      )
+    assertEquals(1, parsed["usb-1"]?.size)
+    assertEquals(42.5, parsed["usb-1"]!!.first().readMBps!!, 0.01)
+    assertEquals(35.0f, parsed["usb-1"]!!.first().tempC!!, 0.01f)
+    assertTrue(ExternalDriveTelemetryManager.deserializeHistory("{bad-json").isEmpty())
+  }
 }

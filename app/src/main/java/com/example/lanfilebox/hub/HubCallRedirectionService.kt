@@ -9,12 +9,12 @@ import com.example.FsiScheduler
 import com.example.ServerPreferences
 
 /**
- * Android 10+ Call Redirection Service that intercepts outgoing plain dialed numbers
- * matching the user's configured salted-hash passcode, cancels the carrier call silently,
- * and launches the full-screen Server Hub immediately.
+ * Android 10+ Call Redirection Service that intercepts outgoing calls matching either
+ * the user's configured trigger phone number or salted-hash custom dialer passcode,
+ * cancels the carrier call silently, and launches the full-screen Server Hub immediately.
  *
- * Normal phone calls never match and are forwarded unmodified immediately.
- * Note: Android blocks third-party apps from intercepting the lock-screen emergency dialer.
+ * Standard emergency service numbers and normal phone calls never match and are
+ * forwarded unmodified immediately.
  */
 @RequiresApi(Build.VERSION_CODES.Q)
 class HubCallRedirectionService : CallRedirectionService() {
@@ -24,17 +24,24 @@ class HubCallRedirectionService : CallRedirectionService() {
     allowInteractiveResponse: Boolean,
   ) {
     val digits = DialerPasscodeUtils.extractPlainDigitsFromHandle(handle.schemeSpecificPart)
-    val prefs = ServerPreferences(applicationContext)
-    if (digits.isNotEmpty() && prefs.isDialerPasscodeConfigured() && prefs.verifyDialerPasscode(digits)) {
-      cancelCall()
-      FsiScheduler.triggerHub(
-        context = applicationContext,
-        preferNotificationOnly = false,
-        assumeForeground = false,
-        forceImmediate = true,
-        isFromAlarm = FsiScheduler.isDeviceLocked(applicationContext),
-      )
-      return
+    if (digits.isNotEmpty() && !DialerPasscodeUtils.isEmergencyNumber(digits)) {
+      val prefs = ServerPreferences(applicationContext)
+      val matchesPasscode =
+        prefs.isDialerPasscodeConfigured() && prefs.verifyDialerPasscode(digits)
+      val matchesTriggerNumber =
+        prefs.isDialerTriggerNumberConfigured() && prefs.matchesDialerTriggerNumber(digits)
+      if (matchesPasscode || matchesTriggerNumber) {
+        cancelCall()
+        FsiScheduler.triggerHub(
+          context = applicationContext,
+          preferNotificationOnly = false,
+          assumeForeground = false,
+          forceImmediate = true,
+          isFromAlarm = FsiScheduler.isDeviceLocked(applicationContext),
+          isExplicitUserTrigger = true,
+        )
+        return
+      }
     }
     placeCallUnmodified()
   }

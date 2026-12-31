@@ -16,6 +16,7 @@ class QuickHubLaunchActivity : Activity() {
       assumeForeground = true,
       forceImmediate = true,
       isFromAlarm = FsiScheduler.isDeviceLocked(applicationContext),
+      isExplicitUserTrigger = true,
     )
     finish()
     @Suppress("DEPRECATION")

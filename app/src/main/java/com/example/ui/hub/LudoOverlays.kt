@@ -37,10 +37,13 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.lanfilebox.hub.LudoControllerType
 import com.example.lanfilebox.hub.LudoGameState
+import com.example.lanfilebox.hub.LudoPace
 import com.example.lanfilebox.hub.LudoPhase
 
 @Composable
@@ -268,6 +272,8 @@ fun LudoTurnStatusBanner(
 fun LudoPauseMenuOverlay(
   state: LudoGameState,
   soundEnabled: Boolean,
+  gamePace: LudoPace = LudoPace.NORMAL,
+  onSelectPace: (LudoPace) -> Unit = {},
   onResume: () -> Unit,
   onRestart: () -> Unit,
   onOpenRules: () -> Unit,
@@ -378,6 +384,12 @@ fun LudoPauseMenuOverlay(
             )
           }
         }
+
+        LudoPaceSelectorCard(
+          selectedPace = gamePace,
+          onSelectPace = onSelectPace,
+          testTagPrefix = "ludo_menu_pace",
+        )
 
         OutlinedButton(
           onClick = onExitToGames,
@@ -639,4 +651,71 @@ fun LudoRestartConfirmDialog(
       }
     },
   )
+}
+
+@Composable
+fun LudoPaceSelectorCard(
+  selectedPace: LudoPace,
+  onSelectPace: (LudoPace) -> Unit,
+  testTagPrefix: String = "ludo_pace",
+  modifier: Modifier = Modifier,
+) {
+  val tokens = LocalLudoTokens.current
+  Surface(
+    shape = RoundedCornerShape(tokens.radiusMd),
+    color = tokens.secondaryBg,
+    border = BorderStroke(1.dp, tokens.border),
+    modifier = modifier.fillMaxWidth().testTag("${testTagPrefix}_card"),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(
+          imageVector = Icons.Outlined.Speed,
+          contentDescription = null,
+          tint = tokens.highlightBlue,
+          modifier = Modifier.size(18.dp),
+        )
+        Text("Game Pace", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = tokens.mainText)
+      }
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LudoPace.entries.forEach { pace ->
+          val isSelected = pace == selectedPace
+          FilterChip(
+            selected = isSelected,
+            onClick = { onSelectPace(pace) },
+            colors =
+              FilterChipDefaults.filterChipColors(
+                containerColor = tokens.elevatedPanel,
+                labelColor = tokens.secondaryText,
+                selectedContainerColor = tokens.primaryBlue,
+                selectedLabelColor = Color.White,
+              ),
+            border =
+              FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = isSelected,
+                borderColor = tokens.border,
+                selectedBorderColor = tokens.highlightBlue,
+              ),
+            label = {
+              Text(
+                pace.label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("${testTagPrefix}_${pace.id}"),
+          )
+        }
+      }
+      Text(
+        text = selectedPace.description,
+        style = MaterialTheme.typography.bodySmall,
+        color = tokens.secondaryText,
+      )
+    }
+  }
 }

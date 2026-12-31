@@ -234,6 +234,7 @@ object FloatingHubBubbleManager {
               assumeForeground = desiredLayer == LayerMode.ACCESSIBILITY,
               forceImmediate = true,
               isFromAlarm = FsiScheduler.isDeviceLocked(appCtx),
+              isExplicitUserTrigger = true,
             )
             scheduleIdleDim()
           } else {
