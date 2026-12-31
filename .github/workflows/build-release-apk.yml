@@ -1,6 +1,6 @@
 name: Build Release APK
 
-"on":
+on:
   workflow_dispatch:
     inputs:
       runtime_tag:
@@ -249,16 +249,16 @@ jobs:
           chmod +x "$RUNNER_TEMP/gradle-with-retries.sh"
 
       - name: Run unit tests
-        run: "$RUNNER_TEMP/gradle-with-retries.sh" :app:testDebugUnitTest
+        run: '"$RUNNER_TEMP/gradle-with-retries.sh" :app:testDebugUnitTest'
 
       - name: Run Android lint
-        run: "$RUNNER_TEMP/gradle-with-retries.sh" :app:lintDebug
+        run: '"$RUNNER_TEMP/gradle-with-retries.sh" :app:lintDebug'
 
       - name: Assemble signed release APK
         env:
           STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: "$RUNNER_TEMP/gradle-with-retries.sh" :app:assembleRelease
+        run: '"$RUNNER_TEMP/gradle-with-retries.sh" :app:assembleRelease'
 
       - name: Verify release APK signature & native packaging
         env:
