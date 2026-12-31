@@ -366,6 +366,7 @@ data class ServerSettings(
   val launchHubAsPrimary: Boolean = true,
   val biometricUnlockEnabled: Boolean = true,
   val hubThemePreset: String = "modern_slate",
+  val accentColorHex: String? = null,
   val recycleBinEnabled: Boolean = false,
   val recycleBinRetentionDays: Int = ServerPreferences.DEFAULT_RECYCLE_BIN_RETENTION_DAYS,
 )
@@ -408,6 +409,7 @@ class ServerPreferences(context: Context) {
       launchHubAsPrimary = isHubPrimaryLaunchEnabled(),
       biometricUnlockEnabled = isBiometricUnlockEnabled(),
       hubThemePreset = getHubThemePreset(),
+      accentColorHex = getAccentColorHex(),
       recycleBinEnabled = isRecycleBinEnabled(),
       recycleBinRetentionDays = getRecycleBinRetentionDays(),
     )
@@ -419,6 +421,99 @@ class ServerPreferences(context: Context) {
 
   fun setHubThemePreset(preset: String) {
     prefs.edit().putString(KEY_HUB_THEME_PRESET, preset).apply()
+  }
+
+  fun getAccentColorHex(): String? {
+    val raw = prefs.getString(KEY_ACCENT_COLOR_HEX, null)
+    return com.example.lanfilebox.AccentColorEngine.normalizeHex(raw)
+  }
+
+  fun setAccentColorHex(rawHex: String?) {
+    val normalized = com.example.lanfilebox.AccentColorEngine.normalizeHex(rawHex)
+    val editor = prefs.edit()
+    if (normalized != null) {
+      editor.putString(KEY_ACCENT_COLOR_HEX, normalized)
+    } else {
+      editor.remove(KEY_ACCENT_COLOR_HEX)
+    }
+    editor.apply()
+    com.example.lanfilebox.AccentColorBus.update(normalized)
+  }
+
+  fun hasSeenIntroPaywall(): Boolean = prefs.getBoolean(KEY_INTRO_PAYWALL_SHOWN, false)
+
+  fun markPaywallPromptShown(nowMs: Long = System.currentTimeMillis()) {
+    prefs.edit()
+      .putBoolean(KEY_INTRO_PAYWALL_SHOWN, true)
+      .putLong(KEY_LAST_PAYWALL_PROMPT_MS, nowMs)
+      .apply()
+  }
+
+  /**
+   * Returns true on the very first launch (with intro benefits) or occasionally
+   * (every 4th launch after at least 24 hours) for non-Pro users.
+   */
+  fun recordLaunchAndShouldShowPaywall(
+    isPro: Boolean,
+    nowMs: Long = System.currentTimeMillis(),
+  ): Boolean {
+    if (isPro) return false
+    val launches = prefs.getInt(KEY_APP_LAUNCH_COUNT_FOR_PAYWALL, 0) + 1
+    prefs.edit().putInt(KEY_APP_LAUNCH_COUNT_FOR_PAYWALL, launches).apply()
+    if (!hasSeenIntroPaywall()) {
+      markPaywallPromptShown(nowMs)
+      return true
+    }
+    val lastShownMs = prefs.getLong(KEY_LAST_PAYWALL_PROMPT_MS, 0L)
+    val dayMs = 24L * 60L * 60L * 1000L
+    val shouldShow = (nowMs - lastShownMs) >= dayMs && (launches % 4 == 0)
+    if (shouldShow) {
+      markPaywallPromptShown(nowMs)
+    }
+    return shouldShow
+  }
+
+  fun getFreeCallsUsedToday(todayKey: String = currentDayKey()): Int {
+    val savedDate = prefs.getString(KEY_FREE_CALLS_DATE, "")
+    return if (savedDate == todayKey) prefs.getInt(KEY_FREE_CALLS_COUNT, 0) else 0
+  }
+
+  fun incrementFreeCallUsedToday(todayKey: String = currentDayKey()): Int {
+    val next = getFreeCallsUsedToday(todayKey) + 1
+    prefs.edit()
+      .putString(KEY_FREE_CALLS_DATE, todayKey)
+      .putInt(KEY_FREE_CALLS_COUNT, next)
+      .apply()
+    return next
+  }
+
+  private fun currentDayKey(): String {
+    return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+  }
+
+  fun isTrialNudgeDismissed(
+    expiresAtMs: Long,
+    isExpiredStage: Boolean,
+    nowMs: Long = System.currentTimeMillis(),
+  ): Boolean {
+    val savedExp = prefs.getLong(KEY_TRIAL_NUDGE_EXPIRES_MS, 0L)
+    val savedStage = prefs.getBoolean(KEY_TRIAL_NUDGE_STAGE_EXPIRED, false)
+    val dismissedAt = prefs.getLong(KEY_TRIAL_NUDGE_DISMISSED_AT_MS, 0L)
+    if (savedExp != expiresAtMs || savedStage != isExpiredStage || dismissedAt <= 0L) return false
+    val cooldownMs = if (isExpiredStage) 24L * 60L * 60L * 1000L else 12L * 60L * 60L * 1000L
+    return (nowMs - dismissedAt) < cooldownMs
+  }
+
+  fun dismissTrialNudge(
+    expiresAtMs: Long,
+    isExpiredStage: Boolean,
+    nowMs: Long = System.currentTimeMillis(),
+  ) {
+    prefs.edit()
+      .putLong(KEY_TRIAL_NUDGE_EXPIRES_MS, expiresAtMs)
+      .putBoolean(KEY_TRIAL_NUDGE_STAGE_EXPIRED, isExpiredStage)
+      .putLong(KEY_TRIAL_NUDGE_DISMISSED_AT_MS, nowMs)
+      .apply()
   }
 
   fun getPort(): Int {
@@ -1076,6 +1171,7 @@ class ServerPreferences(context: Context) {
     private const val KEY_HUB_PRIMARY_LAUNCH = "hub_primary_launch"
     private const val KEY_BIOMETRIC_UNLOCK_ENABLED = "biometric_unlock_enabled"
     private const val KEY_HUB_THEME_PRESET = "hub_theme_preset"
+    private const val KEY_ACCENT_COLOR_HEX = "accent_color_hex"
     private const val KEY_RECYCLE_BIN_ENABLED = "recycle_bin_enabled"
     private const val KEY_RECYCLE_BIN_RETENTION_DAYS = "recycle_bin_retention_days"
     private const val KEY_FLOATING_HUB_ENABLED = "floating_hub_enabled"
@@ -1085,6 +1181,14 @@ class ServerPreferences(context: Context) {
     private const val KEY_DIALER_PASSCODE_HASH = "dialer_passcode_hash"
     private const val KEY_DIALER_TRIGGER_NUMBER_DIGITS = "dialer_trigger_number_digits"
     private const val KEY_DIALER_TRIGGER_NUMBER_DISPLAY = "dialer_trigger_number_display"
+    private const val KEY_INTRO_PAYWALL_SHOWN = "intro_paywall_shown"
+    private const val KEY_LAST_PAYWALL_PROMPT_MS = "last_paywall_prompt_ms"
+    private const val KEY_APP_LAUNCH_COUNT_FOR_PAYWALL = "app_launch_count_paywall"
+    private const val KEY_TRIAL_NUDGE_EXPIRES_MS = "trial_nudge_expires_ms"
+    private const val KEY_TRIAL_NUDGE_STAGE_EXPIRED = "trial_nudge_stage_expired"
+    private const val KEY_TRIAL_NUDGE_DISMISSED_AT_MS = "trial_nudge_dismissed_at_ms"
+    private const val KEY_FREE_CALLS_DATE = "free_calls_date"
+    private const val KEY_FREE_CALLS_COUNT = "free_calls_count"
     private const val HEX_CHARS = "0123456789abcdef"
 
     const val DEFAULT_RECYCLE_BIN_RETENTION_DAYS = 14

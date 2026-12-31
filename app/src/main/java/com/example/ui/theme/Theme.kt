@@ -2,14 +2,17 @@ package com.example.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import com.example.lanfilebox.AccentColorEngine
 
 private val DarkColorScheme =
   darkColorScheme(
@@ -65,13 +68,42 @@ private val LightColorScheme =
     error = RoseError,
   )
 
+fun applyAccentOverride(
+  base: ColorScheme,
+  accentHex: String?,
+  isDark: Boolean,
+): ColorScheme {
+  val normalized = AccentColorEngine.normalizeHex(accentHex) ?: return base
+  val t = AccentColorEngine.deriveTokens(normalized)
+  val primary = Color(AccentColorEngine.toArgb(t.primaryHex))
+  val onPrimary = Color(AccentColorEngine.toArgb(t.onPrimaryHex))
+  val secondary = Color(AccentColorEngine.toArgb(t.secondaryHex))
+  val container =
+    Color(
+      AccentColorEngine.toArgb(if (isDark) t.containerDarkHex else t.containerLightHex),
+    )
+  val onContainer =
+    Color(
+      AccentColorEngine.toArgb(if (isDark) t.onContainerDarkHex else t.onContainerLightHex),
+    )
+  return base.copy(
+    primary = primary,
+    onPrimary = onPrimary,
+    primaryContainer = container,
+    onPrimaryContainer = onContainer,
+    secondary = secondary,
+    onSecondary = onPrimary,
+  )
+}
+
 @Composable
 fun LanFileBoxTheme(
   darkTheme: Boolean = true,
   dynamicColor: Boolean = false,
+  accentHex: String? = null,
   content: @Composable () -> Unit,
 ) {
-  val colorScheme =
+  val baseScheme =
     when {
       dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
         val context = LocalContext.current
@@ -79,6 +111,10 @@ fun LanFileBoxTheme(
       }
       darkTheme -> DarkColorScheme
       else -> LightColorScheme
+    }
+  val colorScheme =
+    remember(baseScheme, accentHex, darkTheme) {
+      applyAccentOverride(baseScheme, accentHex, isDark = darkTheme)
     }
 
   MaterialTheme(colorScheme = colorScheme, typography = AppTypography, content = content)
@@ -403,8 +439,12 @@ val ServerHubThemeOptions: List<ServerHubThemeOption> =
   )
 
 @Composable
-fun ServerHubTheme(preset: String = "modern_slate", content: @Composable () -> Unit) {
-  val colorScheme =
+fun ServerHubTheme(
+  preset: String = "modern_slate",
+  accentHex: String? = null,
+  content: @Composable () -> Unit,
+) {
+  val baseScheme =
     when (preset) {
       "high_contrast_dark" -> HighContrastDarkHubColorScheme
       "retro_green" -> RetroGreenHubColorScheme
@@ -415,6 +455,11 @@ fun ServerHubTheme(preset: String = "modern_slate", content: @Composable () -> U
       "nord_frost" -> NordFrostHubColorScheme
       "paper_light" -> PaperLightHubColorScheme
       else -> ModernSlateHubColorScheme
+    }
+  val isDark = preset != "paper_light"
+  val colorScheme =
+    remember(baseScheme, accentHex, isDark) {
+      applyAccentOverride(baseScheme, accentHex, isDark = isDark)
     }
   MaterialTheme(colorScheme = colorScheme, typography = AppTypography, content = content)
 }

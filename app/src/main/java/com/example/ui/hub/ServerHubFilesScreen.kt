@@ -20,6 +20,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,6 +39,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.json.JSONObject
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -47,7 +49,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,6 +62,7 @@ import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.AddToDrive
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.CheckBox
@@ -116,6 +121,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -123,11 +129,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -158,16 +173,24 @@ import com.example.lanfilebox.cloud.DriveConsentRequiredException
 import com.example.lanfilebox.cloud.DriveFileEntry
 import com.example.lanfilebox.cloud.GoogleDriveAuthManager
 import com.example.lanfilebox.cloud.GoogleDriveClient
+import com.example.lanfilebox.cloud.ProFeature
 import com.example.lanfilebox.hub.BrowserPreferences
 import com.example.lanfilebox.hub.FileFavoritesStore
 import com.example.lanfilebox.hub.WifiDirectShareManager
+import com.example.SignInActivity
 import com.example.ui.ExternalDriveTelemetryPanel
+import com.example.ui.ProLockBadge
+import com.example.ui.mouseBackForwardNavigation
+import com.example.ui.mouseDragToScrollGrid
+import com.example.ui.mouseDragToScrollLazy
+import com.example.ui.onMouseSecondaryClick
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -232,6 +255,8 @@ fun ServerHubFilesScreen(
   activeLanBaseUrl: String,
   initialRelativePath: String = "/",
   initialShowBreakdown: Boolean = false,
+  isPro: Boolean = true,
+  onRequirePro: ((ProFeature) -> Unit)? = null,
   onOpenWifiDirect: (() -> Unit)? = null,
   onBackToHub: () -> Unit,
 ) {
@@ -737,6 +762,68 @@ fun ServerHubFilesScreen(
       )
   }
 
+  var draggedEntry by remember { mutableStateOf<StorageOperations.FileEntry?>(null) }
+  var dragPointerInRoot by remember { mutableStateOf(Offset.Zero) }
+  var dragMoveDistancePx by remember { mutableStateOf(0f) }
+  var hoveredFolderPath by remember { mutableStateOf<String?>(null) }
+  var rootBoxCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+  val folderBoundsMap = remember { mutableStateMapOf<String, Rect>() }
+
+  LaunchedEffect(currentRelPath, selectedDriveId, isGridView) {
+    folderBoundsMap.clear()
+    draggedEntry = null
+    hoveredFolderPath = null
+  }
+
+  fun moveEntryToFolder(entry: StorageOperations.FileEntry, targetFolderPath: String) {
+    if (targetFolderPath == entry.path || targetFolderPath.startsWith(entry.path.trimEnd('/') + "/")) {
+      noticeBanner = "Cannot move \"${entry.name}\" into itself."
+      return
+    }
+    val vol = activeVolume ?: return
+    if (!isVolumeWritable || isGoogleDriveMode) return
+    isTransferring = true
+    transferMessage = "Moving \"${entry.name}\"..."
+    scope.launch {
+      val (code, resJson) =
+        withContext(Dispatchers.IO) {
+          val isSaf = vol.hasSafGrant && vol.accessSource == "saf"
+          if (isSaf) {
+            SafDriveManager.transferTargets(
+              context = context,
+              srcVol = vol,
+              dstVol = vol,
+              destDirRel = targetFolderPath,
+              paths = listOf(entry.path),
+              isCopy = false,
+            )
+          } else {
+            val destDir = StorageVolumeRegistry.resolveSafeTarget(vol, targetFolderPath)
+            StorageOperations.moveTargets(
+              sourceRootDir = vol.rootDir,
+              destRootDir = vol.rootDir,
+              resolveSourceSafe = { p -> StorageVolumeRegistry.resolveSafeTarget(vol, p) },
+              destDir = destDir,
+              paths = listOf(entry.path),
+              sourceDriveId = vol.id,
+              destDriveId = vol.id,
+            )
+          }
+        }
+      isTransferring = false
+      val jsonObj = runCatching { JSONObject(resJson) }.getOrNull()
+      val errorMsg = jsonObj?.optString("error", "").orEmpty().ifBlank {
+        jsonObj?.optString("reason", "").orEmpty()
+      }
+      val success = code in 200..299 && (jsonObj?.optBoolean("ok", true) != false)
+      val targetLabel = targetFolderPath.trimEnd('/').substringAfterLast('/').ifBlank { "/" }
+      noticeBanner =
+        if (success) "Moved \"${entry.name}\" into $targetLabel."
+        else "Move failed: ${errorMsg.ifBlank { "HTTP $code" }}"
+      refreshNonce++
+    }
+  }
+
   fun deleteSingleEntryNow(entry: StorageOperations.FileEntry) {
     if (isGoogleDriveMode) {
       scope.launch {
@@ -945,6 +1032,11 @@ fun ServerHubFilesScreen(
         driveFolderStack = driveFolderStack + DriveFolderBreadcrumb(folderId, entry.name)
         return
       }
+      if (!isPro) {
+        noticeBanner = "Viewing files requires LAN FileBox Pro. You can still browse folders on Free."
+        onRequirePro?.invoke(ProFeature.FILE_VIEWER)
+        return
+      }
       val driveEntry = driveEntriesMap[entry.path] ?: return
       isTransferring = true
       transferMessage = "Downloading \"${driveEntry.name}\" from Google Drive…"
@@ -972,6 +1064,11 @@ fun ServerHubFilesScreen(
         categoryFilter = FilesCategoryFilter.ALL
       }
       currentRelPath = entry.path
+      return
+    }
+    if (!isPro) {
+      noticeBanner = "Viewing files requires LAN FileBox Pro. You can still browse folders on Free."
+      onRequirePro?.invoke(ProFeature.FILE_VIEWER)
       return
     }
     val driveId = activeVolume?.id ?: StorageVolumeRegistry.INTERNAL_ID
@@ -1022,12 +1119,16 @@ fun ServerHubFilesScreen(
   }
 
   Surface(
-    modifier = Modifier.fillMaxSize().testTag("hub_files_screen"),
+    modifier =
+      Modifier.fillMaxSize()
+        .mouseBackForwardNavigation(onBack = { navigateUpOrBack() })
+        .testTag("hub_files_screen"),
     color = MaterialTheme.colorScheme.background,
   ) {
     Box(
       modifier =
         Modifier.fillMaxSize()
+          .onGloballyPositioned { rootBoxCoords = it }
           .windowInsetsPadding(WindowInsets.safeDrawing),
     ) {
       Column(modifier = Modifier.fillMaxSize()) {
@@ -1186,6 +1287,15 @@ fun ServerHubFilesScreen(
                   }
                 }
                 IconButton(
+                  onClick = { SignInActivity.launch(context) },
+                  modifier = Modifier.testTag("hub_files_account_btn"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Outlined.AccountCircle,
+                    contentDescription = "Google Sign-In & Account",
+                  )
+                }
+                IconButton(
                   onClick = {
                     volumes =
                       runCatching { StorageVolumeRegistry.reprobeDrives(context, prefs.getRootDirectory()) }
@@ -1195,6 +1305,37 @@ fun ServerHubFilesScreen(
                   modifier = Modifier.testTag("hub_files_refresh"),
                 ) {
                   Icon(Icons.Outlined.Refresh, contentDescription = "Refresh")
+                }
+              }
+            }
+
+            if (!isPro) {
+              Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("hub_files_free_browse_banner"),
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Text(
+                    text = "Free mode: Browse folders only • Upgrade to view files",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  TextButton(
+                    onClick = { onRequirePro?.invoke(ProFeature.FILE_VIEWER) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("hub_files_upgrade_btn"),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                  ) {
+                    ProLockBadge(label = "PRO")
+                  }
                 }
               }
             }
@@ -1664,9 +1805,14 @@ fun ServerHubFilesScreen(
               }
             }
             isGridView -> {
+              val gridState = rememberLazyGridState()
               LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = 112.dp),
-                modifier = Modifier.fillMaxSize().testTag("hub_files_grid"),
+                modifier =
+                  Modifier.fillMaxSize()
+                    .mouseDragToScrollGrid(gridState, enabled = draggedEntry == null)
+                    .testTag("hub_files_grid"),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 92.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1685,6 +1831,41 @@ fun ServerHubFilesScreen(
                     isFavorite = entry.path in favoritePaths,
                     isWritable = isVolumeWritable,
                     isCloudDrive = isGoogleDriveMode,
+                    enableDragMove = !selectionMode && isVolumeWritable && !isGoogleDriveMode,
+                    isDragSource = draggedEntry?.path == entry.path,
+                    isDropTargetHovered = entry.isDirectory && hoveredFolderPath == entry.path,
+                    onFolderBoundsChanged = { rect -> folderBoundsMap[entry.path] = rect },
+                    onDragMoveStart = { rootPt ->
+                      draggedEntry = entry
+                      dragPointerInRoot = rootPt
+                      dragMoveDistancePx = 0f
+                      hoveredFolderPath = null
+                    },
+                    onDragMoveUpdate = { rootPt ->
+                      dragMoveDistancePx += (rootPt - dragPointerInRoot).getDistance()
+                      dragPointerInRoot = rootPt
+                      val target =
+                        displayedEntries.firstOrNull { candidate ->
+                          candidate.isDirectory &&
+                            candidate.path != entry.path &&
+                            folderBoundsMap[candidate.path]?.contains(rootPt) == true
+                        }
+                      hoveredFolderPath = target?.path
+                    },
+                    onDragMoveEnd = {
+                      val activeDragged = draggedEntry
+                      val target = hoveredFolderPath
+                      val movedEnough = dragMoveDistancePx > 18f
+                      draggedEntry = null
+                      hoveredFolderPath = null
+                      dragMoveDistancePx = 0f
+                      if (activeDragged != null && target != null) {
+                        moveEntryToFolder(activeDragged, target)
+                      } else if (activeDragged != null && !movedEnough) {
+                        selectionMode = true
+                        selectedPaths = selectedPaths + activeDragged.path
+                      }
+                    },
                     onClick = { openEntry(entry) },
                     onLongClick = {
                       selectionMode = true
@@ -1726,8 +1907,13 @@ fun ServerHubFilesScreen(
               }
             }
             else -> {
+              val listState = rememberLazyListState()
               LazyColumn(
-                modifier = Modifier.fillMaxSize().testTag("hub_files_list"),
+                state = listState,
+                modifier =
+                  Modifier.fillMaxSize()
+                    .mouseDragToScrollLazy(listState, enabled = draggedEntry == null)
+                    .testTag("hub_files_list"),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
               ) {
@@ -1745,6 +1931,41 @@ fun ServerHubFilesScreen(
                     isFavorite = entry.path in favoritePaths,
                     isWritable = isVolumeWritable,
                     isCloudDrive = isGoogleDriveMode,
+                    enableDragMove = !selectionMode && isVolumeWritable && !isGoogleDriveMode,
+                    isDragSource = draggedEntry?.path == entry.path,
+                    isDropTargetHovered = entry.isDirectory && hoveredFolderPath == entry.path,
+                    onFolderBoundsChanged = { rect -> folderBoundsMap[entry.path] = rect },
+                    onDragMoveStart = { rootPt ->
+                      draggedEntry = entry
+                      dragPointerInRoot = rootPt
+                      dragMoveDistancePx = 0f
+                      hoveredFolderPath = null
+                    },
+                    onDragMoveUpdate = { rootPt ->
+                      dragMoveDistancePx += (rootPt - dragPointerInRoot).getDistance()
+                      dragPointerInRoot = rootPt
+                      val target =
+                        displayedEntries.firstOrNull { candidate ->
+                          candidate.isDirectory &&
+                            candidate.path != entry.path &&
+                            folderBoundsMap[candidate.path]?.contains(rootPt) == true
+                        }
+                      hoveredFolderPath = target?.path
+                    },
+                    onDragMoveEnd = {
+                      val activeDragged = draggedEntry
+                      val target = hoveredFolderPath
+                      val movedEnough = dragMoveDistancePx > 18f
+                      draggedEntry = null
+                      hoveredFolderPath = null
+                      dragMoveDistancePx = 0f
+                      if (activeDragged != null && target != null) {
+                        moveEntryToFolder(activeDragged, target)
+                      } else if (activeDragged != null && !movedEnough) {
+                        selectionMode = true
+                        selectedPaths = selectedPaths + activeDragged.path
+                      }
+                    },
                     onClick = { openEntry(entry) },
                     onLongClick = {
                       selectionMode = true
@@ -1785,6 +2006,58 @@ fun ServerHubFilesScreen(
                 }
               }
             }
+          }
+        }
+      }
+
+      // Transient floating drag badge while holding and dragging a file onto a folder
+      val activeDraggedFile = draggedEntry
+      if (activeDraggedFile != null) {
+        val rootOrigin = rootBoxCoords?.positionInRoot() ?: Offset.Zero
+        val localPt = dragPointerInRoot - rootOrigin
+        val hoveredName =
+          hoveredFolderPath?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        Surface(
+          shape = RoundedCornerShape(999.dp),
+          color =
+            if (hoveredName != null) MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.inverseSurface,
+          shadowElevation = 8.dp,
+          modifier =
+            Modifier.offset {
+              IntOffset(
+                x = (localPt.x - 90f).roundToInt().coerceAtLeast(12),
+                y = (localPt.y - 110f).roundToInt().coerceAtLeast(12),
+              )
+            }
+              .zIndex(10f)
+              .padding(horizontal = 4.dp),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Outlined.DriveFileMove,
+              contentDescription = null,
+              tint =
+                if (hoveredName != null) MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.inverseOnSurface,
+              modifier = Modifier.size(16.dp),
+            )
+            Text(
+              text =
+                if (hoveredName != null) "Move to $hoveredName"
+                else activeDraggedFile.name,
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color =
+                if (hoveredName != null) MaterialTheme.colorScheme.onPrimaryContainer
+                else MaterialTheme.colorScheme.inverseOnSurface,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
           }
         }
       }
@@ -2517,6 +2790,13 @@ private fun FileEntryGridCard(
   isFavorite: Boolean,
   isWritable: Boolean = true,
   isCloudDrive: Boolean = false,
+  enableDragMove: Boolean = false,
+  isDragSource: Boolean = false,
+  isDropTargetHovered: Boolean = false,
+  onFolderBoundsChanged: ((Rect) -> Unit)? = null,
+  onDragMoveStart: ((Offset) -> Unit)? = null,
+  onDragMoveUpdate: ((Offset) -> Unit)? = null,
+  onDragMoveEnd: (() -> Unit)? = null,
   onClick: () -> Unit,
   onLongClick: () -> Unit,
   onToggleFavorite: () -> Unit,
@@ -2533,6 +2813,7 @@ private fun FileEntryGridCard(
   val context = LocalContext.current
   var menuOpen by remember { mutableStateOf(false) }
   var thumb by remember(file, safTreeUri, entry.path) { mutableStateOf<Bitmap?>(null) }
+  var itemCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
   LaunchedEffect(file, safTreeUri, entry.path) {
     if (file != null && (entry.kind == "image" || entry.kind == "video" || entry.kind == "audio")) {
@@ -2545,15 +2826,53 @@ private fun FileEntryGridCard(
   Surface(
     shape = RoundedCornerShape(14.dp),
     color =
-      if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-      else MaterialTheme.colorScheme.surfaceContainer,
+      when {
+        isDropTargetHovered -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+        isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        isDragSource -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)
+        else -> MaterialTheme.colorScheme.surfaceContainer
+      },
     border =
-      if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-      else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+      when {
+        isDropTargetHovered -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        isSelected -> BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+        else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+      },
     modifier =
       Modifier.fillMaxWidth()
+        .onGloballyPositioned { coords ->
+          itemCoords = coords
+          if (entry.isDirectory) {
+            onFolderBoundsChanged?.invoke(coords.boundsInRoot())
+          }
+        }
         .clip(RoundedCornerShape(14.dp))
-        .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        .onMouseSecondaryClick { menuOpen = true }
+        .let { base ->
+          if (enableDragMove) {
+            base.pointerInput(entry.path, enableDragMove) {
+              detectDragGesturesAfterLongPress(
+                onDragStart = { startOffset ->
+                  val rootPt = itemCoords?.localToRoot(startOffset) ?: Offset.Zero
+                  onDragMoveStart?.invoke(rootPt)
+                },
+                onDrag = { change, _ ->
+                  change.consume()
+                  val rootPt = itemCoords?.localToRoot(change.position) ?: Offset.Zero
+                  onDragMoveUpdate?.invoke(rootPt)
+                },
+                onDragEnd = { onDragMoveEnd?.invoke() },
+                onDragCancel = { onDragMoveEnd?.invoke() },
+              )
+            }
+          } else {
+            base
+          }
+        }
+        .combinedClickable(
+          onClick = onClick,
+          onLongClick = if (!enableDragMove) onLongClick else null,
+        ),
   ) {
     Column(modifier = Modifier.fillMaxWidth()) {
       Box(
@@ -2659,6 +2978,13 @@ private fun FileEntryRow(
   isFavorite: Boolean,
   isWritable: Boolean = true,
   isCloudDrive: Boolean = false,
+  enableDragMove: Boolean = false,
+  isDragSource: Boolean = false,
+  isDropTargetHovered: Boolean = false,
+  onFolderBoundsChanged: ((Rect) -> Unit)? = null,
+  onDragMoveStart: ((Offset) -> Unit)? = null,
+  onDragMoveUpdate: ((Offset) -> Unit)? = null,
+  onDragMoveEnd: (() -> Unit)? = null,
   onClick: () -> Unit,
   onLongClick: () -> Unit,
   onToggleFavorite: () -> Unit,
@@ -2675,6 +3001,7 @@ private fun FileEntryRow(
   val context = LocalContext.current
   var menuOpen by remember { mutableStateOf(false) }
   var thumb by remember(file, safTreeUri, entry.path) { mutableStateOf<Bitmap?>(null) }
+  var itemCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
   LaunchedEffect(file, safTreeUri, entry.path) {
     if (file != null && (entry.kind == "image" || entry.kind == "video" || entry.kind == "audio")) {
@@ -2687,15 +3014,53 @@ private fun FileEntryRow(
   Surface(
     shape = RoundedCornerShape(14.dp),
     color =
-      if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-      else MaterialTheme.colorScheme.surfaceContainer,
+      when {
+        isDropTargetHovered -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+        isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+        isDragSource -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)
+        else -> MaterialTheme.colorScheme.surfaceContainer
+      },
     border =
-      if (isSelected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-      else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+      when {
+        isDropTargetHovered -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        isSelected -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+        else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+      },
     modifier =
       Modifier.fillMaxWidth()
+        .onGloballyPositioned { coords ->
+          itemCoords = coords
+          if (entry.isDirectory) {
+            onFolderBoundsChanged?.invoke(coords.boundsInRoot())
+          }
+        }
         .clip(RoundedCornerShape(14.dp))
-        .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        .onMouseSecondaryClick { menuOpen = true }
+        .let { base ->
+          if (enableDragMove) {
+            base.pointerInput(entry.path, enableDragMove) {
+              detectDragGesturesAfterLongPress(
+                onDragStart = { startOffset ->
+                  val rootPt = itemCoords?.localToRoot(startOffset) ?: Offset.Zero
+                  onDragMoveStart?.invoke(rootPt)
+                },
+                onDrag = { change, _ ->
+                  change.consume()
+                  val rootPt = itemCoords?.localToRoot(change.position) ?: Offset.Zero
+                  onDragMoveUpdate?.invoke(rootPt)
+                },
+                onDragEnd = { onDragMoveEnd?.invoke() },
+                onDragCancel = { onDragMoveEnd?.invoke() },
+              )
+            }
+          } else {
+            base
+          }
+        }
+        .combinedClickable(
+          onClick = onClick,
+          onLongClick = if (!enableDragMove) onLongClick else null,
+        ),
   ) {
     Row(
       modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),

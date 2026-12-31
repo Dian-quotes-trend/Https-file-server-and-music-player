@@ -18,6 +18,7 @@ class LanFileBoxApp : Application() {
     super.onCreate()
     // Initialize FirebaseApp without installing App Check here; MainActivity.onCreate installs App Check with the launch Intent.
     ensureFirebaseAppInitialized(this)
+    com.example.lanfilebox.cloud.BillingConfigManager.init(this)
     StorageVolumeRegistry.init(this)
     TrustedWifiMonitor.syncWithPrefs(this)
     TrustedWifiSyncManager.init(this)

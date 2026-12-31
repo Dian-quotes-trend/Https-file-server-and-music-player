@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.automirrored.outlined.VolumeDown
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -54,6 +56,7 @@ import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -97,6 +100,15 @@ import com.example.lanfilebox.HostAudioQueueTrack
 import com.example.lanfilebox.HostAudioStatus
 import com.example.lanfilebox.HostPlaybackState
 import com.example.lanfilebox.RepeatMode
+import com.example.lanfilebox.AccentColorBus
+import com.example.lanfilebox.cloud.ProEntitlementManager
+import com.example.lanfilebox.cloud.ProFeature
+import com.example.lanfilebox.cloud.ProStatusSnapshot
+import com.example.ui.ProLockBadge
+import com.example.ui.ProUpgradeDialog
+import com.example.ui.mouseBackForwardNavigation
+import com.example.ui.mouseDragToScroll
+import com.example.ui.mouseDragToScrollLazy
 import com.example.ui.theme.HubBackground
 import com.example.ui.theme.HubOutline
 import com.example.ui.theme.HubSurface
@@ -119,12 +131,81 @@ class MusicPlayerActivity : ComponentActivity() {
     super.onCreate(savedInstanceState)
     configureLockScreenWindow()
     enableEdgeToEdge()
+    AccentColorBus.update(ServerPreferences(applicationContext).getAccentColorHex())
     setContent {
-      val themePreset = ServerPreferences(this).getHubThemePreset()
-      ServerHubTheme(preset = themePreset) {
-        MusicPlayerScreen(
-          onBack = { finish() },
-        )
+      val themePreset = remember { ServerPreferences(this).getHubThemePreset() }
+      val accentHex by AccentColorBus.accentHex.collectAsStateWithLifecycle()
+      val proStatusFlow = remember { ProEntitlementManager.observeStatus(applicationContext) }
+      val proStatus by proStatusFlow.collectAsStateWithLifecycle(initialValue = ProStatusSnapshot())
+      var showPaywall by remember { mutableStateOf(false) }
+
+      ServerHubTheme(preset = themePreset, accentHex = accentHex) {
+        if (proStatus.hasFeature(ProFeature.MUSIC_PLAYER)) {
+          MusicPlayerScreen(
+            onBack = { finish() },
+          )
+        } else {
+          Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+          ) {
+            Column(
+              modifier = Modifier.fillMaxSize().padding(24.dp),
+              verticalArrangement = Arrangement.Center,
+              horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+              ProLockBadge(label = "PRO MUSIC")
+              Spacer(modifier = Modifier.height(14.dp))
+              Text(
+                text = "Music Player is a Pro Feature",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+              )
+              Spacer(modifier = Modifier.height(8.dp))
+              Text(
+                text = "Unlock continuous queue playback, smooth crossfade transitions, and live waveform visualizers with a 7-day free trial or LAN FileBox Pro.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+              )
+              Spacer(modifier = Modifier.height(20.dp))
+              Button(
+                onClick = { showPaywall = true },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("music_locked_upgrade_btn"),
+              ) {
+                Text("View Pro Plans")
+              }
+              Spacer(modifier = Modifier.height(8.dp))
+              OutlinedButton(
+                onClick = { SignInActivity.launch(this@MusicPlayerActivity) },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("music_locked_account_btn"),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.AccountCircle,
+                  contentDescription = null,
+                  modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (proStatus.isSignedIn) "Account & Plan" else "Sign in with Google")
+              }
+              Spacer(modifier = Modifier.height(8.dp))
+              TextButton(
+                onClick = { finish() },
+                modifier = Modifier.heightIn(min = 48.dp),
+              ) {
+                Text("Back")
+              }
+            }
+          }
+          if (showPaywall) {
+            ProUpgradeDialog(
+              highlightedFeature = ProFeature.MUSIC_PLAYER,
+              onOpenCloudSettings = { finish() },
+              onDismiss = { showPaywall = false },
+            )
+          }
+        }
       }
     }
   }
@@ -233,6 +314,7 @@ fun MusicPlayerScreen(
     HostAudioManager.toggle(context, rootDir, rootDir)
   }
 
+  val mainScrollState = rememberScrollState()
   Box(
     modifier =
       Modifier.fillMaxSize()
@@ -241,6 +323,7 @@ fun MusicPlayerScreen(
             colors = listOf(PlayerBackdropTop, PlayerBackdropMid, PlayerBackdropBottom)
           )
         )
+        .mouseBackForwardNavigation(onBack = onBack)
         .windowInsetsPadding(WindowInsets.safeDrawing)
         .testTag("music_player_root"),
     contentAlignment = Alignment.TopCenter,
@@ -256,7 +339,8 @@ fun MusicPlayerScreen(
         modifier =
           Modifier.widthIn(max = if (isWide) 960.dp else 540.dp)
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .mouseDragToScroll(mainScrollState)
+            .verticalScroll(mainScrollState)
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(if (maxHeight < 640.dp) 10.dp else 16.dp),
       ) {
@@ -266,6 +350,7 @@ fun MusicPlayerScreen(
           sleepTimerActive = liveSnapshot.sleepTimerActive,
           sleepTimerRemainingSec = liveSnapshot.sleepTimerRemainingSec,
           onBack = onBack,
+          onOpenAccount = { SignInActivity.launch(context) },
           onOpenSleepTimer = { showSleepTimerDialog = true },
         )
 
@@ -424,8 +509,14 @@ fun MusicPlayerScreen(
             )
           }
         } else {
+          val queueListState = rememberLazyListState()
           LazyColumn(
-            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).testTag("music_queue_list"),
+            state = queueListState,
+            modifier =
+              Modifier.fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .mouseDragToScrollLazy(queueListState)
+                .testTag("music_queue_list"),
             contentPadding = PaddingValues(vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
           ) {
@@ -507,6 +598,7 @@ private fun MusicTopBar(
   sleepTimerActive: Boolean,
   sleepTimerRemainingSec: Int,
   onBack: () -> Unit,
+  onOpenAccount: () -> Unit = {},
   onOpenSleepTimer: () -> Unit,
 ) {
   Row(
@@ -549,6 +641,17 @@ private fun MusicTopBar(
           },
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+
+    IconButton(
+      onClick = onOpenAccount,
+      modifier = Modifier.testTag("music_account_btn"),
+    ) {
+      Icon(
+        imageVector = Icons.Outlined.AccountCircle,
+        contentDescription = "Google Sign-In & Account",
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
       )
     }
 

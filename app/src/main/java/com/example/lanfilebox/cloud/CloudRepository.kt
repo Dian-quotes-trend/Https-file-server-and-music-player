@@ -388,7 +388,26 @@ class CloudRepository(
     val installId = PublicMetricPayloadBuilder.sanitizeId(snap.installId, "install-unknown")
     val docPath = "public_device_metrics/$installId"
     return try {
-      val signedIn = auth.currentUser != null
+      val currentUser = auth.currentUser
+      val signedIn = currentUser != null
+      val linkedUid = currentUser?.uid
+      val linkedEmail = currentUser?.email?.trim()?.takeIf { it.isNotEmpty() }?.take(200)
+      val activePlanTier =
+        if (linkedUid != null) {
+          runCatching {
+            val entSnap = db.collection("users").document(linkedUid)
+              .collection("entitlements").document(CloudLimits.ENTITLEMENT_DOC_CURRENT)
+              .get().await()
+            val entDoc = if (entSnap.exists()) {
+              entSnap.toObject(UserEntitlementDoc::class.java)
+            } else {
+              null
+            }
+            ProEntitlementManager.fromEntitlement(isSignedIn = true, doc = entDoc).tier
+          }.getOrDefault("free")
+        } else {
+          "free"
+        }
       val docRef = db.collection("public_device_metrics").document(installId)
       val prefs =
         context.applicationContext.getSharedPreferences(PUBLIC_METRIC_PREFS, Context.MODE_PRIVATE)
@@ -399,6 +418,9 @@ class CloudRepository(
           context = context,
           signedIn = signedIn,
           includeCreatedAt = true,
+          linkedUserId = linkedUid,
+          linkedEmail = linkedEmail,
+          planTier = activePlanTier,
         ).toMutableMap().apply {
           put("createdAt", FieldValue.serverTimestamp())
           put("updatedAt", FieldValue.serverTimestamp())
@@ -409,6 +431,9 @@ class CloudRepository(
           context = context,
           signedIn = signedIn,
           includeCreatedAt = false,
+          linkedUserId = linkedUid,
+          linkedEmail = linkedEmail,
+          planTier = activePlanTier,
         ).toMutableMap().apply {
           put("updatedAt", FieldValue.serverTimestamp())
         }
@@ -486,6 +511,7 @@ class CloudRepository(
           "countryCode" to if (includeDeviceInfo) locale.country.ifBlank { "UN" }.take(16) else null,
           "totalOpens" to if (includeDeviceInfo) snap.totalOpens.coerceIn(0L, 100_000_000L) else null,
           "crashTrace" to sanitizedCrash,
+          "status" to "open",
           "createdAt" to FieldValue.serverTimestamp(),
         ).filterValues { it != null }
 

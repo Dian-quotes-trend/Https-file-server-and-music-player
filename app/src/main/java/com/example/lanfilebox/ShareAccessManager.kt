@@ -216,7 +216,9 @@ object ShareAccessManager {
     isTargetDir: Boolean,
     fileSizeBytes: Long,
     children: List<Pair<String, Triple<Boolean, Long, String>>> = emptyList(),
+    accentHex: String? = AccentColorBus.accentHex.value,
   ): String {
+    val accentStyle = AccentColorEngine.buildWebUiAccentStyleBlock(accentHex)
     val tokenEsc = escapeHtml(share.token)
     val subNorm = sanitizeSubPath(subPath) ?: "/"
     val subEnc = URLEncoder.encode(subNorm, "UTF-8")
@@ -319,6 +321,7 @@ object ShareAccessManager {
   .preview-img { max-width: 100%; max-height: 440px; border-radius: 8px; }
   .preview-video { width: 100%; max-height: 460px; border-radius: 8px; }
 </style>
+$accentStyle
 </head>
 <body>
   <div class="wrap">

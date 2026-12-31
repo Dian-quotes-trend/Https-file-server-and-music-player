@@ -28,6 +28,15 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn() &&
+             ('email_verified' in request.auth.token) &&
+             request.auth.token.email_verified == true &&
+             ('email' in request.auth.token) &&
+             request.auth.token.email is string &&
+             request.auth.token.email.lower() == 'kakumba19@gmail.com';
+    }
+
     function isValidServerTimestamp(ts) {
       return ts is timestamp && ts <= request.time;
     }
@@ -59,6 +68,98 @@ service cloud.firestore {
              (!('note' in data) || (data.note is string && data.note.size() <= 200));
     }
 
+    function isValidPlanTier(tier) {
+      return tier in ['free', 'trial', 'monthly', 'quarterly', 'lifetime', 'pro', 'supporter'];
+    }
+
+    function isValidEntitlementPayload(data) {
+      return isValidPlanTier(data.tier) &&
+             data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 80 &&
+             data.active is bool &&
+             data.proFeaturesUnlocked is bool &&
+             (!('expiresAtMs' in data) || (data.expiresAtMs is int && data.expiresAtMs >= 0)) &&
+             (!('source' in data) || (data.source is string && data.source.size() <= 40)) &&
+             (!('trialInstallId' in data) || isValidId(data.trialInstallId)) &&
+             (!('lastTransactionId' in data) || isValidId(data.lastTransactionId)) &&
+             (!('submissionId' in data) || isValidId(data.submissionId)) &&
+             (!('grantedBy' in data) || (data.grantedBy is string && data.grantedBy.size() <= 200)) &&
+             isValidServerTimestamp(data.updatedAt);
+    }
+
+    function isValidTrialEntitlement(userId, entitlementId, data) {
+      return isOwner(userId) &&
+             entitlementId == 'current' &&
+             data.keys().hasAll([
+               'tier', 'planName', 'active', 'proFeaturesUnlocked',
+               'expiresAtMs', 'source', 'trialInstallId', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'tier', 'planName', 'active', 'proFeaturesUnlocked',
+               'expiresAtMs', 'source', 'trialInstallId', 'updatedAt'
+             ]) &&
+             data.source == 'trial' &&
+             data.tier == 'trial' &&
+             data.active == true &&
+             data.proFeaturesUnlocked == true &&
+             isValidEntitlementPayload(data) &&
+             data.expiresAtMs > request.time.toMillis() &&
+             data.expiresAtMs <= request.time.toMillis() + 691200000 &&
+             !exists(/databases/$(database)/documents/trial_claims/$(data.trialInstallId)) &&
+             existsAfter(/databases/$(database)/documents/trial_claims/$(data.trialInstallId)) &&
+             getAfter(/databases/$(database)/documents/trial_claims/$(data.trialInstallId)).data.userId == request.auth.uid;
+    }
+
+    function isDeviceNotBanned(installId) {
+      return !exists(/databases/$(database)/documents/device_bans/$(installId)) ||
+             get(/databases/$(database)/documents/device_bans/$(installId)).data.banned != true;
+    }
+
+    function isValidPromoEntitlement(userId, entitlementId, data) {
+      return isOwner(userId) &&
+             entitlementId == 'current' &&
+             data.keys().hasAll([
+               'tier', 'planName', 'active', 'proFeaturesUnlocked',
+               'expiresAtMs', 'source', 'lastTransactionId', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'tier', 'planName', 'active', 'proFeaturesUnlocked',
+               'expiresAtMs', 'source', 'lastTransactionId', 'updatedAt'
+             ]) &&
+             data.source == 'promo_code' &&
+             data.tier in ['trial', 'monthly', 'quarterly', 'lifetime'] &&
+             data.active == true &&
+             data.proFeaturesUnlocked == true &&
+             isValidEntitlementPayload(data) &&
+             !exists(/databases/$(database)/documents/promo_redemptions/$(data.lastTransactionId + '_' + userId)) &&
+             existsAfter(/databases/$(database)/documents/promo_redemptions/$(data.lastTransactionId + '_' + userId)) &&
+             getAfter(/databases/$(database)/documents/promo_redemptions/$(data.lastTransactionId + '_' + userId)).data.userId == request.auth.uid &&
+             getAfter(/databases/$(database)/documents/promo_redemptions/$(data.lastTransactionId + '_' + userId)).data.tier == data.tier;
+    }
+
+    function isValidAiVerifiedEntitlement(userId, entitlementId, data) {
+      return isOwner(userId) &&
+             entitlementId == 'current' &&
+             data.keys().hasAll([
+               'tier', 'planName', 'active', 'proFeaturesUnlocked',
+               'expiresAtMs', 'source', 'lastTransactionId', 'submissionId', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'tier', 'planName', 'active', 'proFeaturesUnlocked',
+               'expiresAtMs', 'source', 'lastTransactionId', 'submissionId', 'updatedAt'
+             ]) &&
+             data.source == 'ai_verified' &&
+             data.tier in ['monthly', 'quarterly', 'lifetime'] &&
+             data.active == true &&
+             data.proFeaturesUnlocked == true &&
+             isValidEntitlementPayload(data) &&
+             !exists(/databases/$(database)/documents/used_transactions/$(data.lastTransactionId)) &&
+             existsAfter(/databases/$(database)/documents/used_transactions/$(data.lastTransactionId)) &&
+             getAfter(/databases/$(database)/documents/used_transactions/$(data.lastTransactionId)).data.userId == request.auth.uid &&
+             existsAfter(/databases/$(database)/documents/payment_submissions/$(data.submissionId)) &&
+             getAfter(/databases/$(database)/documents/payment_submissions/$(data.submissionId)).data.userId == request.auth.uid &&
+             getAfter(/databases/$(database)/documents/payment_submissions/$(data.submissionId)).data.status == 'auto_approved';
+    }
+
     function isValidPublicDeviceMetric(data) {
       return isValidId(data.installId) &&
              data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 32 &&
@@ -77,7 +178,10 @@ service cloud.firestore {
              data.activeDaysLast7Days is int && data.activeDaysLast7Days >= 0 && data.activeDaysLast7Days <= 7 &&
              data.serverStarts is int && data.serverStarts >= 0 && data.serverStarts <= 100000000 &&
              data.lastActiveDate is string && data.lastActiveDate.size() <= 32 &&
-             (!('signedIn' in data) || data.signedIn is bool);
+             (!('signedIn' in data) || data.signedIn is bool) &&
+             (!('planTier' in data) || isValidPlanTier(data.planTier)) &&
+             (!('linkedUserId' in data) || (isSignedIn() && isValidId(data.linkedUserId) && data.linkedUserId == request.auth.uid)) &&
+             (!('linkedEmail' in data) || (isSignedIn() && data.linkedEmail is string && data.linkedEmail.size() <= 200));
     }
 
     function isValidPublicBugReport(data) {
@@ -88,6 +192,7 @@ service cloud.firestore {
              data.versionCode is int && data.versionCode >= 0 && data.versionCode <= 1000000 &&
              data.source is string && data.source.size() >= 1 && data.source.size() <= 32 &&
              data.includeDeviceInfo is bool &&
+             (!('status' in data) || data.status == 'open') &&
              (!('deviceName' in data) || (data.deviceName is string && data.deviceName.size() <= 120)) &&
              (!('androidVersion' in data) || (data.androidVersion is string && data.androidVersion.size() <= 32)) &&
              (!('countryCode' in data) || (data.countryCode is string && data.countryCode.size() <= 16)) &&
@@ -95,10 +200,87 @@ service cloud.firestore {
              (!('crashTrace' in data) || (data.crashTrace is string && data.crashTrace.size() <= 3000));
     }
 
-    // 4. Signed-In Owner-Scoped User Space (Settings Optional Account)
+    function isValidPaymentSubmission(data) {
+      return data.userId == request.auth.uid &&
+             data.userEmail is string && data.userEmail.size() <= 200 &&
+             data.userDisplayName is string && data.userDisplayName.size() <= 120 &&
+             isValidId(data.installId) &&
+             data.selectedPlan in ['monthly', 'quarterly', 'lifetime'] &&
+             data.expectedAmountUgx is int && data.expectedAmountUgx >= 1000 && data.expectedAmountUgx <= 10000000 &&
+             data.status in ['auto_approved', 'pending_review', 'rejected'] &&
+             data.network is string && data.network.size() <= 48 &&
+             data.recipientName is string && data.recipientName.size() <= 120 &&
+             data.recipientPhone is string && data.recipientPhone.size() <= 32 &&
+             data.amountUgx is int && data.amountUgx >= 0 && data.amountUgx <= 10000000 &&
+             data.currency is string && data.currency.size() <= 12 &&
+             data.transactionId is string && data.transactionId.size() <= 64 &&
+             data.receiptDate is string && data.receiptDate.size() <= 64 &&
+             (data.confidenceScore is int || data.confidenceScore is float) &&
+             data.confidenceScore >= 0 && data.confidenceScore <= 1 &&
+             data.aiSummary is string && data.aiSummary.size() <= 400 &&
+              (!('receiptThumbBase64' in data) || (data.receiptThumbBase64 is string && data.receiptThumbBase64.size() <= 120000)) &&
+              (!('countryCode' in data) || (data.countryCode is string && data.countryCode.size() <= 16)) &&
+              (!('amountLocal' in data) || (data.amountLocal is int && data.amountLocal >= 0 && data.amountLocal <= 10000000)) &&
+              (!('expectedAmountLocal' in data) || (data.expectedAmountLocal is int && data.expectedAmountLocal >= 0 && data.expectedAmountLocal <= 10000000)) &&
+              isValidServerTimestamp(data.createdAt) &&
+              isValidServerTimestamp(data.updatedAt);
+    }
+
+    function isValidBillingConfig(data) {
+      return data.recipientPhone is string && data.recipientPhone.size() >= 7 && data.recipientPhone.size() <= 24 &&
+             data.recipientName is string && data.recipientName.size() >= 2 && data.recipientName.size() <= 120 &&
+             data.countryNotice is string && data.countryNotice.size() >= 2 && data.countryNotice.size() <= 160 &&
+             data.monthlyPriceUgx is int && data.monthlyPriceUgx >= 1000 && data.monthlyPriceUgx <= 10000000 &&
+             data.quarterlyPriceUgx is int && data.quarterlyPriceUgx >= 1000 && data.quarterlyPriceUgx <= 10000000 &&
+             data.lifetimePriceUgx is int && data.lifetimePriceUgx >= 1000 && data.lifetimePriceUgx <= 10000000 &&
+             data.currency is string && data.currency.size() >= 2 && data.currency.size() <= 12 &&
+             (!('multiCountryEnabled' in data) || data.multiCountryEnabled is bool) &&
+             (!('enabledCountries' in data) || (data.enabledCountries is list && data.enabledCountries.size() <= 12)) &&
+             (!('countryConfigs' in data) || (data.countryConfigs is map && data.countryConfigs.keys().size() <= 12)) &&
+             (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 200)) &&
+             isValidServerTimestamp(data.updatedAt);
+    }
+
+    function isValidPromoCode(data) {
+      return data.code is string && data.code.matches('^[A-Z0-9_\\-]{4,24}$') &&
+             data.tier in ['trial', 'monthly', 'quarterly', 'lifetime'] &&
+             data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 80 &&
+             data.active is bool &&
+             data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 100000 &&
+             data.usesCount is int && data.usesCount >= 0 && data.usesCount <= data.maxUses &&
+             data.expiresAtMs is int && data.expiresAtMs >= 0 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 160)) &&
+             (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 200)) &&
+             isValidServerTimestamp(data.createdAt) &&
+             isValidServerTimestamp(data.updatedAt);
+    }
+
+    function isValidBroadcastNotice(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
+             data.severity in ['info', 'warning', 'critical'] &&
+             data.active is bool &&
+             (!('actionLabel' in data) || (data.actionLabel is string && data.actionLabel.size() <= 40)) &&
+             (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 200)) &&
+             isValidServerTimestamp(data.updatedAt);
+    }
+
+    function isValidDeviceBan(installId, data) {
+      return isValidId(installId) &&
+             data.installId == installId &&
+             data.banned is bool &&
+             data.reason is string && data.reason.size() <= 240 &&
+             (!('deviceName' in data) || (data.deviceName is string && data.deviceName.size() <= 120)) &&
+             (!('linkedEmail' in data) || (data.linkedEmail is string && data.linkedEmail.size() <= 200)) &&
+             data.bannedBy is string && data.bannedBy.size() >= 1 && data.bannedBy.size() <= 200 &&
+             (!('createdAt' in data) || isValidServerTimestamp(data.createdAt)) &&
+             isValidServerTimestamp(data.updatedAt);
+    }
+
+    // 4. Signed-In Owner-Scoped User Space (Admin can list/get for operator console)
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if isOwner(userId);
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if isOwner(userId) || isAdmin();
 
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
@@ -167,17 +349,52 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(fileId);
       }
 
-      // 4c. Premium Entitlement Status (Read-only on client; backend/billing-managed only)
+      // 4c. Premium Entitlement Status (Admin full control; Owner only via atomic trial or AI-verified locks)
       match /entitlements/{entitlementId} {
-        allow get: if isOwner(userId) && isValidId(entitlementId);
-        allow list: if isOwner(userId);
-        allow create, update, delete: if false;
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(entitlementId);
+        allow list: if isOwner(userId) || isAdmin();
+
+        allow create: if (
+                           isAdmin() &&
+                           isValidId(entitlementId) &&
+                           incoming().keys().hasAll(['tier', 'planName', 'active', 'proFeaturesUnlocked', 'updatedAt']) &&
+                           incoming().keys().hasOnly([
+                             'tier', 'planName', 'active', 'proFeaturesUnlocked', 'expiresAtMs', 'expiresAt',
+                             'source', 'trialInstallId', 'lastTransactionId', 'submissionId', 'grantedBy', 'updatedAt'
+                           ]) &&
+                           isValidEntitlementPayload(incoming())
+                         ) ||
+                         isValidTrialEntitlement(userId, entitlementId, incoming()) ||
+                         isValidAiVerifiedEntitlement(userId, entitlementId, incoming()) ||
+                         isValidPromoEntitlement(userId, entitlementId, incoming());
+
+        allow update: if (
+                           isAdmin() &&
+                           isValidId(entitlementId) &&
+                           incoming().keys().hasAll(['tier', 'planName', 'active', 'proFeaturesUnlocked', 'updatedAt']) &&
+                           incoming().keys().hasOnly([
+                             'tier', 'planName', 'active', 'proFeaturesUnlocked', 'expiresAtMs', 'expiresAt',
+                             'source', 'trialInstallId', 'lastTransactionId', 'submissionId', 'grantedBy', 'updatedAt'
+                           ]) &&
+                           isValidEntitlementPayload(incoming())
+                         ) ||
+                         (existing().source != 'trial' && isValidTrialEntitlement(userId, entitlementId, incoming())) ||
+                         isValidAiVerifiedEntitlement(userId, entitlementId, incoming()) ||
+                         isValidPromoEntitlement(userId, entitlementId, incoming());
+
+        allow delete: if false;
       }
     }
 
-    // 5. Open Write-Only Bucket (Accessible Without Sign-In; No Read/List/Delete to Prevent Scraping)
+    // 4d. Verified Admin Collection-Group Read for Pro Subscriber Analytics
+    match /{path=**}/entitlements/{entitlementId} {
+      allow get, list: if isAdmin();
+    }
+
+    // 5. Device Metrics Bucket (Write-only for guests/users; Admin can read/list and sync planTier)
     match /public_device_metrics/{installId} {
-      allow get, list, delete: if false;
+      allow get, list: if isAdmin();
+      allow delete: if false;
 
       allow create: if isValidId(installId) &&
                        incoming().installId == installId &&
@@ -193,28 +410,43 @@ service cloud.firestore {
                          'deviceModel', 'deviceName', 'androidVersion', 'apiLevel',
                          'countryCode', 'countryName', 'locale', 'timezone',
                          'totalOpens', 'opensLast7Days', 'activeDaysLast7Days',
-                         'serverStarts', 'lastActiveDate', 'signedIn', 'createdAt', 'updatedAt'
+                         'serverStarts', 'lastActiveDate', 'signedIn',
+                         'linkedUserId', 'linkedEmail', 'planTier', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidServerTimestamp(incoming().createdAt) &&
                        isValidServerTimestamp(incoming().updatedAt) &&
                        isValidPublicDeviceMetric(incoming());
 
-      allow update: if isValidId(installId) &&
-                       isValidPublicDeviceMetric(incoming()) &&
-                       incoming().installId == existing().installId &&
-                       incoming().createdAt == existing().createdAt &&
-                       isValidServerTimestamp(incoming().updatedAt) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'appVersion', 'versionCode', 'deviceManufacturer', 'deviceModel',
-                         'deviceName', 'androidVersion', 'apiLevel', 'countryCode',
-                         'countryName', 'locale', 'timezone', 'totalOpens',
-                         'opensLast7Days', 'activeDaysLast7Days', 'serverStarts',
-                         'lastActiveDate', 'signedIn', 'updatedAt'
-                       ]);
+      allow update: if (
+                         isValidId(installId) &&
+                         isValidPublicDeviceMetric(incoming()) &&
+                         incoming().installId == existing().installId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidServerTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'appVersion', 'versionCode', 'deviceManufacturer', 'deviceModel',
+                           'deviceName', 'androidVersion', 'apiLevel', 'countryCode',
+                           'countryName', 'locale', 'timezone', 'totalOpens',
+                           'opensLast7Days', 'activeDaysLast7Days', 'serverStarts',
+                           'lastActiveDate', 'signedIn', 'linkedUserId', 'linkedEmail',
+                           'planTier', 'updatedAt'
+                         ])
+                       ) ||
+                       (
+                         isAdmin() &&
+                         isValidId(installId) &&
+                         incoming().installId == existing().installId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidPlanTier(incoming().planTier) &&
+                         isValidServerTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['planTier', 'updatedAt'])
+                       );
     }
 
+    // 6. Bug Reports & Crash Traces (Guests create; verified Admin reads and marks resolved/open)
     match /public_bug_reports/{reportId} {
-      allow get, list, update, delete: if false;
+      allow get, list: if isAdmin();
+      allow delete: if false;
 
       allow create: if isValidId(reportId) &&
                        incoming().keys().hasAll([
@@ -224,10 +456,201 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'installId', 'category', 'description', 'appVersion',
                          'versionCode', 'source', 'includeDeviceInfo', 'deviceName',
-                         'androidVersion', 'countryCode', 'totalOpens', 'crashTrace', 'createdAt'
+                         'androidVersion', 'countryCode', 'totalOpens', 'crashTrace', 'status', 'createdAt'
                        ]) &&
                        isValidServerTimestamp(incoming().createdAt) &&
                        isValidPublicBugReport(incoming());
+
+      allow update: if isAdmin() &&
+                       isValidId(reportId) &&
+                       incoming().installId == existing().installId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().status in ['open', 'resolved'] &&
+                       (!('resolvedBy' in incoming()) || incoming().resolvedBy == null || (incoming().resolvedBy is string && incoming().resolvedBy.size() <= 200)) &&
+                       isValidServerTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedBy', 'updatedAt']);
+    }
+
+    // 7. One-Time Per-Device 7-Day Trial Claim Locks (Admin can list for trial conversion analytics)
+    match /trial_claims/{installId} {
+      allow get: if isSignedIn() && isValidId(installId);
+      allow list: if isAdmin();
+      allow update, delete: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(installId) &&
+                       isDeviceNotBanned(installId) &&
+                       incoming().keys().hasAll(['installId', 'userId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['installId', 'userId', 'createdAt']) &&
+                       incoming().installId == installId &&
+                       incoming().userId == request.auth.uid &&
+                       isValidServerTimestamp(incoming().createdAt);
+    }
+
+    // 8. Replay-Protection Transaction ID Locks
+    match /used_transactions/{txId} {
+      allow get: if isSignedIn() && isValidId(txId);
+      allow list: if isAdmin();
+      allow update, delete: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(txId) &&
+                       incoming().keys().hasAll(['txId', 'userId', 'submissionId', 'planTier', 'amountUgx', 'createdAt']) &&
+                       incoming().keys().hasOnly(['txId', 'userId', 'submissionId', 'planTier', 'amountUgx', 'createdAt']) &&
+                       incoming().txId == txId &&
+                       (isAdmin() || incoming().userId == request.auth.uid) &&
+                       isValidId(incoming().submissionId) &&
+                       incoming().planTier in ['monthly', 'quarterly', 'lifetime'] &&
+                       incoming().amountUgx is int && incoming().amountUgx >= 0 && incoming().amountUgx <= 10000000 &&
+                       isValidServerTimestamp(incoming().createdAt);
+    }
+
+    // 9. Mobile Money Payment Proof Submissions
+    match /payment_submissions/{subId} {
+      allow get: if isSignedIn() && isValidId(subId) && (isAdmin() || existing().userId == request.auth.uid);
+      allow list: if isSignedIn() && (isAdmin() || resource.data.userId == request.auth.uid);
+      allow delete: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(subId) &&
+                       isDeviceNotBanned(incoming().installId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'userEmail', 'userDisplayName', 'installId',
+                         'selectedPlan', 'expectedAmountUgx', 'status',
+                         'network', 'recipientName', 'recipientPhone',
+                         'amountUgx', 'currency', 'transactionId', 'receiptDate',
+                         'confidenceScore', 'aiSummary', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'userEmail', 'userDisplayName', 'installId',
+                         'selectedPlan', 'expectedAmountUgx', 'status',
+                         'network', 'recipientName', 'recipientPhone',
+                         'amountUgx', 'currency', 'transactionId', 'receiptDate',
+                         'confidenceScore', 'aiSummary', 'receiptThumbBase64',
+                         'countryCode', 'amountLocal', 'expectedAmountLocal',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidPaymentSubmission(incoming());
+
+      allow update: if isAdmin() &&
+                       isValidId(subId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().status in ['approved', 'rejected', 'pending_review', 'auto_approved'] &&
+                       (!('reviewNote' in incoming()) || (incoming().reviewNote is string && incoming().reviewNote.size() <= 240)) &&
+                       (!('reviewedBy' in incoming()) || (incoming().reviewedBy is string && incoming().reviewedBy.size() <= 200)) &&
+                       isValidServerTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewNote', 'reviewedBy', 'updatedAt']);
+    }
+
+    // 10. Dynamic App Configuration (Billing + Global Broadcast Notice; strictly Admin-only writable)
+    match /app_config/{docId} {
+      allow get: if docId == 'billing' || docId == 'broadcast';
+      allow list: if false;
+      allow create, update: if isAdmin() && (
+                               (
+                                 docId == 'billing' &&
+                                 incoming().keys().hasAll([
+                                   'recipientPhone', 'recipientName', 'countryNotice',
+                                   'monthlyPriceUgx', 'quarterlyPriceUgx', 'lifetimePriceUgx',
+                                   'currency', 'updatedAt'
+                                 ]) &&
+                                 incoming().keys().hasOnly([
+                                   'recipientPhone', 'recipientName', 'countryNotice',
+                                   'monthlyPriceUgx', 'quarterlyPriceUgx', 'lifetimePriceUgx',
+                                   'currency', 'multiCountryEnabled', 'enabledCountries', 'countryConfigs',
+                                   'updatedBy', 'updatedAt'
+                                 ]) &&
+                                 isValidBillingConfig(incoming())
+                               ) ||
+                               (
+                                 docId == 'broadcast' &&
+                                 incoming().keys().hasAll(['title', 'message', 'severity', 'active', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['title', 'message', 'severity', 'active', 'actionLabel', 'updatedBy', 'updatedAt']) &&
+                                 isValidBroadcastNotice(incoming())
+                               )
+                             );
+      allow delete: if isAdmin() && docId == 'broadcast';
+    }
+
+    // 11. Admin Promotional Codes & Per-User Redemption Locks
+    match /promo_codes/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(code) &&
+                       incoming().code == code &&
+                       incoming().keys().hasAll([
+                         'code', 'tier', 'planName', 'active', 'maxUses',
+                         'usesCount', 'expiresAtMs', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'code', 'tier', 'planName', 'active', 'maxUses',
+                         'usesCount', 'expiresAtMs', 'note', 'createdBy', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidPromoCode(incoming());
+
+      allow update: if (
+                         isAdmin() &&
+                         isValidId(code) &&
+                         incoming().code == existing().code &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().keys().hasOnly([
+                           'code', 'tier', 'planName', 'active', 'maxUses',
+                           'usesCount', 'expiresAtMs', 'note', 'createdBy', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidPromoCode(incoming())
+                       ) ||
+                       (
+                         isSignedIn() &&
+                         isValidId(code) &&
+                         existing().active == true &&
+                         existing().usesCount < existing().maxUses &&
+                         (existing().expiresAtMs == 0 || existing().expiresAtMs > request.time.toMillis()) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['usesCount', 'updatedAt']) &&
+                         incoming().usesCount == existing().usesCount + 1 &&
+                         isValidServerTimestamp(incoming().updatedAt) &&
+                         existsAfter(/databases/$(database)/documents/promo_redemptions/$(code + '_' + request.auth.uid))
+                       );
+
+      allow delete: if isAdmin();
+    }
+
+    match /promo_redemptions/{redemptionId} {
+      allow get: if isSignedIn() && (isAdmin() || existing().userId == request.auth.uid);
+      allow list: if isAdmin();
+      allow update, delete: if false;
+
+      allow create: if isSignedIn() &&
+                       incoming().keys().hasAll(['code', 'userId', 'installId', 'tier', 'createdAt']) &&
+                       incoming().keys().hasOnly(['code', 'userId', 'userEmail', 'installId', 'tier', 'createdAt']) &&
+                       incoming().userId == request.auth.uid &&
+                       isValidId(incoming().installId) &&
+                       redemptionId == incoming().code + '_' + request.auth.uid &&
+                       isDeviceNotBanned(incoming().installId) &&
+                       exists(/databases/$(database)/documents/promo_codes/$(incoming().code)) &&
+                       get(/databases/$(database)/documents/promo_codes/$(incoming().code)).data.active == true &&
+                       get(/databases/$(database)/documents/promo_codes/$(incoming().code)).data.tier == incoming().tier &&
+                       get(/databases/$(database)/documents/promo_codes/$(incoming().code)).data.usesCount < get(/databases/$(database)/documents/promo_codes/$(incoming().code)).data.maxUses &&
+                       (get(/databases/$(database)/documents/promo_codes/$(incoming().code)).data.expiresAtMs == 0 || get(/databases/$(database)/documents/promo_codes/$(incoming().code)).data.expiresAtMs > request.time.toMillis()) &&
+                       (!('userEmail' in incoming()) || (incoming().userEmail is string && incoming().userEmail.size() <= 200)) &&
+                       isValidServerTimestamp(incoming().createdAt);
+    }
+
+    // 12. Admin Device Ban Controls (device checks own installId; Admin full control)
+    match /device_bans/{installId} {
+      allow get: if isValidId(installId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+                       incoming().keys().hasAll(['installId', 'banned', 'reason', 'bannedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['installId', 'banned', 'reason', 'deviceName', 'linkedEmail', 'bannedBy', 'createdAt', 'updatedAt']) &&
+                       isValidDeviceBan(installId, incoming());
+      allow update: if isAdmin() &&
+                       incoming().keys().hasAll(['installId', 'banned', 'reason', 'bannedBy', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['installId', 'banned', 'reason', 'deviceName', 'linkedEmail', 'bannedBy', 'createdAt', 'updatedAt']) &&
+                       isValidDeviceBan(installId, incoming());
+      allow delete: if isAdmin();
     }
   }
 }

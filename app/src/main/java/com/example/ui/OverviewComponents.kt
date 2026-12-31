@@ -1,8 +1,12 @@
 package com.example.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -444,15 +448,26 @@ fun VitalsGridSection(
     val vitalTiles: List<@Composable (Modifier) -> Unit> =
       listOf(
         { tileModifier ->
+          val animatedBattery by animateIntAsState(
+            targetValue = stats.batteryPercent.coerceIn(0, 100),
+            animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+            label = "overview_battery_pct",
+          )
           VitalTileCard(
             modifier = tileModifier,
             testTag = "vital_card_battery",
             label = "Battery",
-            value = "${stats.batteryPercent}%",
+            value = "$animatedBattery%",
             subtitle = if (stats.isCharging) "Charging" else "On battery",
             progress = (stats.batteryPercent / 100f).coerceIn(0.05f, 1f),
-            ringColor = if (stats.batteryPercent <= 20) RoseError else AmberAccent,
+            ringColor =
+              when {
+                stats.batteryPercent <= 20 -> RoseError
+                stats.isCharging -> EmeraldOnline
+                else -> AmberAccent
+              },
             icon = if (stats.isCharging) Icons.Outlined.BatteryChargingFull else Icons.Outlined.BatteryStd,
+            pulseGauge = stats.isCharging || stats.batteryPercent <= 15,
           )
         },
         { tileModifier ->
@@ -465,18 +480,30 @@ fun VitalsGridSection(
             progress = tempRatio,
             ringColor = if (stats.batteryTempC >= 42f) RoseError else AmberAccent,
             icon = Icons.Outlined.Thermostat,
+            pulseGauge = stats.batteryTempC >= 42f,
           )
         },
         { tileModifier ->
+          val animatedCpu by animateIntAsState(
+            targetValue = stats.cpuLoadPercent.coerceIn(0, 100),
+            animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+            label = "overview_cpu_pct",
+          )
           VitalTileCard(
             modifier = tileModifier,
             testTag = "vital_card_cpu",
             label = "CPU",
-            value = "${stats.cpuLoadPercent}%",
+            value = "$animatedCpu%",
             subtitle = "${stats.cpuCores} cores",
             progress = (stats.cpuLoadPercent / 100f).coerceIn(0.06f, 1f),
-            ringColor = MaterialTheme.colorScheme.primary,
+            ringColor =
+              when {
+                stats.cpuLoadPercent >= 85 -> RoseError
+                stats.cpuLoadPercent >= 65 -> AmberAccent
+                else -> MaterialTheme.colorScheme.primary
+              },
             icon = Icons.Outlined.Speed,
+            pulseGauge = stats.cpuLoadPercent >= 75,
           )
         },
         { tileModifier ->
@@ -589,6 +616,7 @@ private fun VitalTileCard(
   progress: Float,
   ringColor: Color,
   icon: ImageVector,
+  pulseGauge: Boolean = false,
 ) {
   ElevatedCard(
     modifier = modifier.testTag(testTag),
@@ -607,6 +635,7 @@ private fun VitalTileCard(
           progress = progress,
           color = ringColor,
           icon = icon,
+          pulse = pulseGauge,
         )
         Text(
           text = label,
@@ -641,13 +670,44 @@ private fun RingGaugeIcon(
   progress: Float,
   color: Color,
   icon: ImageVector,
+  pulse: Boolean = false,
 ) {
   val trackColor = MaterialTheme.colorScheme.surfaceVariant
+  val animatedProgress by animateFloatAsState(
+    targetValue = progress.coerceIn(0f, 1f),
+    animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+    label = "ring_gauge_progress",
+  )
+  val animatedColor by animateColorAsState(
+    targetValue = color,
+    animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+    label = "ring_gauge_color",
+  )
+  val pulseAlpha =
+    if (pulse) {
+      val transition = rememberInfiniteTransition(label = "ring_gauge_pulse")
+      val anim by transition.animateFloat(
+        initialValue = 0.08f,
+        targetValue = 0.28f,
+        animationSpec = infiniteRepeatable(
+          animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+          repeatMode = RepeatMode.Reverse,
+        ),
+        label = "ring_pulse_alpha",
+      )
+      anim
+    } else {
+      0f
+    }
+
   Box(
     modifier = Modifier.size(34.dp),
     contentAlignment = Alignment.Center,
   ) {
     Canvas(modifier = Modifier.size(34.dp)) {
+      if (pulseAlpha > 0f) {
+        drawCircle(color = animatedColor.copy(alpha = pulseAlpha))
+      }
       val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
       drawArc(
         color = trackColor,
@@ -657,9 +717,9 @@ private fun RingGaugeIcon(
         style = stroke,
       )
       drawArc(
-        color = color,
+        color = animatedColor,
         startAngle = -90f,
-        sweepAngle = 360f * progress.coerceIn(0f, 1f),
+        sweepAngle = 360f * animatedProgress,
         useCenter = false,
         style = stroke,
       )
@@ -667,7 +727,7 @@ private fun RingGaugeIcon(
     Icon(
       imageVector = icon,
       contentDescription = null,
-      tint = color,
+      tint = animatedColor,
       modifier = Modifier.size(16.dp),
     )
   }

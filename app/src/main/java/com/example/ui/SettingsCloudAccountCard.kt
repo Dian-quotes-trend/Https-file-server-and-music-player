@@ -78,6 +78,7 @@ import com.example.lanfilebox.cloud.SettingsBackupDoc
 import com.example.lanfilebox.cloud.UserEntitlementDoc
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.EmeraldOnline
+import com.example.lanfilebox.cloud.CloudRepository
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -85,6 +86,8 @@ import com.google.firebase.auth.auth
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsCloudAccountCard(
@@ -187,6 +190,9 @@ fun SettingsCloudAccountCard(
                 isSigningIn = false
                 authError = null
                 currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                scope.launch(Dispatchers.IO) {
+                  runCatching { CloudRepository(context).uploadPublicDeviceMetric(context) }
+                }
                 onToast("Signed in to Google Cloud Account")
               },
               onAuthError = { msg ->

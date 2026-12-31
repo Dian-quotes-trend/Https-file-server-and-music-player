@@ -5,8 +5,9 @@ import com.example.BuildConfig
 import com.example.lanfilebox.whatsapp.WhatsAppWebUiModule
 
 object WebUiTemplate {
-  fun buildPinGateHtml(errorMessage: String = ""): String {
+  fun buildPinGateHtml(errorMessage: String = "", accentHex: String? = AccentColorBus.accentHex.value): String {
     val safeErr = escapeHtml(errorMessage)
+    val accentStyle = AccentColorEngine.buildWebUiAccentStyleBlock(accentHex)
     return """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -103,6 +104,7 @@ object WebUiTemplate {
     color: #7f94ad;
   }
 </style>
+$accentStyle
 </head>
 <body>
   <div class="gate-wrap">
@@ -211,9 +213,12 @@ object WebUiTemplate {
     pinLockEnabled: Boolean = false,
     geminiEnabled: Boolean = false,
     userRole: String = "admin",
+    accentHex: String? = AccentColorBus.accentHex.value,
+    proUnlocked: Boolean = true,
   ): String {
     val safePath = escapeJs(normalizePath(currentPath))
     val safeRole = escapeJs(if (userRole == "guest") "guest" else "admin")
+    val accentStyle = AccentColorEngine.buildWebUiAccentStyleBlock(accentHex)
     val safeItemsJson = sanitizeJsonForScript(initialItemsJson)
     val safeModel = escapeHtml(deviceModel.ifBlank { "Android Host" })
     val batteryLabel =
@@ -3230,6 +3235,7 @@ object WebUiTemplate {
 ${WhatsAppWebUiModule.CSS}
 ${ChessWebUiModule.CSS}
 </style>
+$accentStyle
 </head>
 <body>
   <div class="topbar">
@@ -3255,6 +3261,7 @@ ${ChessWebUiModule.CSS}
         </div>
         <div class="topbar-right">
           <span class="version-pill" id="webVersionBadge">v${BuildConfig.VERSION_NAME}${if (BuildConfig.DEBUG) " &bull; Dev" else " &bull; Prod"}</span>
+          <span class="player-badge" id="webProStatusBadge" style="margin-left:6px;${if (proUnlocked) "background-color:#133527;border-color:#22c55e;color:#86efac;" else "background-color:#3a2410;border-color:#f59e0b;color:#fde68a;"}">${if (proUnlocked) "PRO" else "FREE TIER"}</span>
           <span class="player-badge" id="guestRoleBadge" style="${if (userRole == "guest") "margin-left:6px;" else "display:none;"}">READ-ONLY GUEST</span>
           <span class="status-pill" style="margin-left:6px;"><span class="status-dot"></span>Online</span>
           <button type="button" class="btn btn-sm btn-slate" id="refreshStatsBtn" style="margin-left:6px;margin-bottom:0;">Refresh</button>
@@ -3311,6 +3318,10 @@ ${ChessWebUiModule.CSS}
   </div>
 
   <div class="wrap">
+    <div id="webFreeNoticeBanner" class="card" style="${if (proUnlocked) "display:none;" else "margin-bottom:12px;border-color:#b45309;background-color:#23180c;"}">
+      <div style="font-size:13px;font-weight:bold;color:#fde68a;">LAN FileBox Free Tier &bull; Browse-Only Mode</div>
+      <div style="font-size:12px;color:#fcd34d;margin-top:4px;">Folder browsing, storage stats, drive overview, search, and up to 2 share links are included. Upgrade to Pro on the host phone to unlock downloads, streaming, viewer, uploads, music, WhatsApp, AI assistant, and remote phone controls.</div>
+    </div>
     <!-- TAB 1: OVERVIEW (Hero + 6-Tile Vitals Grid + Services Stack + Quick Actions + Tools) -->
     <div id="tabOverviewPanel">
       <div class="hero-card">
@@ -4679,6 +4690,14 @@ ${WhatsAppWebUiModule.HTML}
   var hostToolsOpen = true;
   var activeTab = "overview";
   var hostGeminiEnabled = ${if (geminiEnabled) "true" else "false"};
+  var hostProUnlocked = ${if (proUnlocked) "true" else "false"};
+  window.__LANBOX_PRO_UNLOCKED__ = hostProUnlocked;
+  function notifyWebProRequired(featureLabel) {
+    var what = featureLabel || "this feature";
+    var msg = "LAN FileBox Pro is required on the host phone to unlock " + what + ". Open the app on your phone to subscribe or start a trial.";
+    setStatus(msg);
+    return msg;
+  }
   var activeDriveId = "internal";
   var drivesListCache = [];
   var moveSourceDrive = "internal";
@@ -4808,7 +4827,12 @@ ${WhatsAppWebUiModule.HTML}
     ring.setAttribute("stroke-dashoffset", String(100 - p));
   }
   function switchTab(tabName) {
-    var allowed = (tabName === "files" || (!isGuestRole && (tabName === "controls" || tabName === "phonebt" || tabName === "alerts" || tabName === "diagnostics" || tabName === "games" || (tabName === "assistant" && hostGeminiEnabled && el("tabAssistantPanel")))));
+    var isProTab = (tabName === "controls" || tabName === "phonebt" || tabName === "alerts" || tabName === "diagnostics" || tabName === "assistant");
+    if (isProTab && !hostProUnlocked) {
+      notifyWebProRequired(tabName === "assistant" ? "Gemini AI Assistant" : "remote phone & diagnostics tabs");
+      tabName = "overview";
+    }
+    var allowed = (tabName === "files" || tabName === "games" || (!isGuestRole && (tabName === "controls" || tabName === "phonebt" || tabName === "alerts" || tabName === "diagnostics" || tabName === "games" || (tabName === "assistant" && hostGeminiEnabled && el("tabAssistantPanel")))));
     var t = allowed ? tabName : "overview";
     activeTab = t;
     el("tabOverviewPanel").style.display = (t === "overview") ? "block" : "none";
@@ -5624,6 +5648,14 @@ ${WhatsAppWebUiModule.HTML}
           authReloadPending = true;
           window.location.reload();
           return;
+        }
+        if (xhr.status === 403) {
+          try {
+            var p403 = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+            if (p403 && p403.error === "PRO_REQUIRED") {
+              notifyWebProRequired(p403.feature || "this action");
+            }
+          } catch (e403) {}
         }
         if (xhr.status >= 200 && xhr.status < 300) {
           if (onDone) {
@@ -7053,6 +7085,10 @@ ${WhatsAppWebUiModule.HTML}
     }
   }
   function playAudioByTarget(filePath, fileName) {
+    if (!hostProUnlocked) {
+      notifyWebProRequired("Audio & Music Playback");
+      return;
+    }
     if (audioPlaybackTarget === "browser") {
       buildUiAudioQueueFromFolder(filePath, fileName);
       playUiAudioTrack(filePath, fileName);
@@ -7238,10 +7274,18 @@ ${WhatsAppWebUiModule.HTML}
   }
 
   function playHostTrack(filePath, fileName) {
+    if (!hostProUnlocked) {
+      notifyWebProRequired("Host Audio Playback");
+      return;
+    }
     var body = "path=" + encodeURIComponent(filePath) + "&dir=" + encodeURIComponent(currentPath);
     sendAudioCommand("play", body, "Playing on host");
   }
   function openViewer(filePath, fileName, keepSlideshow) {
+    if (!hostProUnlocked) {
+      notifyWebProRequired("File Viewer & Streaming");
+      return;
+    }
     var kind = getMediaKind(fileName);
     if (kind === "audio") {
       playAudioByTarget(filePath, fileName);
@@ -9815,6 +9859,14 @@ ${WhatsAppWebUiModule.HTML}
     e = e || window.event;
     var node = e.target || e.srcElement;
     while (node && node !== document) {
+      if (node.tagName === "A" && node.getAttribute && !hostProUnlocked) {
+        var linkHref = node.getAttribute("href") || "";
+        if (linkHref.indexOf("/download") === 0 || linkHref.indexOf("/preview") === 0 || linkHref.indexOf("/stream") === 0) {
+          if (e.preventDefault) { e.preventDefault(); }
+          notifyWebProRequired("Downloads & Streaming");
+          return;
+        }
+      }
       if (node.getAttribute) {
         var batchPath = node.getAttribute("data-batch-path");
         if (batchPath) {
@@ -10009,7 +10061,7 @@ ${WhatsAppWebUiModule.HTML}
   }
   refreshStats();
   loadDrives();
-  if (!isGuestRole) {
+  if (!isGuestRole && hostProUnlocked) {
     pollAudioStatus();
     pollHostStatus();
     pollPhoneStatus();
@@ -10018,27 +10070,27 @@ ${WhatsAppWebUiModule.HTML}
     pollAdminStatus();
     pollDiagnostics();
   }
-  if (!isGuestRole) {
+  if (!isGuestRole && hostProUnlocked) {
     window.setInterval(pollAudioStatus, 1500);
     window.setInterval(pollHostStatus, 3000);
   }
   window.setInterval(refreshStats, 5000);
   window.setInterval(updateSleepTimerDisplay, 1000);
   window.setInterval(function() {
-    if (!isGuestRole && activeTab === "overview") {
+    if (!isGuestRole && hostProUnlocked && activeTab === "overview") {
       pollAdminStatus();
     }
-    if (activeTab === "files" || (!isGuestRole && activeTab === "diagnostics")) {
+    if (activeTab === "files" || (!isGuestRole && hostProUnlocked && activeTab === "diagnostics")) {
       loadDrives();
     }
-    if (!isGuestRole && (activeTab === "phonebt" || btScanningCache)) {
+    if (!isGuestRole && hostProUnlocked && (activeTab === "phonebt" || btScanningCache)) {
       pollPhoneStatus();
       pollBtStatus();
     }
-    if (!isGuestRole && activeTab === "alerts") {
+    if (!isGuestRole && hostProUnlocked && activeTab === "alerts") {
       pollNotifications();
     }
-    if (!isGuestRole && activeTab === "diagnostics") {
+    if (!isGuestRole && hostProUnlocked && activeTab === "diagnostics") {
       pollDiagnostics();
     }
   }, 3000);

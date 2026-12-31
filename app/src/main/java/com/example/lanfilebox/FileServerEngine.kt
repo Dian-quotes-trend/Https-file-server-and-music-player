@@ -1,5 +1,6 @@
 package com.example.lanfilebox
 
+import com.example.lanfilebox.cloud.ProFeature
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -327,6 +328,8 @@ class FileServerEngine(
   private val onDeviceTransferCompleted:
     ((deviceId: String?, clientIp: String?, direction: String, fileName: String, bytesTransferred: Long) -> Unit)? =
     null,
+  private val isProHost: () -> Boolean = { true },
+  private val isDeviceBanned: () -> Boolean = { false },
 ) {
   private val pendingDeviceSetCookie = ThreadLocal<String?>()
   private val currentRequestDeviceId = ThreadLocal<String?>()
@@ -569,6 +572,24 @@ class FileServerEngine(
           return
         }
 
+        if (isDeviceBanned()) {
+          if (method == "HEAD") {
+            sendHeaderOnly(out, 503, "Service Unavailable", listOf("Connection: close"))
+            finishMetric(503, 0L)
+          } else {
+            val sent =
+              sendUtf8Response(
+                out,
+                503,
+                "Service Unavailable",
+                "application/json; charset=utf-8",
+                """{"ok":false,"error":"DEVICE_SUSPENDED","message":"This host device has been suspended by an administrator."}""",
+              )
+            finishMetric(503, sent)
+          }
+          return
+        }
+
         // Public icon assets and auth endpoints bypass session check
         if (method == "GET" && (path == "/apple-touch-icon.png" || path == "/apple-touch-icon-precomposed.png")) {
           val iconBytes = getOrBuildAppleTouchIconPng()
@@ -793,6 +814,27 @@ class FileServerEngine(
                 errJson,
               )
             finishMetric(403, sent)
+            return
+          }
+        }
+
+        if (!isProHost()) {
+          val requiredFeature = requiredWebProFeature(path)
+          if (requiredFeature != null) {
+            if (method == "HEAD") {
+              sendHeaderOnly(out, 403, "Forbidden", listOf("Connection: close"))
+              finishMetric(403, 0L)
+            } else {
+              val sent =
+                sendUtf8Response(
+                  out,
+                  403,
+                  "Forbidden",
+                  "application/json; charset=utf-8",
+                  """{"ok":false,"error":"PRO_REQUIRED","feature":"${requiredFeature.name}","message":"Upgrade to LAN FileBox Pro on the host phone to unlock ${StorageOperations.escapeJson(requiredFeature.title)}."}""",
+                )
+              finishMetric(403, sent)
+            }
             return
           }
         }
@@ -2030,6 +2072,52 @@ class FileServerEngine(
       pendingDeviceSetCookie.remove()
       currentRequestDeviceId.remove()
       releaseConnectionSlot()
+    }
+  }
+
+  private fun requiredWebProFeature(path: String): ProFeature? {
+    return when {
+      path == "/preview" ||
+        path == "/stream" ||
+        path == "/download" ||
+        path == "/download-zip" ||
+        path == "/batch-zip" ||
+        path == "/api/batch-zip" ||
+        path == "/thumb" ||
+        path == "/api/subtitles" ||
+        path == "/upload" ||
+        path == "/api/upload" ||
+        path == "/api/delete" ||
+        path == "/api/batch-delete" ||
+        path == "/api/mkdir" ||
+        path == "/api/rename" ||
+        path == "/api/move" ||
+        path == "/api/copy" ||
+        path == "/api/trash" ||
+        path.startsWith("/api/trash/") ||
+        path == "/api/transfers" ||
+        path.startsWith("/api/transfers/") -> ProFeature.FILE_VIEWER
+
+      path.startsWith("/api/audio/") -> ProFeature.MUSIC_PLAYER
+      path.startsWith("/api/wa/") -> ProFeature.WHATSAPP_TOOLS
+      path.startsWith("/api/ai/") -> ProFeature.GEMINI_ASSISTANT
+      path == "/api/diagnostics" -> ProFeature.DIAGNOSTICS_EXPORT
+
+      path.startsWith("/api/phone/") ||
+        path.startsWith("/api/sms/") ||
+        path.startsWith("/api/bt/") ||
+        path == "/api/notifications" ||
+        path.startsWith("/api/notifications/") ||
+        path == "/api/apps" ||
+        path.startsWith("/api/apps/") ||
+        path.startsWith("/api/display/") ||
+        path.startsWith("/api/accessibility/") ||
+        path == "/api/location" ||
+        path.startsWith("/api/host/") ||
+        path.startsWith("/api/controls/") ||
+        path == "/api/clipboard" -> ProFeature.PHONE_LAUNCHER
+
+      else -> null
     }
   }
 

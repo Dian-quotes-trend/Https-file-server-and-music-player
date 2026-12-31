@@ -351,6 +351,12 @@ class HttpFileServerService : Service() {
     HostUtilitiesManager.init(this)
     HostPhoneManager.init(this)
     HostBluetoothManager.init(this)
+    com.example.lanfilebox.cloud.DeviceBanManager.init(applicationContext)
+    com.example.lanfilebox.cloud.DeviceBanManager.setOnBanDetectedListener {
+      Handler(Looper.getMainLooper()).post {
+        stopServerAndSelf(userStopped = false)
+      }
+    }
     com.example.lanfilebox.hub.FloatingHubBubbleManager.sync(this)
   }
 
@@ -471,6 +477,16 @@ class HttpFileServerService : Service() {
     fromHub: Boolean = false,
   ) {
     stopEngine()
+    if (com.example.lanfilebox.cloud.DeviceBanManager.isCurrentDeviceBanned(applicationContext)) {
+      ServerRuntimeBus.update {
+        it.copy(
+          status = ServerStatus.ERROR,
+          errorMessage = "This device has been suspended by an administrator.",
+        )
+      }
+      stopSelf()
+      return
+    }
     val rootDir = prefs.getRootDirectory()
     StorageVolumeRegistry.init(applicationContext)
     StorageVolumeRegistry.refresh(applicationContext, rootDir)
@@ -550,6 +566,8 @@ class HttpFileServerService : Service() {
             deviceModel = stats.deviceModel,
             pinLockEnabled = prefs.isPinLockActive(),
             geminiEnabled = prefs.isGeminiEnabled(),
+            accentHex = prefs.getAccentColorHex(),
+            proUnlocked = com.example.lanfilebox.cloud.ProEntitlementManager.currentCachedOrActiveStatus(applicationContext).isPro,
           )
         },
         onRootHtmlWithRole = { reqPath, userRole ->
@@ -572,6 +590,8 @@ class HttpFileServerService : Service() {
             pinLockEnabled = prefs.isPinLockActive(),
             geminiEnabled = prefs.isGeminiEnabled(),
             userRole = userRole,
+            accentHex = prefs.getAccentColorHex(),
+            proUnlocked = com.example.lanfilebox.cloud.ProEntitlementManager.currentCachedOrActiveStatus(applicationContext).isPro,
           )
         },
         onListJson = { relPath, query ->
@@ -1193,6 +1213,12 @@ class HttpFileServerService : Service() {
             fileName = fileName,
             bytesTransferred = bytesTransferred,
           )
+        },
+        isProHost = {
+          com.example.lanfilebox.cloud.ProEntitlementManager.currentCachedOrActiveStatus(applicationContext).isPro
+        },
+        isDeviceBanned = {
+          com.example.lanfilebox.cloud.DeviceBanManager.isCurrentDeviceBanned(applicationContext)
         },
       )
     }
@@ -2078,6 +2104,12 @@ class HttpFileServerService : Service() {
         200 to obj.toString()
       }
       method == "POST" && path == "/api/shares/create" -> {
+        val isPro =
+          com.example.lanfilebox.cloud.ProEntitlementManager.currentCachedOrActiveStatus(ctx).isPro
+        val activeShares = ShareAccessManager.listShares(ctx).count { it.isActive() }
+        if (!com.example.lanfilebox.cloud.ProEntitlementManager.canAddShareLink(activeShares, isPro)) {
+          return 403 to """{"ok":false,"error":"PRO_REQUIRED","feature":"UNLIMITED_SHARES","message":"Free tier allows up to ${com.example.lanfilebox.cloud.ProEntitlementManager.FREE_MAX_SHARE_LINKS} active share links. Upgrade to Pro for unlimited shares."}"""
+        }
         val driveId = param("drive").ifBlank { StorageVolumeRegistry.INTERNAL_ID }
         val relPath = param("path").ifBlank { "/" }
         val expiresMinutes = param("expiresMinutes").toIntOrNull() ?: 60

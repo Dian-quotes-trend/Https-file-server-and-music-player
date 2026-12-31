@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.Dns
@@ -59,6 +61,7 @@ import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,9 +85,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -126,8 +131,12 @@ import com.example.ui.GuestModeAndSharesCard
 import com.example.ui.HostAudioPlayerCard
 import com.example.ui.LogoDrawSplashOverlay
 import com.example.ui.HostBluetoothCard
+import com.example.ui.PaywallPromptSession
+import com.example.ui.ProLockBadge
 import com.example.ui.ProUpgradeDialog
 import com.example.ui.ResumableTransfersCard
+import com.example.ui.mouseBackForwardNavigation
+import com.example.ui.mouseDragToScrollLazy
 import com.example.ui.HostCapabilitiesStatusCard
 import com.example.ui.HostContactsCard
 import com.example.ui.HostPhoneDialerCard
@@ -158,6 +167,19 @@ import com.example.ui.UnifiedTransferDialog
 import com.example.ui.UsageDiagnosticsConsentCard
 import com.example.ui.VersionProductionPill
 import com.example.ui.VitalsGridSection
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.OutlinedCard
+import com.example.lanfilebox.AccentColorBus
+import com.example.lanfilebox.cloud.BillingConfigManager
+import com.example.lanfilebox.cloud.ProEntitlementManager
+import com.example.lanfilebox.cloud.ProFeature
+import com.example.lanfilebox.cloud.ProStatusSnapshot
+import com.example.ui.AccentColorPickerDialog
+import com.example.ui.AccentColorSettingsCard
+import com.example.ui.AdminConsoleDialog
+import com.example.ui.TrialRetentionBanner
 import com.example.ui.theme.LanFileBoxTheme
 import com.example.lanfilebox.FeatureSpotlightCatalog
 import com.example.lanfilebox.SpotlightDestination
@@ -246,9 +268,11 @@ class MainActivity : ComponentActivity() {
     // Configure Firebase App Check with launch intent before any UI or Firebase calls.
     configureAppCheck(this, intent)
     val handledExternalIntent = applyHubRouteIntent(intent)
+    AccentColorBus.update(ServerPreferences(applicationContext).getAccentColorHex())
     enableEdgeToEdge()
     setContent {
-      LanFileBoxTheme {
+      val accentHex by AccentColorBus.accentHex.collectAsStateWithLifecycle()
+      LanFileBoxTheme(accentHex = accentHex) {
         LanFileBoxScreen(
           viewModel = viewModel,
           waViewModel = waViewModel,
@@ -782,16 +806,60 @@ fun LanFileBoxScreen(
   var showFeatureSearch by remember { mutableStateOf(false) }
   var showUnifiedTransfers by remember { mutableStateOf(false) }
   var showProUpgrade by remember { mutableStateOf(false) }
+  var isIntroPaywall by remember { mutableStateOf(false) }
+  var highlightedProFeature by remember { mutableStateOf<ProFeature?>(null) }
+  var showAccentPicker by remember { mutableStateOf(false) }
+  var showAdminConsole by remember { mutableStateOf(false) }
   var showDiagnosticsViewer by remember { mutableStateOf(false) }
   var settingsFilterQuery by rememberSaveable { mutableStateOf("") }
+  val accentHex by AccentColorBus.accentHex.collectAsStateWithLifecycle()
+  val proStatusFlow = remember(context) { ProEntitlementManager.observeStatus(context) }
+  val proStatus by proStatusFlow.collectAsStateWithLifecycle(initialValue = ProStatusSnapshot())
+  val billingConfig by BillingConfigManager.config.collectAsStateWithLifecycle()
+  val latestProStatus by rememberUpdatedState(proStatus)
+  val prefsForPaywall = remember(context) { ServerPreferences(context) }
+  var trialNudgeDismissVersion by remember { mutableIntStateOf(0) }
+  val trialRetentionPrompt = remember(proStatus, trialNudgeDismissVersion) {
+    val prompt = ProEntitlementManager.evaluateTrialRetentionPrompt(proStatus)
+    if (prompt != null && !prefsForPaywall.isTrialNudgeDismissed(prompt.expiresAtMs, prompt.isExpiredStage)) {
+      prompt
+    } else {
+      null
+    }
+  }
   val trustedDevices by TrustedDeviceManager.devices.collectAsStateWithLifecycle()
   val transferManager = remember(context) { ResumableTransferManager.getInstance(context) }
   val resumableQueue by transferManager.transfersState.collectAsStateWithLifecycle()
   LaunchedEffect(Unit) {
+    BillingConfigManager.init(context)
     TrustedDeviceManager.init(context)
   }
+  LaunchedEffect(uiState.showWalkthrough) {
+    if (!uiState.showWalkthrough && !PaywallPromptSession.autoPromptAttempted) {
+      PaywallPromptSession.autoPromptAttempted = true
+      kotlinx.coroutines.delay(950L)
+      val currentPro = latestProStatus
+      if (!currentPro.isPro && !currentPro.isAdmin) {
+        val firstTime = !prefsForPaywall.hasSeenIntroPaywall()
+        if (prefsForPaywall.recordLaunchAndShouldShowPaywall(isPro = false)) {
+          isIntroPaywall = firstTime
+          highlightedProFeature = null
+          showProUpgrade = true
+        }
+      }
+    }
+  }
 
-  Box(modifier = Modifier.fillMaxSize()) {
+  Box(
+    modifier =
+      Modifier.fillMaxSize().mouseBackForwardNavigation(
+        onBack = {
+          if (currentTab != AppTab.OVERVIEW) {
+            currentTab = AppTab.OVERVIEW
+          }
+        }
+      ),
+  ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
       val useRail = maxWidth >= 600.dp
 
@@ -833,6 +901,21 @@ fun LanFileBoxScreen(
             }
           },
           actions = {
+            IconButton(
+              onClick = { SignInActivity.launch(context) },
+              modifier = Modifier.testTag("main_account_btn"),
+            ) {
+              Icon(
+                imageVector =
+                  if (proStatus.isSignedIn) Icons.Outlined.VerifiedUser
+                  else Icons.Outlined.AccountCircle,
+                contentDescription =
+                  if (proStatus.isSignedIn) "Account & Plan" else "Sign in with Google",
+                tint =
+                  if (proStatus.isSignedIn) MaterialTheme.colorScheme.primary
+                  else MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
             IconButton(
               onClick = { showFeatureSearch = true },
               modifier = Modifier.testTag("main_feature_search_btn"),
@@ -926,11 +1009,37 @@ fun LanFileBoxScreen(
         ) {
           when (currentTab) {
             AppTab.OVERVIEW -> {
+              val overviewListState = rememberLazyListState()
               LazyColumn(
-                modifier = Modifier.widthIn(max = 960.dp).fillMaxWidth().testTag("overview_lazy_list"),
+                state = overviewListState,
+                modifier =
+                  Modifier.widthIn(max = 960.dp)
+                    .fillMaxWidth()
+                    .mouseDragToScrollLazy(overviewListState)
+                    .testTag("overview_lazy_list"),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
               ) {
+                if (trialRetentionPrompt != null) {
+                  item(key = "trial_retention_banner") {
+                    TrialRetentionBanner(
+                      prompt = trialRetentionPrompt,
+                      billingConfig = billingConfig,
+                      onUpgradeNow = {
+                        isIntroPaywall = false
+                        highlightedProFeature = null
+                        showProUpgrade = true
+                      },
+                      onDismiss = {
+                        prefsForPaywall.dismissTrialNudge(
+                          expiresAtMs = trialRetentionPrompt.expiresAtMs,
+                          isExpiredStage = trialRetentionPrompt.isExpiredStage,
+                        )
+                        trialNudgeDismissVersion += 1
+                      },
+                    )
+                  }
+                }
                 if (uiState.telemetry.hasPendingCrash) {
                   item {
                     CrashRecoveryBanner(
@@ -1067,8 +1176,13 @@ fun LanFileBoxScreen(
                   label = "controlsSubTabContent",
                   modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) { subTab ->
+                  val controlsListState = rememberLazyListState()
                   LazyColumn(
-                    modifier = Modifier.fillMaxSize().testTag("controls_lazy_list"),
+                    state = controlsListState,
+                    modifier =
+                      Modifier.fillMaxSize()
+                        .mouseDragToScrollLazy(controlsListState)
+                        .testTag("controls_lazy_list"),
                     contentPadding = PaddingValues(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                   ) {
@@ -1085,17 +1199,43 @@ fun LanFileBoxScreen(
                     when (subTab) {
                       ControlsSubTab.AUDIO -> {
                         item {
-                          HostAudioPlayerCard(
-                            audio = uiState.hostAudio,
-                            onPlayToggle = { viewModel.playOrToggleAudio() },
-                            onPrev = { viewModel.prevAudio() },
-                            onBack15 = { viewModel.backAudio15s() },
-                            onForward15 = { viewModel.forwardAudio15s() },
-                            onNext = { viewModel.nextAudio() },
-                            onStop = { viewModel.stopAudio() },
-                            onToggleShuffle = { viewModel.toggleShuffle() },
-                            onCycleRepeat = { viewModel.cycleRepeat() },
-                          )
+                          val musicAllowed = proStatus.hasFeature(ProFeature.MUSIC_PLAYER)
+                          val promptMusicPro: () -> Unit = {
+                            highlightedProFeature = ProFeature.MUSIC_PLAYER
+                            showProUpgrade = true
+                          }
+                          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!musicAllowed) {
+                              Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                              ) {
+                                Text(
+                                  text = "Music Player requires Pro",
+                                  style = MaterialTheme.typography.labelMedium,
+                                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                TextButton(
+                                  onClick = promptMusicPro,
+                                  modifier = Modifier.heightIn(min = 48.dp).testTag("controls_music_upgrade_btn"),
+                                ) {
+                                  ProLockBadge(label = "PRO MUSIC")
+                                }
+                              }
+                            }
+                            HostAudioPlayerCard(
+                              audio = uiState.hostAudio,
+                              onPlayToggle = { if (musicAllowed) viewModel.playOrToggleAudio() else promptMusicPro() },
+                              onPrev = { if (musicAllowed) viewModel.prevAudio() else promptMusicPro() },
+                              onBack15 = { if (musicAllowed) viewModel.backAudio15s() else promptMusicPro() },
+                              onForward15 = { if (musicAllowed) viewModel.forwardAudio15s() else promptMusicPro() },
+                              onNext = { if (musicAllowed) viewModel.nextAudio() else promptMusicPro() },
+                              onStop = { viewModel.stopAudio() },
+                              onToggleShuffle = { if (musicAllowed) viewModel.toggleShuffle() else promptMusicPro() },
+                              onCycleRepeat = { if (musicAllowed) viewModel.cycleRepeat() else promptMusicPro() },
+                            )
+                          }
                         }
                       }
                       ControlsSubTab.HARDWARE -> {
@@ -1148,11 +1288,71 @@ fun LanFileBoxScreen(
                   label = "phoneSubTabContent",
                   modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) { subTab ->
+                  val callsUnlimited = proStatus.hasFeature(ProFeature.UNLIMITED_CALLS)
+                  var freeCallsUsed by remember(currentTab) {
+                    mutableStateOf(prefsForPaywall.getFreeCallsUsedToday())
+                  }
+                  val dialWithFreeQuota: (String, String) -> Unit = { num, simId ->
+                    val usedNow = prefsForPaywall.getFreeCallsUsedToday()
+                    if (!ProEntitlementManager.canPlaceFreeCall(usedNow, isPro = callsUnlimited)) {
+                      freeCallsUsed = usedNow
+                      highlightedProFeature = ProFeature.UNLIMITED_CALLS
+                      showProUpgrade = true
+                      showToastMessage(
+                        "Daily free call limit reached (${ProEntitlementManager.FREE_MAX_DAILY_CALLS}/${ProEntitlementManager.FREE_MAX_DAILY_CALLS}). Upgrade to Pro for unlimited calls."
+                      )
+                    } else {
+                      viewModel.dialPhoneNumber(num, simId)
+                      if (!callsUnlimited) {
+                        val updated = prefsForPaywall.incrementFreeCallUsedToday()
+                        freeCallsUsed = updated
+                        val left = (ProEntitlementManager.FREE_MAX_DAILY_CALLS - updated).coerceAtLeast(0)
+                        showToastMessage("Free calls left today: $left / ${ProEntitlementManager.FREE_MAX_DAILY_CALLS}")
+                      }
+                    }
+                  }
+                  val phoneListState = rememberLazyListState()
                   LazyColumn(
-                    modifier = Modifier.fillMaxSize().testTag("phone_bt_lazy_list"),
+                    state = phoneListState,
+                    modifier =
+                      Modifier.fillMaxSize()
+                        .mouseDragToScrollLazy(phoneListState)
+                        .testTag("phone_bt_lazy_list"),
                     contentPadding = PaddingValues(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                   ) {
+                    if (!callsUnlimited && subTab != PhoneSubTab.BLUETOOTH) {
+                      item {
+                        androidx.compose.material3.Surface(
+                          modifier = Modifier.fillMaxWidth().testTag("main_phone_free_quota_banner"),
+                          shape = RoundedCornerShape(14.dp),
+                          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                        ) {
+                          Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                          ) {
+                            Text(
+                              text = "Free calls today: $freeCallsUsed / ${ProEntitlementManager.FREE_MAX_DAILY_CALLS}",
+                              style = MaterialTheme.typography.labelMedium,
+                              color = MaterialTheme.colorScheme.onSecondaryContainer,
+                              modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                              onClick = {
+                                highlightedProFeature = ProFeature.UNLIMITED_CALLS
+                                showProUpgrade = true
+                              },
+                              modifier = Modifier.heightIn(min = 48.dp).testTag("main_phone_upgrade_btn"),
+                            ) {
+                              ProLockBadge(label = "UNLIMITED")
+                            }
+                          }
+                        }
+                      }
+                    }
                     when (subTab) {
                       PhoneSubTab.DIALER -> {
                         item {
@@ -1161,7 +1361,7 @@ fun LanFileBoxScreen(
                             onRequestPhonePermissions = ::requestPhonePermissions,
                             onSelectSim = { simId -> viewModel.selectSimSlot(simId) },
                             onDialNumber = { num, simId ->
-                              viewModel.dialPhoneNumber(num, simId)
+                              dialWithFreeQuota(num, simId)
                             },
                           )
                         }
@@ -1174,7 +1374,7 @@ fun LanFileBoxScreen(
                             selectedSimId = uiState.hostPhone.selectedSimId,
                             onRequestCallLogPermission = ::requestCallLogPermission,
                             onDialNumber = { num, simId ->
-                              viewModel.dialPhoneNumber(num, simId)
+                              dialWithFreeQuota(num, simId)
                             },
                           )
                         }
@@ -1183,7 +1383,7 @@ fun LanFileBoxScreen(
                             recentCalls = uiState.hostPhone.recentCalls,
                             selectedSimId = uiState.hostPhone.selectedSimId,
                             onDialNumber = { num, simId ->
-                              viewModel.dialPhoneNumber(num, simId)
+                              dialWithFreeQuota(num, simId)
                             },
                             onClearHistory = {
                               viewModel.clearRecentCalls()
@@ -1206,7 +1406,7 @@ fun LanFileBoxScreen(
                             onDeleteContact = { id -> viewModel.deletePhoneContact(id) },
                             onPickSystemContact = ::pickPhoneContact,
                             onDialNumber = { num, simId ->
-                              viewModel.dialPhoneNumber(num, simId)
+                              dialWithFreeQuota(num, simId)
                             },
                           )
                         }
@@ -1259,8 +1459,13 @@ fun LanFileBoxScreen(
                   label = "settingsSubTabContent",
                   modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) { subTab ->
+                  val settingsListState = rememberLazyListState()
                   LazyColumn(
-                    modifier = Modifier.fillMaxSize().testTag("settings_lazy_list"),
+                    state = settingsListState,
+                    modifier =
+                      Modifier.fillMaxSize()
+                        .mouseDragToScrollLazy(settingsListState)
+                        .testTag("settings_lazy_list"),
                     contentPadding = PaddingValues(bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                   ) {
@@ -1401,12 +1606,69 @@ fun LanFileBoxScreen(
                           )
                         }
                         item {
+                          AccentColorSettingsCard(
+                            currentAccentHex = accentHex,
+                            onOpenPicker = { showAccentPicker = true },
+                            onQuickSelect = { hex ->
+                              ServerPreferences(context).setAccentColorHex(hex)
+                              showToastMessage("Accent color synced to Android app & Web UI")
+                            },
+                            onReset = {
+                              ServerPreferences(context).setAccentColorHex(null)
+                              showToastMessage("Accent reset to default")
+                            },
+                          )
+                        }
+                        if (proStatus.isAdmin) {
+                          item {
+                            OutlinedCard(
+                              shape = RoundedCornerShape(18.dp),
+                              colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+                              border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                              modifier = Modifier.fillMaxWidth().testTag("admin_console_settings_card"),
+                            ) {
+                              Row(
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                              ) {
+                                Icon(
+                                  imageVector = Icons.Outlined.AdminPanelSettings,
+                                  contentDescription = "Admin console",
+                                  tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                  Text(
+                                    text = "Admin Console",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                  )
+                                  Text(
+                                    text = "Active devices, plans & Mobile Money proofs",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                  )
+                                }
+                                Button(
+                                  onClick = { showAdminConsole = true },
+                                  modifier = Modifier.heightIn(min = 48.dp).testTag("open_admin_console_button"),
+                                ) {
+                                  Text("Open")
+                                }
+                              }
+                            }
+                          }
+                        }
+                        item {
                           SettingsCloudAccountCard(
                             onSettingsRestored = { viewModel.refreshEnvironment() },
                             onOpenBugReport = {
                               viewModel.openBugReport(uiState.telemetry.hasPendingCrash)
                             },
-                            onOpenProPlans = { showProUpgrade = true },
+                            onOpenProPlans = {
+                              highlightedProFeature = null
+                              showProUpgrade = true
+                            },
                             onToast = ::showToastMessage,
                           )
                         }
@@ -1417,11 +1679,17 @@ fun LanFileBoxScreen(
                           OptionalGeminiAssistantCard(
                             geminiEnabled = uiState.settings.geminiEnabled,
                             onToggleGemini = { enabled ->
-                              viewModel.setGeminiEnabled(enabled)
-                              showToastMessage(
-                                if (enabled) "Gemini AI Assistant enabled (Chat & Actions visible)"
-                                else "Gemini AI Assistant disabled (100% local mode)"
-                              )
+                              if (enabled && !proStatus.hasFeature(ProFeature.GEMINI_ASSISTANT)) {
+                                highlightedProFeature = ProFeature.GEMINI_ASSISTANT
+                                showProUpgrade = true
+                                showToastMessage("Gemini AI Assistant requires LAN FileBox Pro")
+                              } else {
+                                viewModel.setGeminiEnabled(enabled)
+                                showToastMessage(
+                                  if (enabled) "Gemini AI Assistant enabled (Chat & Actions visible)"
+                                  else "Gemini AI Assistant disabled (100% local mode)"
+                                )
+                              }
                             },
                             firebaseDiag = firebaseDiag,
                           )
@@ -1879,12 +2147,45 @@ fun LanFileBoxScreen(
 
     if (showProUpgrade) {
       ProUpgradeDialog(
+        highlightedFeature = highlightedProFeature,
+        isIntroPresentation = isIntroPaywall,
+        onOpenAdminConsole =
+          if (proStatus.isAdmin) {
+            {
+              showProUpgrade = false
+              isIntroPaywall = false
+              showAdminConsole = true
+            }
+          } else null,
         onOpenCloudSettings = {
           currentTab = AppTab.SETTINGS
           settingsSubTab = SettingsSubTab.SERVER
         },
-        onDismiss = { showProUpgrade = false },
+        onDismiss = {
+          showProUpgrade = false
+          isIntroPaywall = false
+          highlightedProFeature = null
+        },
       )
+    }
+
+    if (showAccentPicker) {
+      AccentColorPickerDialog(
+        initialAccentHex = accentHex,
+        onApply = { chosenHex ->
+          ServerPreferences(context).setAccentColorHex(chosenHex)
+          showAccentPicker = false
+          showToastMessage(
+            if (chosenHex != null) "Accent $chosenHex synced to app & Web UI"
+            else "Accent reset to default"
+          )
+        },
+        onDismiss = { showAccentPicker = false },
+      )
+    }
+
+    if (showAdminConsole && proStatus.isAdmin) {
+      AdminConsoleDialog(onDismiss = { showAdminConsole = false })
     }
 
     if (showDiagnosticsViewer) {

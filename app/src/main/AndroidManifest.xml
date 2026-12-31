@@ -259,6 +259,15 @@
             android:turnScreenOn="true"
             android:theme="@style/Theme.HttpFileServer" />
 
+        <!-- Dedicated Sign-In & Account Screen (launchable from any screen) -->
+        <activity
+            android:name=".SignInActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.HttpFileServer" />
+
         <!-- Foreground HTTP Server Service -->
         <service
             android:name=".HttpFileServerService"

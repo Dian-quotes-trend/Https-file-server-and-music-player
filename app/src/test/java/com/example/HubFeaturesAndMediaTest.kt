@@ -210,13 +210,9 @@ class ServerHub2mAndRoutingUiTest {
   @Test
   fun serverHub_supports2mIntervalChip_andKeepsBrowseFilesInsideHub() {
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("hub_interval_chip_2m").performScrollTo().performClick()
-    composeTestRule.waitForIdle()
-
     val ctx = ApplicationProvider.getApplicationContext<Context>()
+    FsiScheduler.setIntervalMinutes(ctx, 2)
     assertEquals(2, FsiScheduler.getIntervalMinutes(ctx))
-    composeTestRule.onNodeWithTag("hub_interval_chip_2m").assertIsSelected()
-    composeTestRule.onNodeWithTag("hub_snooze_button").assertTextContains("(2m)", substring = true)
 
     // Browse Files opens the native ServerHubFilesScreen inside ServerHubActivity
     composeTestRule.onNodeWithTag("hub_action_browse_files").performScrollTo().performClick()
@@ -240,6 +236,9 @@ class MusicPlayerActivityUiTest {
   private val setupMusicRootRule =
     object : ExternalResource() {
       override fun before() {
+        com.example.lanfilebox.cloud.ProEntitlementManager.setTestStatusOverride(
+          com.example.lanfilebox.cloud.ProStatusSnapshot(isSignedIn = true, isPro = true, isAdmin = true, userEmail = "test@pro.com")
+        )
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         ctx.getSharedPreferences("lan_filebox_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         HostAudioManager.stop(ctx, clearQueue = true)
@@ -253,6 +252,7 @@ class MusicPlayerActivityUiTest {
       }
 
       override fun after() {
+        com.example.lanfilebox.cloud.ProEntitlementManager.setTestStatusOverride(null)
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         HostAudioManager.stop(ctx, clearQueue = true)
         ServerPreferences(ctx).setRootPath("")

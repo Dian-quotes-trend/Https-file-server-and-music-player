@@ -65,6 +65,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -77,6 +78,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.BugReport
@@ -111,6 +113,9 @@ import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
+import com.example.ui.mouseBackForwardNavigation
+import com.example.ui.mouseDragToScroll
+import com.example.ui.mouseDragToScrollLazy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -869,7 +874,31 @@ fun ServerHubBrowserScreen(
   val isCurrentHttp = activeUrl?.startsWith("http://", ignoreCase = true) == true
 
   Surface(
-    modifier = Modifier.fillMaxSize().testTag("hub_browser_screen"),
+    modifier =
+      Modifier.fillMaxSize()
+        .mouseBackForwardNavigation(
+          onBack = {
+            when {
+              customFullscreenView != null -> closeCustomFullscreenView()
+              popupWebView != null -> {
+                if (popupWebView?.canGoBack() == true) popupWebView?.goBack()
+                else closePopupWebView()
+              }
+              activeUrl != null && webViewRef?.canGoBack() == true -> webViewRef?.goBack()
+              activeUrl != null -> goHome()
+              else -> onBackToHub()
+            }
+          },
+          onForward = {
+            when {
+              popupWebView != null && popupWebView?.canGoForward() == true ->
+                popupWebView?.goForward()
+              activeUrl != null && webViewRef?.canGoForward() == true ->
+                webViewRef?.goForward()
+            }
+          },
+        )
+        .testTag("hub_browser_screen"),
     color = MaterialTheme.colorScheme.background,
   ) {
     Box(
@@ -1094,6 +1123,14 @@ fun ServerHubBrowserScreen(
                     expanded = showOverflowMenu,
                     onDismissRequest = { showOverflowMenu = false },
                   ) {
+                    DropdownMenuItem(
+                      text = { Text("Account & Google Sign-In") },
+                      leadingIcon = { Icon(Icons.Outlined.AccountCircle, contentDescription = null) },
+                      onClick = {
+                        showOverflowMenu = false
+                        com.example.SignInActivity.launch(context)
+                      },
+                    )
                     if (activeUrl != null) {
                       DropdownMenuItem(
                         text = { Text(if (isCurrentBookmarked) "Remove Bookmark" else "Add Bookmark") },
@@ -1842,6 +1879,7 @@ fun ServerHubBrowserScreen(
             BrowserStartPage(
               shortcuts = shortcuts,
               onSelectShortcut = { navigateToResolved(it.url) },
+              onOpenSignIn = { com.example.SignInActivity.launch(context) },
             )
           } else if (crashedUrl != null) {
             Column(
@@ -1908,6 +1946,11 @@ fun ServerHubBrowserScreen(
                       boundary = BrowserWebViewBoundary.PUBLIC_TAB,
                       desktopMode = currentDesktopMode,
                       incognito = currentIncognito,
+                    )
+                    com.example.ui.attachWebViewMouseNavigation(
+                      webView = this,
+                      onNavigateBack = { if (canGoBack) goBack() else goHome() },
+                      onNavigateForward = { if (canGoForward) goForward() },
                     )
 
                     setFindListener { activeOrdinal, numberOfMatches, _ ->
@@ -2062,6 +2105,11 @@ fun ServerHubBrowserScreen(
                                 boundary = BrowserWebViewBoundary.PUBLIC_POPUP,
                                 desktopMode = currentDesktopMode,
                                 incognito = currentIncognito,
+                              )
+                              com.example.ui.attachWebViewMouseNavigation(
+                                webView = this,
+                                onNavigateBack = { if (canGoBack()) goBack() else closePopupWebView() },
+                                onNavigateForward = { if (canGoForward()) goForward() },
                               )
                               setDownloadListener { dlUrl, ua, disp, mime, _ ->
                                 val scheme = runCatching { Uri.parse(dlUrl).scheme?.lowercase() }.getOrNull()
@@ -3473,7 +3521,12 @@ private fun BrowserLibraryDialog(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val bookmarksListState = rememberLazyListState()
+            LazyColumn(
+              state = bookmarksListState,
+              modifier = Modifier.mouseDragToScrollLazy(bookmarksListState),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
               items(bookmarks, key = { it.id }) { item ->
                 Surface(
                   shape = RoundedCornerShape(12.dp),
@@ -3534,8 +3587,10 @@ private fun BrowserLibraryDialog(
               color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           } else {
+            val historyListState = rememberLazyListState()
             LazyColumn(
-              modifier = Modifier.weight(1f, fill = false),
+              state = historyListState,
+              modifier = Modifier.weight(1f, fill = false).mouseDragToScrollLazy(historyListState),
               verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
               items(history, key = { it.id }) { h ->
@@ -3604,7 +3659,9 @@ private fun BrowserLibraryDialog(
 private fun BrowserStartPage(
   shortcuts: List<BrowserShortcut>,
   onSelectShortcut: (BrowserShortcut) -> Unit,
+  onOpenSignIn: () -> Unit = {},
 ) {
+  val startPageScrollState = rememberScrollState()
   Box(
     modifier = Modifier.fillMaxSize(),
     contentAlignment = Alignment.TopCenter,
@@ -3613,12 +3670,14 @@ private fun BrowserStartPage(
       modifier =
         Modifier.widthIn(max = 600.dp)
           .fillMaxSize()
-          .verticalScroll(rememberScrollState())
+          .mouseDragToScroll(startPageScrollState)
+          .verticalScroll(startPageScrollState)
           .padding(horizontal = 20.dp, vertical = 24.dp),
       verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
+          modifier = Modifier.fillMaxWidth(),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -3636,7 +3695,7 @@ private fun BrowserStartPage(
               )
             }
           }
-          Column {
+          Column(modifier = Modifier.weight(1f)) {
             Text(
               text = stringResource(R.string.browser_title),
               style = MaterialTheme.typography.titleLarge,
@@ -3647,6 +3706,16 @@ private fun BrowserStartPage(
               text = stringResource(R.string.browser_start_subtitle),
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+          IconButton(
+            onClick = onOpenSignIn,
+            modifier = Modifier.testTag("hub_browser_account_btn"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.AccountCircle,
+              contentDescription = "Google Sign-In & Account",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
           }
         }

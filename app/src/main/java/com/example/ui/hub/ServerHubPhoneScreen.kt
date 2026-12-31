@@ -97,11 +97,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.ServerPreferences
 import com.example.lanfilebox.CallLogEntry
 import com.example.lanfilebox.HostContactItem
 import com.example.lanfilebox.HostPhoneManager
 import com.example.lanfilebox.HostSmsManager
 import com.example.lanfilebox.SmsMessageItem
+import com.example.lanfilebox.cloud.ProEntitlementManager
+import com.example.lanfilebox.cloud.ProFeature
+import com.example.ui.ProLockBadge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -133,11 +137,15 @@ private val DIAL_KEYS =
 @Composable
 fun ServerHubPhoneScreen(
   onBackToHub: () -> Unit,
+  isPro: Boolean = true,
+  onRequirePro: ((ProFeature) -> Unit)? = null,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val prefs = remember(context) { ServerPreferences(context) }
   val phoneStatus by HostPhoneManager.statusState.collectAsStateWithLifecycle()
 
+  var freeCallsUsed by remember(context, isPro) { mutableIntStateOf(prefs.getFreeCallsUsedToday()) }
   var activeTab by remember { mutableStateOf(PhoneTab.KEYPAD) }
   var dialInput by remember { mutableStateOf("") }
   var noticeBanner by remember { mutableStateOf<String?>(null) }
@@ -175,10 +183,24 @@ fun ServerHubPhoneScreen(
   val callPermLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
       HostPhoneManager.refreshStatus(context)
+      if (!ProEntitlementManager.canPlaceFreeCall(freeCallsUsed, isPro)) {
+        noticeBanner = "Daily free call limit (${ProEntitlementManager.FREE_MAX_DAILY_CALLS}/${ProEntitlementManager.FREE_MAX_DAILY_CALLS}) reached."
+        onRequirePro?.invoke(ProFeature.UNLIMITED_CALLS)
+        return@rememberLauncherForActivityResult
+      }
       if (granted && dialInput.isNotBlank()) {
         val (code, _) = HostPhoneManager.placeCall(context, dialInput, phoneStatus.selectedSimId)
-        noticeBanner = if (code == 200) "Calling $dialInput…" else "Could not start call."
+        if (code == 200 && !isPro) {
+          freeCallsUsed = prefs.incrementFreeCallUsedToday()
+          val left = (ProEntitlementManager.FREE_MAX_DAILY_CALLS - freeCallsUsed).coerceAtLeast(0)
+          noticeBanner = "Calling $dialInput… ($left free call(s) left today)"
+        } else {
+          noticeBanner = if (code == 200) "Calling $dialInput…" else "Could not start call."
+        }
       } else if (!granted && dialInput.isNotBlank()) {
+        if (!isPro) {
+          freeCallsUsed = prefs.incrementFreeCallUsedToday()
+        }
         runCatching {
           context.startActivity(Intent(Intent.ACTION_DIAL, HostPhoneManager.buildTelUri(dialInput)))
         }
@@ -216,11 +238,25 @@ fun ServerHubPhoneScreen(
       noticeBanner = "Enter a phone number first."
       return
     }
+    if (!ProEntitlementManager.canPlaceFreeCall(freeCallsUsed, isPro)) {
+      noticeBanner =
+        "Daily free call limit (${ProEntitlementManager.FREE_MAX_DAILY_CALLS}/${ProEntitlementManager.FREE_MAX_DAILY_CALLS}) reached. Upgrade to Pro for unlimited calling."
+      onRequirePro?.invoke(ProFeature.UNLIMITED_CALLS)
+      return
+    }
     if (HostPhoneManager.hasCallPermission(context)) {
       val (code, _) = HostPhoneManager.placeCall(context, clean, phoneStatus.selectedSimId)
-      noticeBanner =
-        if (code == 200) "Calling $clean…"
-        else HostPhoneManager.statusState.value.lastError.ifBlank { "Unable to place call." }
+      if (code == 200) {
+        if (!isPro) {
+          freeCallsUsed = prefs.incrementFreeCallUsedToday()
+          val left = (ProEntitlementManager.FREE_MAX_DAILY_CALLS - freeCallsUsed).coerceAtLeast(0)
+          noticeBanner = "Calling $clean… ($left free call(s) left today)"
+        } else {
+          noticeBanner = "Calling $clean…"
+        }
+      } else {
+        noticeBanner = HostPhoneManager.statusState.value.lastError.ifBlank { "Unable to place call." }
+      }
     } else {
       callPermLauncher.launch(Manifest.permission.CALL_PHONE)
     }
@@ -324,6 +360,32 @@ fun ServerHubPhoneScreen(
           } else if (activeTab == PhoneTab.HISTORY) {
             IconButton(onClick = { historyRefreshTick++ }) {
               Icon(Icons.Outlined.Refresh, contentDescription = "Refresh history")
+            }
+          }
+        }
+      }
+
+      if (!isPro) {
+        Surface(
+          modifier = Modifier.fillMaxWidth().testTag("hub_phone_free_quota_banner"),
+          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(
+              text = "Free calls today: $freeCallsUsed / ${ProEntitlementManager.FREE_MAX_DAILY_CALLS}",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            TextButton(
+              onClick = { onRequirePro?.invoke(ProFeature.UNLIMITED_CALLS) },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("hub_phone_upgrade_btn"),
+            ) {
+              ProLockBadge(label = "UNLIMITED")
             }
           }
         }

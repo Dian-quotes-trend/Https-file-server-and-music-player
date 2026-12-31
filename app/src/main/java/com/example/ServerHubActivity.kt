@@ -39,13 +39,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -75,6 +79,7 @@ import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.AccessAlarm
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -103,9 +108,11 @@ import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.ScreenLockPortrait
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.Wifi
@@ -138,6 +145,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -171,6 +180,9 @@ import com.example.lanfilebox.whatsapp.WhatsAppApiClient
 import com.example.lanfilebox.whatsapp.WhatsAppNotificationHelper
 import com.example.ui.hub.HubClientsHistoryDialog
 import com.example.ui.hub.HubFsiRulesDialog
+import com.example.ui.attachWebViewMouseNavigation
+import com.example.ui.mouseBackForwardNavigation
+import com.example.ui.mouseDragToScroll
 import com.example.ui.hub.HubPinPromptDialog
 import com.example.ui.hub.HubQrCodeDialog
 import com.example.ui.hub.ServerHubAlertsScreen
@@ -189,11 +201,23 @@ import com.example.ui.hub.ServerHubWifiDirectScreen
 import com.example.ui.FeatureSearchDialog
 import com.example.ui.UnifiedTransferDialog
 import com.example.ui.ProUpgradeDialog
+import com.example.ui.TrialRetentionBanner
 import com.example.ui.DiagnosticsViewerDialog
 import com.example.lanfilebox.FeatureSpotlightCatalog
 import com.example.lanfilebox.SpotlightDestination
 import com.example.lanfilebox.TelemetryAndReportManager
 import com.example.lanfilebox.hub.AppIntentRouter
+import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.ColorLens
+import com.example.lanfilebox.AccentColorBus
+import com.example.lanfilebox.AccentColorEngine
+import com.example.lanfilebox.cloud.ProEntitlementManager
+import com.example.lanfilebox.cloud.ProFeature
+import com.example.lanfilebox.cloud.ProStatusSnapshot
+import com.example.ui.AccentColorPickerDialog
+import com.example.ui.AdminConsoleDialog
+import com.example.ui.PaywallPromptSession
+import com.example.ui.ProLockBadge
 import com.example.ui.theme.ServerHubTheme
 import com.example.ui.theme.ServerHubThemeOptions
 import java.net.NetworkInterface
@@ -216,10 +240,12 @@ class ServerHubActivity : ComponentActivity() {
     configureLockScreenWindow()
     enableEdgeToEdge()
     applyIncomingFeatureIntent(intent)
+    AccentColorBus.update(ServerPreferences(applicationContext).getAccentColorHex())
     setContent {
       val prefs = remember(this) { ServerPreferences(this) }
       var hubThemePreset by remember { mutableStateOf(prefs.getHubThemePreset()) }
-      ServerHubTheme(preset = hubThemePreset) {
+      val accentHex by AccentColorBus.accentHex.collectAsStateWithLifecycle()
+      ServerHubTheme(preset = hubThemePreset, accentHex = accentHex) {
         ServerHubScreen(
           currentThemePreset = hubThemePreset,
           initialFeatureKey = requestedFeatureKeyState.value,
@@ -409,7 +435,41 @@ private fun ServerHubScreen(
   var showFeatureSearch by remember { mutableStateOf(false) }
   var showUnifiedTransfers by remember { mutableStateOf(false) }
   var showProUpgrade by remember { mutableStateOf(false) }
+  var isIntroPaywall by remember { mutableStateOf(false) }
+  var highlightedProFeature by remember { mutableStateOf<ProFeature?>(null) }
+  var showAccentPicker by remember { mutableStateOf(false) }
+  var showAdminConsole by remember { mutableStateOf(false) }
   var showDiagnosticsViewer by remember { mutableStateOf(false) }
+  val accentHex by AccentColorBus.accentHex.collectAsStateWithLifecycle()
+  val proStatusFlow = remember(context) { ProEntitlementManager.observeStatus(context) }
+  val proStatus by proStatusFlow.collectAsStateWithLifecycle(initialValue = ProStatusSnapshot())
+  val billingConfig by com.example.lanfilebox.cloud.BillingConfigManager.config.collectAsStateWithLifecycle()
+  var trialNudgeDismissVersion by remember { mutableIntStateOf(0) }
+  val trialRetentionPrompt = remember(proStatus, trialNudgeDismissVersion) {
+    val prompt = ProEntitlementManager.evaluateTrialRetentionPrompt(proStatus)
+    if (prompt != null && !prefs.isTrialNudgeDismissed(prompt.expiresAtMs, prompt.isExpiredStage)) {
+      prompt
+    } else {
+      null
+    }
+  }
+  val latestProStatus by rememberUpdatedState(proStatus)
+  LaunchedEffect(Unit) {
+    com.example.lanfilebox.cloud.BillingConfigManager.init(context)
+    if (!PaywallPromptSession.autoPromptAttempted) {
+      PaywallPromptSession.autoPromptAttempted = true
+      delay(950L)
+      val currentPro = latestProStatus
+      if (!currentPro.isPro && !currentPro.isAdmin) {
+        val firstTime = !prefs.hasSeenIntroPaywall()
+        if (prefs.recordLaunchAndShouldShowPaywall(isPro = false)) {
+          isIntroPaywall = firstTime
+          highlightedProFeature = null
+          showProUpgrade = true
+        }
+      }
+    }
+  }
   val blockedIps by IpBlocklistManager.blockedIps.collectAsStateWithLifecycle()
   val trustedDevices by TrustedDeviceManager.devices.collectAsStateWithLifecycle()
   val trimMemoryGen by LanFileBoxApp.trimMemoryGeneration.collectAsStateWithLifecycle()
@@ -636,6 +696,11 @@ private fun ServerHubScreen(
       activeLanBaseUrl = activeLanUrl,
       initialRelativePath = filesInitialPath,
       initialShowBreakdown = filesInitialShowBreakdown,
+      isPro = proStatus.hasFeature(ProFeature.FILE_VIEWER),
+      onRequirePro = { feat ->
+        highlightedProFeature = feat
+        showProUpgrade = true
+      },
       onOpenWifiDirect = {
         showFilesBrowser = false
         showWifiDirect = true
@@ -662,7 +727,14 @@ private fun ServerHubScreen(
   }
 
   if (showPhoneDialer) {
-    ServerHubPhoneScreen(onBackToHub = { showPhoneDialer = false })
+    ServerHubPhoneScreen(
+      isPro = proStatus.hasFeature(ProFeature.UNLIMITED_CALLS),
+      onRequirePro = { feat ->
+        highlightedProFeature = feat
+        showProUpgrade = true
+      },
+      onBackToHub = { showPhoneDialer = false },
+    )
     return
   }
 
@@ -729,7 +801,28 @@ private fun ServerHubScreen(
   Box(modifier = Modifier.fillMaxSize()) {
 
   Surface(
-    modifier = Modifier.fillMaxSize(),
+    modifier =
+      Modifier.fillMaxSize().mouseBackForwardNavigation(
+        onBack = {
+          when {
+            pendingPinAction != null -> {
+              pinError = null
+              pendingPinAction = null
+            }
+            showProUpgrade -> showProUpgrade = false
+            showAdminConsole -> showAdminConsole = false
+            showAccentPicker -> showAccentPicker = false
+            showFeatureSearch -> showFeatureSearch = false
+            showUnifiedTransfers -> showUnifiedTransfers = false
+            showCustomizeDialog -> showCustomizeDialog = false
+            showDiagnosticsViewer -> showDiagnosticsViewer = false
+            showQrDialog -> showQrDialog = false
+            showClientsDialog -> showClientsDialog = false
+            showRulesDialog -> showRulesDialog = false
+            else -> onDismissAndClose()
+          }
+        }
+      ),
     color = MaterialTheme.colorScheme.background,
   ) {
     Box(
@@ -745,10 +838,12 @@ private fun ServerHubScreen(
       ) {
         // Scrollable body + Floating Quick-Assistant Overlay
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        val hubScrollState = rememberScrollState()
         Column(
           modifier =
             Modifier.fillMaxSize()
-              .verticalScroll(rememberScrollState())
+              .mouseDragToScroll(hubScrollState)
+              .verticalScroll(hubScrollState)
               .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 84.dp),
           verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -761,6 +856,8 @@ private fun ServerHubScreen(
             notificationCount = notifSnapshot.items.size,
             hasActiveTransfers = runtime.activeTransfers.isNotEmpty(),
             isPowerSaveMode = isPowerSaveMode,
+            isSignedIn = proStatus.isSignedIn,
+            onOpenSignIn = { SignInActivity.launch(context) },
             onOpenSettings = { onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER) },
             onOpenSearch = { showFeatureSearch = true },
             onOpenTransfers = { showUnifiedTransfers = true },
@@ -788,6 +885,25 @@ private fun ServerHubScreen(
             )
           }
 
+          if (trialRetentionPrompt != null) {
+            TrialRetentionBanner(
+              prompt = trialRetentionPrompt,
+              billingConfig = billingConfig,
+              onUpgradeNow = {
+                isIntroPaywall = false
+                highlightedProFeature = null
+                showProUpgrade = true
+              },
+              onDismiss = {
+                prefs.dismissTrialNudge(
+                  expiresAtMs = trialRetentionPrompt.expiresAtMs,
+                  isExpiredStage = trialRetentionPrompt.isExpiredStage,
+                )
+                trialNudgeDismissVersion += 1
+              },
+            )
+          }
+
           // Phone State 2x2 Grid (all real live telemetry)
           Text(
             text = "DEVICE & SERVER STATUS",
@@ -800,16 +916,25 @@ private fun ServerHubScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
+            val animatedBatteryPct by animateIntAsState(
+              targetValue = stats.batteryPercent.coerceIn(0, 100),
+              animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+              label = "hub_battery_pct",
+            )
+            val batteryGaugeColor =
+              when {
+                stats.batteryPercent <= 20 -> MaterialTheme.colorScheme.error
+                stats.isCharging -> MaterialTheme.colorScheme.tertiary
+                else -> MaterialTheme.colorScheme.primary
+              }
             HubStatCard(
               modifier = Modifier.weight(1f).testTag("hub_stat_battery"),
               icon =
                 if (stats.isCharging) Icons.Outlined.BatteryChargingFull
                 else Icons.Outlined.BatteryStd,
-              iconTint =
-                if (stats.isCharging) MaterialTheme.colorScheme.tertiary
-                else MaterialTheme.colorScheme.primary,
+              iconTint = batteryGaugeColor,
               label = "Battery",
-              value = "${stats.batteryPercent}%",
+              value = "${animatedBatteryPct}%",
               sublabel =
                 buildString {
                   append(if (stats.isCharging) "Charging" else "On battery")
@@ -817,6 +942,9 @@ private fun ServerHubScreen(
                     append(" • ${String.format(Locale.US, "%.1f", stats.batteryTempC)}°C")
                   }
                 },
+              gaugeProgress = (stats.batteryPercent / 100f).coerceIn(0.05f, 1f),
+              gaugeColor = batteryGaugeColor,
+              pulseGauge = stats.isCharging || stats.batteryPercent <= 15,
             )
             HubStatCard(
               modifier = Modifier.weight(1f).testTag("hub_stat_storage"),
@@ -873,6 +1001,35 @@ private fun ServerHubScreen(
               onClick = { runSensitiveAction("View LAN Clients") { showClientsDialog = true } },
             )
           }
+
+          val animatedCpuPct by animateIntAsState(
+            targetValue = stats.cpuLoadPercent.coerceIn(0, 100),
+            animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+            label = "hub_cpu_pct",
+          )
+          val cpuGaugeColor =
+            when {
+              stats.cpuLoadPercent >= 85 -> MaterialTheme.colorScheme.error
+              stats.cpuLoadPercent >= 65 -> MaterialTheme.colorScheme.tertiary
+              else -> MaterialTheme.colorScheme.primary
+            }
+          HubStatCard(
+            modifier = Modifier.fillMaxWidth().testTag("hub_stat_cpu"),
+            icon = Icons.Outlined.Speed,
+            iconTint = cpuGaugeColor,
+            label = "CPU Load",
+            value = "${animatedCpuPct}%",
+            sublabel =
+              "${stats.cpuCores} cores • " +
+                when {
+                  stats.cpuLoadPercent >= 85 -> "High load"
+                  stats.cpuLoadPercent >= 65 -> "Moderate load"
+                  else -> "Smooth"
+                },
+            gaugeProgress = (stats.cpuLoadPercent / 100f).coerceIn(0.06f, 1f),
+            gaugeColor = cpuGaugeColor,
+            pulseGauge = stats.cpuLoadPercent >= 75,
+          )
 
           if (runtime.activeTransfers.isNotEmpty()) {
             HubLiveTransfersStrip(transfers = runtime.activeTransfers)
@@ -1025,7 +1182,8 @@ private fun ServerHubScreen(
                   contentDescription = stringResource(R.string.cd_hub_play_ludo),
                   onClick = { showLudo = true },
                 )
-              HubLayoutPrefs.CARD_PLAY_MUSIC ->
+              HubLayoutPrefs.CARD_PLAY_MUSIC -> {
+                val musicLocked = !proStatus.hasFeature(ProFeature.MUSIC_PLAYER)
                 HubActionTile(
                   modifier = modifier.testTag(tag),
                   icon = icon,
@@ -1033,21 +1191,33 @@ private fun ServerHubScreen(
                   title = stringResource(R.string.fsi_hub_play_music),
                   subtitle =
                     when {
+                      musicLocked -> "Pro • Queue, crossfade & waveform"
                       isPlayingMusic && audioState.trackName.isNotBlank() -> "Playing • ${audioState.trackName}"
                       audioState.state == HostPlaybackState.PAUSED && audioState.trackName.isNotBlank() ->
                         "Paused • ${audioState.trackName}"
                       else -> "Open Music Player"
                     },
+                  isProLocked = musicLocked,
                   contentDescription = stringResource(R.string.cd_hub_play_music),
-                  onClick = onOpenMusicPlayer,
+                  onClick = {
+                    if (musicLocked) {
+                      highlightedProFeature = ProFeature.MUSIC_PLAYER
+                      showProUpgrade = true
+                    } else {
+                      onOpenMusicPlayer()
+                    }
+                  },
                 )
+              }
               HubLayoutPrefs.CARD_BROWSE_FILES ->
                 HubActionTile(
                   modifier = modifier.testTag(tag),
                   icon = icon,
                   accentColor = accent,
                   title = stringResource(R.string.fsi_hub_browse_files),
-                  subtitle = "Favorites, recent & viewers",
+                  subtitle =
+                    if (proStatus.hasFeature(ProFeature.FILE_VIEWER)) "Favorites, recent & viewers"
+                    else "Browse folders • Pro to view",
                   badgeCount = runtime.activeTransfers.size,
                   contentDescription = stringResource(R.string.cd_hub_browse_files),
                   onClick = {
@@ -1072,16 +1242,23 @@ private fun ServerHubScreen(
                       "${wifiDirectState.peers.size} peer(s) nearby"
                     else -> stringResource(R.string.fsi_hub_wifi_direct_subtitle)
                   }
+                val wifiDirectLocked = !proStatus.hasFeature(ProFeature.WIFI_DIRECT)
                 HubActionTile(
                   modifier = modifier.testTag(tag),
                   icon = icon,
                   accentColor = accent,
                   title = stringResource(R.string.fsi_hub_wifi_direct),
-                  subtitle = p2pSub,
-                  badgeCount = activeP2pCount,
+                  subtitle = if (wifiDirectLocked) "Pro • Router-free P2P sharing" else p2pSub,
+                  badgeCount = if (wifiDirectLocked) 0 else activeP2pCount,
+                  isProLocked = wifiDirectLocked,
                   contentDescription = stringResource(R.string.cd_hub_wifi_direct),
                   onClick = {
-                    runSensitiveAction("Wi-Fi Direct") { showWifiDirect = true }
+                    if (wifiDirectLocked) {
+                      highlightedProFeature = ProFeature.WIFI_DIRECT
+                      showProUpgrade = true
+                    } else {
+                      runSensitiveAction("Wi-Fi Direct") { showWifiDirect = true }
+                    }
                   },
                 )
               }
@@ -1103,21 +1280,30 @@ private fun ServerHubScreen(
                     runSensitiveAction(label) { toggleServer() }
                   },
                 )
-              HubLayoutPrefs.CARD_AUDIO_CONTROLS ->
+              HubLayoutPrefs.CARD_AUDIO_CONTROLS -> {
+                val audioLocked = !proStatus.hasFeature(ProFeature.MUSIC_PLAYER)
                 HubActionTile(
                   modifier = modifier.testTag(tag),
                   icon = icon,
                   accentColor = accent,
                   title = stringResource(R.string.fsi_hub_audio_controls),
-                  subtitle = "Queue, seek & volume",
+                  subtitle = if (audioLocked) "Pro • Queue, seek & volume" else "Queue, seek & volume",
+                  isProLocked = audioLocked,
                   contentDescription = stringResource(R.string.cd_hub_audio_controls),
                   onClick = {
-                    runSensitiveAction("Audio Controls") {
-                      onOpenMainDestination(FsiScheduler.TAB_CONTROLS_AUDIO)
+                    if (audioLocked) {
+                      highlightedProFeature = ProFeature.MUSIC_PLAYER
+                      showProUpgrade = true
+                    } else {
+                      runSensitiveAction("Audio Controls") {
+                        onOpenMainDestination(FsiScheduler.TAB_CONTROLS_AUDIO)
+                      }
                     }
                   },
                 )
-              HubLayoutPrefs.CARD_WHATSAPP ->
+              }
+              HubLayoutPrefs.CARD_WHATSAPP -> {
+                val waLocked = false
                 HubActionTile(
                   modifier = modifier.testTag(tag),
                   icon = icon,
@@ -1125,18 +1311,24 @@ private fun ServerHubScreen(
                   title = stringResource(R.string.fsi_hub_whatsapp),
                   subtitle =
                     when {
+                      waLocked -> "Pro • LAN bridge & chats"
                       waUnreadCount > 0 -> "$waUnreadCount unread • ${waBridgeState.connectionState}"
                       waBridgeState.connectionState == "open" -> "Live & connected"
                       else -> "Chats, media & offline search"
                     },
-                  badgeCount = waUnreadCount,
+                  badgeCount = if (waLocked) 0 else waUnreadCount,
+                  isProLocked = waLocked,
                   contentDescription = stringResource(R.string.cd_hub_whatsapp),
                   onClick = {
-                    runSensitiveAction("WhatsApp") {
-                      showWhatsApp = true
+                    if (waLocked) {
+                      highlightedProFeature = ProFeature.WHATSAPP_TOOLS
+                      showProUpgrade = true
+                    } else {
+                      runSensitiveAction("WhatsApp") { showWhatsApp = true }
                     }
                   },
                 )
+              }
               HubLayoutPrefs.CARD_ALERTS ->
                 HubActionTile(
                   modifier = modifier.testTag(tag),
@@ -1148,18 +1340,31 @@ private fun ServerHubScreen(
                   contentDescription = stringResource(R.string.cd_hub_alerts),
                   onClick = { runSensitiveAction("Alerts & Clipboard") { showAlerts = true } },
                 )
-              HubLayoutPrefs.CARD_ASSISTANT ->
+              HubLayoutPrefs.CARD_ASSISTANT -> {
+                val aiLocked = !proStatus.hasFeature(ProFeature.GEMINI_ASSISTANT)
                 HubActionTile(
                   modifier = modifier.testTag(tag),
                   icon = icon,
                   accentColor = accent,
                   title = stringResource(R.string.fsi_hub_assistant),
                   subtitle =
-                    if (prefs.isGeminiEnabled()) stringResource(R.string.fsi_hub_assistant_subtitle)
-                    else "Tap to enable in Settings",
+                    when {
+                      aiLocked -> "Pro • Gemini AI assistant"
+                      prefs.isGeminiEnabled() -> stringResource(R.string.fsi_hub_assistant_subtitle)
+                      else -> "Tap to enable in Settings"
+                    },
+                  isProLocked = aiLocked,
                   contentDescription = stringResource(R.string.cd_hub_assistant),
-                  onClick = { runSensitiveAction("AI Assistant") { showAssistant = true } },
+                  onClick = {
+                    if (aiLocked) {
+                      highlightedProFeature = ProFeature.GEMINI_ASSISTANT
+                      showProUpgrade = true
+                    } else {
+                      runSensitiveAction("AI Assistant") { showAssistant = true }
+                    }
+                  },
                 )
+              }
               HubLayoutPrefs.CARD_PHONE ->
                 HubActionTile(
                   modifier = modifier.testTag(tag),
@@ -1191,19 +1396,32 @@ private fun ServerHubScreen(
                   highlighted = true,
                   onClick = { runSensitiveAction("Open ES5 Web UI") { openAuthorizedWebRoute(loopbackWebUrl) } },
                 )
-              HubLayoutPrefs.CARD_WEB_BROWSER ->
+              HubLayoutPrefs.CARD_WEB_BROWSER -> {
+                val browserLocked = !proStatus.hasFeature(ProFeature.IN_APP_BROWSER)
                 HubActionTile(
                   modifier = modifier.testTag(tag),
                   icon = icon,
                   accentColor = accent,
                   title = stringResource(R.string.fsi_hub_web_browser),
                   subtitle =
-                    if (activeDownloadCount > 0) "$activeDownloadCount active download(s)"
-                    else stringResource(R.string.fsi_hub_web_browser_subtitle),
-                  badgeCount = activeDownloadCount,
+                    when {
+                      browserLocked -> "Pro • Ad-block & downloads"
+                      activeDownloadCount > 0 -> "$activeDownloadCount active download(s)"
+                      else -> stringResource(R.string.fsi_hub_web_browser_subtitle)
+                    },
+                  badgeCount = if (browserLocked) 0 else activeDownloadCount,
+                  isProLocked = browserLocked,
                   contentDescription = stringResource(R.string.cd_hub_web_browser),
-                  onClick = { runSensitiveAction("Web Browser") { showWebBrowser = true } },
+                  onClick = {
+                    if (browserLocked) {
+                      highlightedProFeature = ProFeature.IN_APP_BROWSER
+                      showProUpgrade = true
+                    } else {
+                      runSensitiveAction("Web Browser") { showWebBrowser = true }
+                    }
+                  },
                 )
+              }
             }
           }
 
@@ -1277,20 +1495,33 @@ private fun ServerHubScreen(
                   highlighted = true,
                   onClick = { runSensitiveAction("Open ES5 Web UI") { openAuthorizedWebRoute(loopbackWebUrl) } },
                 )
-              HubLayoutPrefs.CARD_WEB_BROWSER ->
+              HubLayoutPrefs.CARD_WEB_BROWSER -> {
+                val browserLocked = !proStatus.hasFeature(ProFeature.IN_APP_BROWSER)
                 HubBottomWideCard(
                   modifier = Modifier.testTag("hub_action_web_browser"),
                   icon = Icons.Outlined.Public,
                   accentColor = MaterialTheme.colorScheme.secondary,
                   title = stringResource(R.string.fsi_hub_web_browser),
                   subtitle =
-                    if (activeDownloadCount > 0) "$activeDownloadCount active download(s)"
-                    else stringResource(R.string.fsi_hub_web_browser_subtitle),
-                  badgeCount = activeDownloadCount,
+                    when {
+                      browserLocked -> "Pro • Ad-block, downloads & shortcuts"
+                      activeDownloadCount > 0 -> "$activeDownloadCount active download(s)"
+                      else -> stringResource(R.string.fsi_hub_web_browser_subtitle)
+                    },
+                  badgeCount = if (browserLocked) 0 else activeDownloadCount,
+                  isProLocked = browserLocked,
                   contentDescription = stringResource(R.string.cd_hub_web_browser),
                   highlighted = false,
-                  onClick = { runSensitiveAction("Web Browser") { showWebBrowser = true } },
+                  onClick = {
+                    if (browserLocked) {
+                      highlightedProFeature = ProFeature.IN_APP_BROWSER
+                      showProUpgrade = true
+                    } else {
+                      runSensitiveAction("Web Browser") { showWebBrowser = true }
+                    }
+                  },
                 )
+              }
             }
           }
 
@@ -1441,7 +1672,17 @@ private fun ServerHubScreen(
       orderedIds = orderedCardIds,
       pinnedIds = pinnedCardIds,
       currentThemePreset = currentThemePreset,
+      currentAccentHex = accentHex,
+      isAdmin = proStatus.isAdmin,
       onSelectTheme = onThemePresetChanged,
+      onOpenAccentPicker = {
+        showCustomizeDialog = false
+        showAccentPicker = true
+      },
+      onOpenAdminConsole = {
+        showCustomizeDialog = false
+        showAdminConsole = true
+      },
       onTogglePin = { id -> pinnedCardIds = HubLayoutPrefs.togglePinned(context, id) },
       onMove = { id, delta -> orderedCardIds = HubLayoutPrefs.moveCard(context, id, delta) },
       onReset = {
@@ -1465,15 +1706,27 @@ private fun ServerHubScreen(
           is SpotlightDestination.HubFeature -> {
             when (dest.featureKey) {
               AppIntentRouter.FEATURE_FILES -> { showFilesBrowser = true }
-              AppIntentRouter.FEATURE_WIFI_DIRECT -> { showWifiDirect = true }
-              AppIntentRouter.FEATURE_BROWSER -> { showWebBrowser = true }
+              AppIntentRouter.FEATURE_WIFI_DIRECT -> {
+                if (proStatus.hasFeature(ProFeature.WIFI_DIRECT)) showWifiDirect = true
+                else { highlightedProFeature = ProFeature.WIFI_DIRECT; showProUpgrade = true }
+              }
+              AppIntentRouter.FEATURE_BROWSER -> {
+                if (proStatus.hasFeature(ProFeature.IN_APP_BROWSER)) showWebBrowser = true
+                else { highlightedProFeature = ProFeature.IN_APP_BROWSER; showProUpgrade = true }
+              }
               AppIntentRouter.FEATURE_LUDO -> { showLudo = true }
               AppIntentRouter.FEATURE_CHESS -> { showChess = true }
-              AppIntentRouter.FEATURE_WHATSAPP -> { showWhatsApp = true }
+              AppIntentRouter.FEATURE_WHATSAPP -> {
+                if (proStatus.hasFeature(ProFeature.WHATSAPP_TOOLS)) showWhatsApp = true
+                else { highlightedProFeature = ProFeature.WHATSAPP_TOOLS; showProUpgrade = true }
+              }
               AppIntentRouter.FEATURE_ALERTS -> { showAlerts = true }
               AppIntentRouter.FEATURE_QUICK_CONTROLS -> { showQuickControls = true }
               AppIntentRouter.FEATURE_PHONE -> { showPhoneDialer = true }
-              AppIntentRouter.FEATURE_ASSISTANT -> { showAssistant = true }
+              AppIntentRouter.FEATURE_ASSISTANT -> {
+                if (proStatus.hasFeature(ProFeature.GEMINI_ASSISTANT)) showAssistant = true
+                else { highlightedProFeature = ProFeature.GEMINI_ASSISTANT; showProUpgrade = true }
+              }
               else -> Unit
             }
           }
@@ -1502,11 +1755,40 @@ private fun ServerHubScreen(
 
   if (showProUpgrade) {
     ProUpgradeDialog(
+      highlightedFeature = highlightedProFeature,
+      isIntroPresentation = isIntroPaywall,
+      onOpenAdminConsole =
+        if (proStatus.isAdmin) {
+          {
+            showProUpgrade = false
+            isIntroPaywall = false
+            showAdminConsole = true
+          }
+        } else null,
       onOpenCloudSettings = {
         onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER)
       },
-      onDismiss = { showProUpgrade = false },
+      onDismiss = {
+        showProUpgrade = false
+        isIntroPaywall = false
+        highlightedProFeature = null
+      },
     )
+  }
+
+  if (showAccentPicker) {
+    AccentColorPickerDialog(
+      initialAccentHex = accentHex,
+      onApply = { chosenHex ->
+        prefs.setAccentColorHex(chosenHex)
+        showAccentPicker = false
+      },
+      onDismiss = { showAccentPicker = false },
+    )
+  }
+
+  if (showAdminConsole && proStatus.isAdmin) {
+    AdminConsoleDialog(onDismiss = { showAdminConsole = false })
   }
 
   if (showDiagnosticsViewer) {
@@ -1609,6 +1891,8 @@ private fun HubTopHeader(
   notificationCount: Int,
   hasActiveTransfers: Boolean,
   isPowerSaveMode: Boolean,
+  isSignedIn: Boolean = false,
+  onOpenSignIn: () -> Unit = {},
   onOpenSettings: () -> Unit,
   onOpenSearch: () -> Unit,
   onOpenTransfers: () -> Unit,
@@ -1705,6 +1989,18 @@ private fun HubTopHeader(
           )
           Spacer(modifier = Modifier.width(4.dp))
           Text(stringResource(R.string.hub_customize_layout), maxLines = 1)
+        }
+        IconButton(
+          onClick = onOpenSignIn,
+          modifier = Modifier.testTag("hub_header_account_btn"),
+        ) {
+          Icon(
+            imageVector = if (isSignedIn) Icons.Outlined.VerifiedUser else Icons.Outlined.AccountCircle,
+            contentDescription = if (isSignedIn) "Account & Plan" else "Sign in with Google",
+            tint =
+              if (isSignedIn) MaterialTheme.colorScheme.primary
+              else MaterialTheme.colorScheme.onSurfaceVariant,
+          )
         }
         IconButton(
           onClick = onOpenSettings,
@@ -2010,8 +2306,38 @@ private fun HubStatCard(
   value: String,
   sublabel: String,
   iconContentDescription: String? = null,
+  gaugeProgress: Float? = null,
+  gaugeColor: Color = iconTint,
+  pulseGauge: Boolean = false,
   onClick: (() -> Unit)? = null,
 ) {
+  val animatedGaugeColor by animateColorAsState(
+    targetValue = gaugeColor,
+    animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+    label = "hub_stat_gauge_color",
+  )
+  val animatedProgress by animateFloatAsState(
+    targetValue = (gaugeProgress ?: 0f).coerceIn(0f, 1f),
+    animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+    label = "hub_stat_gauge_progress",
+  )
+  val pulseScale =
+    if (pulseGauge && gaugeProgress != null) {
+      val transition = rememberInfiniteTransition(label = "hub_stat_pulse")
+      transition.animateFloat(
+        initialValue = 0.08f,
+        targetValue = 0.24f,
+        animationSpec =
+          infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+          ),
+        label = "hub_stat_pulse_alpha",
+      ).value
+    } else {
+      0f
+    }
+
   Surface(
     modifier =
       modifier.let { base ->
@@ -2037,14 +2363,46 @@ private fun HubStatCard(
     ) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Icon(
-          imageVector = icon,
-          contentDescription = iconContentDescription,
-          tint = iconTint,
-          modifier = Modifier.size(18.dp),
-        )
+        if (gaugeProgress != null) {
+          val trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f)
+          Box(
+            modifier = Modifier.size(34.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+              if (pulseScale > 0f) {
+                drawCircle(color = animatedGaugeColor.copy(alpha = pulseScale))
+              }
+              val strokeWidth = 3.dp.toPx()
+              drawCircle(
+                color = trackColor,
+                style = Stroke(width = strokeWidth),
+              )
+              drawArc(
+                color = animatedGaugeColor,
+                startAngle = -90f,
+                sweepAngle = 360f * animatedProgress,
+                useCenter = false,
+                style = Stroke(width = strokeWidth, cap = StrokeCap.Round),
+              )
+            }
+            Icon(
+              imageVector = icon,
+              contentDescription = iconContentDescription,
+              tint = animatedGaugeColor,
+              modifier = Modifier.size(16.dp),
+            )
+          }
+        } else {
+          Icon(
+            imageVector = icon,
+            contentDescription = iconContentDescription,
+            tint = iconTint,
+            modifier = Modifier.size(18.dp),
+          )
+        }
         Text(
           text = label,
           style = MaterialTheme.typography.labelSmall,
@@ -2288,6 +2646,7 @@ private fun HubActionTile(
   contentDescription: String,
   badgeCount: Int = 0,
   highlighted: Boolean = false,
+  isProLocked: Boolean = false,
   onClick: () -> Unit,
 ) {
   Surface(
@@ -2295,6 +2654,7 @@ private fun HubActionTile(
       modifier
         .heightIn(min = 84.dp)
         .clip(RoundedCornerShape(16.dp))
+        .alpha(if (isProLocked) 0.78f else 1f)
         .clickable(onClick = onClick),
     shape = RoundedCornerShape(16.dp),
     color =
@@ -2305,6 +2665,7 @@ private fun HubActionTile(
         width = 1.dp,
         color =
           if (highlighted) accentColor.copy(alpha = 0.7f)
+          else if (isProLocked) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
           else MaterialTheme.colorScheme.outline.copy(alpha = 0.8f),
       ),
   ) {
@@ -2320,10 +2681,12 @@ private fun HubActionTile(
         Icon(
           imageVector = icon,
           contentDescription = contentDescription,
-          tint = accentColor,
+          tint = if (isProLocked) MaterialTheme.colorScheme.onSurfaceVariant else accentColor,
           modifier = Modifier.size(22.dp),
         )
-        if (badgeCount > 0) {
+        if (isProLocked) {
+          ProLockBadge()
+        } else if (badgeCount > 0) {
           Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.primary,
@@ -2371,6 +2734,7 @@ private fun HubBottomWideCard(
   contentDescription: String,
   badgeCount: Int = 0,
   highlighted: Boolean = false,
+  isProLocked: Boolean = false,
   onClick: () -> Unit,
 ) {
   Surface(
@@ -2379,6 +2743,7 @@ private fun HubBottomWideCard(
         .fillMaxWidth()
         .heightIn(min = 64.dp)
         .clip(RoundedCornerShape(16.dp))
+        .alpha(if (isProLocked) 0.78f else 1f)
         .clickable(onClick = onClick),
     shape = RoundedCornerShape(16.dp),
     color =
@@ -2389,6 +2754,7 @@ private fun HubBottomWideCard(
         width = 1.dp,
         color =
           if (highlighted) accentColor.copy(alpha = 0.7f)
+          else if (isProLocked) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
           else MaterialTheme.colorScheme.outline.copy(alpha = 0.8f),
       ),
   ) {
@@ -2401,6 +2767,7 @@ private fun HubBottomWideCard(
         shape = RoundedCornerShape(12.dp),
         color =
           if (highlighted) MaterialTheme.colorScheme.surface.copy(alpha = 0.28f)
+          else if (isProLocked) MaterialTheme.colorScheme.surfaceVariant
           else accentColor.copy(alpha = 0.14f),
         modifier = Modifier.size(42.dp),
       ) {
@@ -2408,7 +2775,7 @@ private fun HubBottomWideCard(
           Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = accentColor,
+            tint = if (isProLocked) MaterialTheme.colorScheme.onSurfaceVariant else accentColor,
             modifier = Modifier.size(22.dp),
           )
         }
@@ -2434,7 +2801,9 @@ private fun HubBottomWideCard(
           overflow = TextOverflow.Ellipsis,
         )
       }
-      if (badgeCount > 0) {
+      if (isProLocked) {
+        ProLockBadge()
+      } else if (badgeCount > 0) {
         Surface(
           shape = CircleShape,
           color = MaterialTheme.colorScheme.primary,
@@ -2464,7 +2833,11 @@ private fun HubCustomizeLayoutDialog(
   orderedIds: List<String>,
   pinnedIds: Set<String>,
   currentThemePreset: String,
+  currentAccentHex: String? = null,
+  isAdmin: Boolean = false,
   onSelectTheme: (String) -> Unit,
+  onOpenAccentPicker: () -> Unit = {},
+  onOpenAdminConsole: () -> Unit = {},
   onTogglePin: (String) -> Unit,
   onMove: (String, Int) -> Unit,
   onReset: () -> Unit,
@@ -2571,6 +2944,84 @@ private fun HubCustomizeLayoutDialog(
           }
         }
 
+        Spacer(modifier = Modifier.height(4.dp))
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = MaterialTheme.colorScheme.surfaceContainer,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onOpenAccentPicker)
+            .testTag("hub_customize_accent_row"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            val dotHex = AccentColorEngine.normalizeHex(currentAccentHex) ?: AccentColorEngine.DEFAULT_ACCENT_HEX
+            Box(
+              modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(Color(AccentColorEngine.toArgb(dotHex))),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Custom Accent Color",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+              )
+              Text(
+                text = "$dotHex • Synced to Web UI",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Icon(
+              imageVector = Icons.Outlined.ColorLens,
+              contentDescription = "Choose accent color",
+              tint = MaterialTheme.colorScheme.primary,
+            )
+          }
+        }
+        if (isAdmin) {
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(12.dp))
+              .clickable(onClick = onOpenAdminConsole)
+              .testTag("hub_customize_admin_row"),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.AdminPanelSettings,
+                contentDescription = "Open Admin Console",
+                tint = MaterialTheme.colorScheme.primary,
+              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "Admin Console",
+                  style = MaterialTheme.typography.bodyMedium,
+                  fontWeight = FontWeight.Bold,
+                )
+                Text(
+                  text = "Users, plans & payment proofs",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+          }
+        }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
           text = "HUB CARDS LAYOUT",
@@ -2929,6 +3380,7 @@ private fun LazyEmbeddedWebUiPane(
               settings.offscreenPreRaster = false
               settings.cacheMode = WebSettings.LOAD_DEFAULT
               settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+              attachWebViewMouseNavigation(this, onNavigateBack = onBackToHub)
               webChromeClient =
                 object : WebChromeClient() {
                   override fun onProgressChanged(view: WebView?, newProgress: Int) {

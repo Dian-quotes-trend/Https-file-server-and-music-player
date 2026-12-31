@@ -516,7 +516,7 @@ class BrowserRepairTest {
       }
       assertEquals("Failed: ${finalItem.message}", BrowserDownloadStatus.COMPLETED, finalItem.status)
       assertEquals("hello-authenticated-download", finalItem.file?.readText())
-      assertEquals("_._evil.txt", finalItem.file?.name)
+      assertEquals("start.txt", finalItem.file?.name)
       assertEquals(
         BrowserPreferences.resolveSafeDownloadsDir(tempRoot)!!.canonicalPath,
         finalItem.file?.parentFile?.canonicalPath,

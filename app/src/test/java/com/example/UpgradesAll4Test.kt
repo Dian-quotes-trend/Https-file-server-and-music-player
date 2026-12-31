@@ -62,9 +62,10 @@ class UpgradesAll4Test {
   fun testProEntitlementManagerLimits() {
     val freeSnap = ProEntitlementManager.fromEntitlement(isSignedIn = true, doc = UserEntitlementDoc(tier = "free", active = false))
     assertFalse(freeSnap.isPro)
-    assertTrue(ProEntitlementManager.canAddShareLink(2, freeSnap.isPro))
+    assertTrue(ProEntitlementManager.canAddShareLink(1, freeSnap.isPro))
+    assertFalse(ProEntitlementManager.canAddShareLink(2, freeSnap.isPro))
     assertFalse(ProEntitlementManager.canAddShareLink(3, freeSnap.isPro))
-    assertTrue(ProEntitlementManager.canAddBackupRule(0, freeSnap.isPro))
+    assertFalse(ProEntitlementManager.canAddBackupRule(0, freeSnap.isPro))
     assertFalse(ProEntitlementManager.canAddBackupRule(1, freeSnap.isPro))
     assertFalse(freeSnap.hasFeature(ProFeature.CUSTOM_TLS_CERT))
 

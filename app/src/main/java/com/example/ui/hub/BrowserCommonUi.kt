@@ -20,6 +20,7 @@ import androidx.core.content.ContextCompat
 import com.example.lanfilebox.hub.BrowserSiteCompatibilityPolicy
 import com.example.lanfilebox.hub.BrowserWebViewBoundary
 import com.example.lanfilebox.hub.BrowserWebViewConfig
+import com.example.ui.attachWebViewMouseNavigation
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.compose.foundation.BorderStroke
@@ -1104,6 +1105,7 @@ fun SplitWebPane(
                   desktopMode = desktopMode,
                   incognito = incognito,
                 )
+                attachWebViewMouseNavigation(this)
                 setDownloadListener { dlUrl, ua, disp, mime, _ ->
                   val rootDir = ServerPreferences(ctx).getRootDirectory()
                   val scheme = runCatching { Uri.parse(dlUrl).scheme?.lowercase() }.getOrNull()

@@ -2,35 +2,15 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private Google-authenticated user profile for Settings Cloud Sync.",
+      "description": "Private Google-authenticated user profile for Settings Cloud Sync and Admin operator directory.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Firebase Auth UID of the owning user."
-        },
-        "displayName": {
-          "type": "string",
-          "description": "User display name from Google profile."
-        },
-        "email": {
-          "type": "string",
-          "description": "User email address isolated inside owner-only /users/{userId} doc."
-        },
-        "photoUrl": {
-          "type": "string",
-          "description": "Optional profile avatar URL."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        }
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owning user." },
+        "displayName": { "type": "string", "description": "User display name from Google profile." },
+        "email": { "type": "string", "description": "User email address isolated inside owner/admin-only /users/{userId} doc." },
+        "photoUrl": { "type": "string", "description": "Optional profile avatar URL." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
       },
       "required": ["userId", "displayName", "createdAt", "updatedAt"]
     },
@@ -39,36 +19,13 @@
       "description": "Cloud settings snapshot backed up by an authenticated user from Settings.",
       "type": "object",
       "properties": {
-        "deviceName": {
-          "type": "string",
-          "description": "Friendly device name that created the backup."
-        },
-        "appVersion": {
-          "type": "string",
-          "description": "App version string when backup was created."
-        },
-        "versionCode": {
-          "type": "integer",
-          "description": "App version code when backup was created."
-        },
-        "note": {
-          "type": "string",
-          "description": "Optional label or note for the backup snapshot."
-        },
-        "settings": {
-          "type": "object",
-          "description": "Native key-value map of non-secret LAN FileBox server, hub, and preference settings."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        }
+        "deviceName": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "versionCode": { "type": "integer" },
+        "note": { "type": "string" },
+        "settings": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["deviceName", "appVersion", "versionCode", "settings", "createdAt", "updatedAt"]
     },
@@ -77,186 +34,74 @@
       "description": "Small user-uploaded file stored per-user inside Firestore (up to 512 KB raw binary).",
       "type": "object",
       "properties": {
-        "fileName": {
-          "type": "string",
-          "description": "Original sanitized file name."
-        },
-        "mimeType": {
-          "type": "string",
-          "description": "Detected MIME type."
-        },
-        "sizeBytes": {
-          "type": "integer",
-          "description": "Raw file byte length (1..524288)."
-        },
-        "contentBase64": {
-          "type": "string",
-          "description": "Base64-encoded file payload."
-        },
-        "deviceName": {
-          "type": "string",
-          "description": "Device name that uploaded the file."
-        },
-        "note": {
-          "type": "string",
-          "description": "Optional description note."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        }
+        "fileName": { "type": "string" },
+        "mimeType": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "contentBase64": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["fileName", "mimeType", "sizeBytes", "contentBase64", "deviceName", "createdAt", "updatedAt"]
     },
     "UserEntitlement": {
       "title": "UserEntitlement",
-      "description": "Read-only premium monetization tier status provisioned exclusively by backend/billing.",
+      "description": "Subscription tier entitlement managed by verified Admin or atomic trial/AI-verified lock batches.",
       "type": "object",
       "properties": {
         "tier": {
           "type": "string",
-          "enum": ["free", "pro", "supporter"],
-          "description": "Monetization tier identifier."
+          "enum": ["free", "trial", "monthly", "quarterly", "lifetime", "pro", "supporter"]
         },
-        "planName": {
-          "type": "string",
-          "description": "Human-readable subscription or license plan name."
-        },
-        "active": {
-          "type": "boolean",
-          "description": "Whether the premium entitlement is currently active."
-        },
-        "proFeaturesUnlocked": {
-          "type": "boolean",
-          "description": "Whether premium app features are unlocked."
-        },
-        "expiresAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Optional expiration server timestamp."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of the last entitlement sync."
-        }
+        "planName": { "type": "string" },
+        "active": { "type": "boolean" },
+        "proFeaturesUnlocked": { "type": "boolean" },
+        "expiresAtMs": { "type": "integer", "description": "Epoch ms expiry (0 for lifetime)." },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "source": { "type": "string", "description": "trial | ai_verified | admin_manual | admin_approved | admin_revoked" },
+        "trialInstallId": { "type": "string" },
+        "lastTransactionId": { "type": "string" },
+        "submissionId": { "type": "string" },
+        "grantedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["tier", "planName", "active", "proFeaturesUnlocked"]
+      "required": ["tier", "planName", "active", "proFeaturesUnlocked", "updatedAt"]
     },
     "PublicDeviceMetric": {
       "title": "PublicDeviceMetric",
-      "description": "Write-only anonymous per-device usage and frequency heartbeat accessible without sign-in.",
+      "description": "Write-only per-device registration heartbeat accessible without sign-in; readable only by verified Admin.",
       "type": "object",
       "properties": {
-        "installId": {
-          "type": "string",
-          "description": "Random per-install UUID rotated by user reset."
-        },
-        "appVersion": {
-          "type": "string",
-          "description": "Installed app version name."
-        },
-        "versionCode": {
-          "type": "integer",
-          "description": "Installed app version code."
-        },
-        "deviceManufacturer": {
-          "type": "string",
-          "description": "Device manufacturer from Build.MANUFACTURER."
-        },
-        "deviceModel": {
-          "type": "string",
-          "description": "Device model from Build.MODEL."
-        },
-        "deviceName": {
-          "type": "string",
-          "description": "Friendly manufacturer and model display string."
-        },
-        "androidVersion": {
-          "type": "string",
-          "description": "Android OS release version."
-        },
-        "apiLevel": {
-          "type": "integer",
-          "description": "Android SDK API level."
-        },
-        "countryCode": {
-          "type": "string",
-          "description": "ISO country code from device locale."
-        },
-        "countryName": {
-          "type": "string",
-          "description": "Country display name from device locale."
-        },
-        "locale": {
-          "type": "string",
-          "description": "BCP-47 language tag."
-        },
-        "timezone": {
-          "type": "string",
-          "description": "Device timezone ID."
-        },
-        "totalOpens": {
-          "type": "integer",
-          "description": "Cumulative app opens recorded on device."
-        },
-        "opensLast7Days": {
-          "type": "integer",
-          "description": "Rolling 7-day app opens."
-        },
-        "activeDaysLast7Days": {
-          "type": "integer",
-          "description": "Unique active days in the last 7 days."
-        },
-        "serverStarts": {
-          "type": "integer",
-          "description": "Cumulative local server starts."
-        },
-        "lastActiveDate": {
-          "type": "string",
-          "description": "Last active calendar date (yyyy-MM-dd)."
-        },
-        "signedIn": {
-          "type": "boolean",
-          "description": "Whether the device currently has an optional Cloud Account signed in (no PII)."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        }
+        "installId": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "versionCode": { "type": "integer" },
+        "deviceManufacturer": { "type": "string" },
+        "deviceModel": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "androidVersion": { "type": "string" },
+        "apiLevel": { "type": "integer" },
+        "countryCode": { "type": "string" },
+        "countryName": { "type": "string" },
+        "locale": { "type": "string" },
+        "timezone": { "type": "string" },
+        "totalOpens": { "type": "integer" },
+        "opensLast7Days": { "type": "integer" },
+        "activeDaysLast7Days": { "type": "integer" },
+        "serverStarts": { "type": "integer" },
+        "lastActiveDate": { "type": "string" },
+        "signedIn": { "type": "boolean" },
+        "linkedUserId": { "type": "string" },
+        "linkedEmail": { "type": "string" },
+        "planTier": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "installId",
-        "appVersion",
-        "versionCode",
-        "deviceManufacturer",
-        "deviceModel",
-        "deviceName",
-        "androidVersion",
-        "apiLevel",
-        "countryCode",
-        "countryName",
-        "locale",
-        "timezone",
-        "totalOpens",
-        "opensLast7Days",
-        "activeDaysLast7Days",
-        "serverStarts",
-        "lastActiveDate",
-        "createdAt",
-        "updatedAt"
+        "installId", "appVersion", "versionCode", "deviceManufacturer", "deviceModel",
+        "deviceName", "androidVersion", "apiLevel", "countryCode", "countryName",
+        "locale", "timezone", "totalOpens", "opensLast7Days", "activeDaysLast7Days",
+        "serverStarts", "lastActiveDate", "createdAt", "updatedAt"
       ]
     },
     "PublicBugReport": {
@@ -264,96 +109,228 @@
       "description": "Write-only bug report and sanitized crash submission accessible without sign-in.",
       "type": "object",
       "properties": {
-        "installId": {
-          "type": "string",
-          "description": "Random per-install UUID."
-        },
-        "category": {
-          "type": "string",
-          "description": "Bug report category."
-        },
-        "description": {
-          "type": "string",
-          "description": "User description of the issue."
-        },
-        "appVersion": {
-          "type": "string",
-          "description": "Installed app version string."
-        },
-        "versionCode": {
-          "type": "integer",
-          "description": "Installed app version code."
-        },
-        "source": {
-          "type": "string",
-          "description": "Submission surface (e.g. android)."
-        },
-        "includeDeviceInfo": {
-          "type": "boolean",
-          "description": "Whether sanitized device context was attached."
-        },
-        "deviceName": {
-          "type": "string",
-          "description": "Optional device display name when includeDeviceInfo is true."
-        },
-        "androidVersion": {
-          "type": "string",
-          "description": "Optional Android OS version string."
-        },
-        "countryCode": {
-          "type": "string",
-          "description": "Optional device locale country code."
-        },
-        "totalOpens": {
-          "type": "integer",
-          "description": "Optional cumulative opens count."
-        },
-        "crashTrace": {
-          "type": "string",
-          "description": "Optional sanitized stack trace."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp set via FieldValue.serverTimestamp()."
-        }
+        "installId": { "type": "string" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "versionCode": { "type": "integer" },
+        "source": { "type": "string" },
+        "includeDeviceInfo": { "type": "boolean" },
+        "deviceName": { "type": "string" },
+        "androidVersion": { "type": "string" },
+        "countryCode": { "type": "string" },
+        "totalOpens": { "type": "integer" },
+        "crashTrace": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "resolved"] },
+        "resolvedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["installId", "category", "description", "appVersion", "versionCode", "source", "includeDeviceInfo", "createdAt"]
+    },
+    "TrialClaim": {
+      "title": "TrialClaim",
+      "description": "One-time per-install lock preventing repeat 7-day free trial claims on the same device.",
+      "type": "object",
+      "properties": {
+        "installId": { "type": "string" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["installId", "userId", "createdAt"]
+    },
+    "UsedTransaction": {
+      "title": "UsedTransaction",
+      "description": "Replay-protection lock for verified Uganda Mobile Money transaction IDs.",
+      "type": "object",
+      "properties": {
+        "txId": { "type": "string" },
+        "userId": { "type": "string" },
+        "submissionId": { "type": "string" },
+        "planTier": { "type": "string", "enum": ["monthly", "quarterly", "lifetime"] },
+        "amountUgx": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txId", "userId", "submissionId", "planTier", "amountUgx", "createdAt"]
+    },
+    "PaymentSubmission": {
+      "title": "PaymentSubmission",
+      "description": "Uganda Mobile Money screenshot proof analyzed by Gemini Vision and reviewed by Admin when unclear.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "userDisplayName": { "type": "string" },
+        "installId": { "type": "string" },
+        "selectedPlan": { "type": "string", "enum": ["monthly", "quarterly", "lifetime"] },
+        "expectedAmountUgx": { "type": "integer" },
+        "status": { "type": "string", "enum": ["auto_approved", "pending_review", "approved", "rejected"] },
+        "network": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "recipientPhone": { "type": "string" },
+        "amountUgx": { "type": "integer" },
+        "currency": { "type": "string" },
+        "transactionId": { "type": "string" },
+        "receiptDate": { "type": "string" },
+        "confidenceScore": { "type": "number" },
+        "aiSummary": { "type": "string" },
+        "receiptThumbBase64": { "type": "string" },
+        "countryCode": { "type": "string" },
+        "amountLocal": { "type": "integer" },
+        "expectedAmountLocal": { "type": "integer" },
+        "reviewNote": { "type": "string" },
+        "reviewedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
-        "installId",
-        "category",
-        "description",
-        "appVersion",
-        "versionCode",
-        "source",
-        "includeDeviceInfo",
-        "createdAt"
+        "userId", "userEmail", "userDisplayName", "installId", "selectedPlan",
+        "expectedAmountUgx", "status", "network", "recipientName", "recipientPhone",
+        "amountUgx", "currency", "transactionId", "receiptDate", "confidenceScore",
+        "aiSummary", "createdAt", "updatedAt"
       ]
+    },
+    "BillingConfig": {
+      "title": "BillingConfig",
+      "description": "Live Mobile Money recipient and multi-country pricing configuration managed by verified Admin.",
+      "type": "object",
+      "properties": {
+        "recipientPhone": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "countryNotice": { "type": "string" },
+        "monthlyPriceUgx": { "type": "integer" },
+        "quarterlyPriceUgx": { "type": "integer" },
+        "lifetimePriceUgx": { "type": "integer" },
+        "currency": { "type": "string" },
+        "multiCountryEnabled": { "type": "boolean" },
+        "enabledCountries": { "type": "array", "items": { "type": "string" } },
+        "countryConfigs": { "type": "object" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "recipientPhone", "recipientName", "countryNotice",
+        "monthlyPriceUgx", "quarterlyPriceUgx", "lifetimePriceUgx",
+        "currency", "updatedAt"
+      ]
+    },
+    "PromoCode": {
+      "title": "PromoCode",
+      "description": "Admin-managed promotional code that unlocks Pro entitlements when redeemed by signed-in users.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "tier": { "type": "string", "enum": ["trial", "monthly", "quarterly", "lifetime"] },
+        "planName": { "type": "string" },
+        "active": { "type": "boolean" },
+        "maxUses": { "type": "integer" },
+        "usesCount": { "type": "integer" },
+        "expiresAtMs": { "type": "integer" },
+        "note": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "tier", "planName", "active", "maxUses", "usesCount", "expiresAtMs", "createdAt", "updatedAt"]
+    },
+    "PromoRedemption": {
+      "title": "PromoRedemption",
+      "description": "Per-user per-code atomic lock preventing duplicate promo code redemptions.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "installId": { "type": "string" },
+        "tier": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "userId", "installId", "tier", "createdAt"]
+    },
+    "BroadcastNotice": {
+      "title": "BroadcastNotice",
+      "description": "Global announcement banner authored by verified Admin in /app_config/broadcast.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"] },
+        "active": { "type": "boolean" },
+        "actionLabel": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "message", "severity", "active", "updatedAt"]
+    },
+    "DeviceBan": {
+      "title": "DeviceBan",
+      "description": "Per-install device blocklist managed by verified Admin to disable abusive devices.",
+      "type": "object",
+      "properties": {
+        "installId": { "type": "string" },
+        "banned": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "linkedEmail": { "type": "string" },
+        "bannedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["installId", "banned", "reason", "bannedBy", "updatedAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Owner-only Google account profile and isolated email PII."
+      "description": "Owner/Admin Google account profile."
     },
     "/users/{userId}/settings_backups/{backupId}": {
       "schema": { "$ref": "#/entities/SettingsBackup" },
-      "description": "Owner-only cloud settings backups created from Settings."
+      "description": "Owner-only cloud settings backups."
     },
     "/users/{userId}/cloud_files/{fileId}": {
       "schema": { "$ref": "#/entities/CloudUploadedFile" },
-      "description": "Owner-only small uploaded files (<= 512 KB raw binary)."
+      "description": "Owner-only small uploaded files (<= 512 KB)."
     },
     "/users/{userId}/entitlements/{entitlementId}": {
       "schema": { "$ref": "#/entities/UserEntitlement" },
-      "description": "Read-only premium monetization tier status per user; server-managed writes only."
+      "description": "Owner/Admin read (plus Admin collectionGroup read); Admin full write or Owner atomic trial/AI-verified/promo grant."
     },
     "/public_device_metrics/{installId}": {
       "schema": { "$ref": "#/entities/PublicDeviceMetric" },
-      "description": "Open write-only per-device telemetry counters for developer awareness without sign-in."
+      "description": "Auto-registered device heartbeat; Admin-only read/list/planTier sync."
     },
     "/public_bug_reports/{reportId}": {
       "schema": { "$ref": "#/entities/PublicBugReport" },
-      "description": "Open write-only bug report and sanitized crash inbox without sign-in."
+      "description": "Bug report and sanitized crash inbox; open create, verified Admin read/triage."
+    },
+    "/trial_claims/{installId}": {
+      "schema": { "$ref": "#/entities/TrialClaim" },
+      "description": "Immutable per-device 7-day trial lock; verified Admin list allowed for trial conversion analytics."
+    },
+    "/used_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/UsedTransaction" },
+      "description": "Immutable Mobile Money transaction ID replay-protection lock."
+    },
+    "/payment_submissions/{subId}": {
+      "schema": { "$ref": "#/entities/PaymentSubmission" },
+      "description": "Owner/Admin payment proof log with Admin review updates."
+    },
+    "/app_config/{docId}": {
+      "schema": { "$ref": "#/entities/BillingConfig" },
+      "description": "Publicly readable /app_config/billing and /app_config/broadcast docs writable only by verified Admin."
+    },
+    "/promo_codes/{code}": {
+      "schema": { "$ref": "#/entities/PromoCode" },
+      "description": "Admin-managed promo codes; signed-in get/atomic counter increment during redemption."
+    },
+    "/promo_redemptions/{redemptionId}": {
+      "schema": { "$ref": "#/entities/PromoRedemption" },
+      "description": "Immutable per-user promo redemption receipt locking duplicate uses."
+    },
+    "/device_bans/{installId}": {
+      "schema": { "$ref": "#/entities/DeviceBan" },
+      "description": "Device ban status readable by own installId and writable only by verified Admin."
     }
   }
 }
