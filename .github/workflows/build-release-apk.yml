@@ -207,17 +207,56 @@ jobs:
           java -version
           ./gradlew --version --no-daemon
 
+      - name: Configure retry wrapper for transient dependency repository failures
+        run: |
+          cat > "$RUNNER_TEMP/gradle-with-retries.sh" <<'SCRIPT'
+          #!/usr/bin/env bash
+          set -uo pipefail
+
+          max_attempts=4
+          attempt=1
+          delay=15
+          log_file="$RUNNER_TEMP/gradle-attempt.log"
+
+          while (( attempt <= max_attempts )); do
+            echo "::group::Gradle attempt $attempt/$max_attempts: $*"
+            if ./gradlew "$@" --no-daemon --stacktrace --max-workers=2 > >(tee "$log_file") 2>&1; then
+              echo "::endgroup::"
+              exit 0
+            else
+              status=$?
+            fi
+            echo "::endgroup::"
+
+            if ! grep -Eiq 'HTTP[^[:alnum:]]*(429|500|502|503|504)|status code[^0-9]*(429|500|502|503|504)|Too Many Requests|temporarily unavailable|connection reset|connection timed out|Read timed out|Connect timed out|Could not GET|Could not HEAD' "$log_file"; then
+              echo "::error::Gradle failed for a reason not identified as a transient repository/network error; not retrying."
+              exit "$status"
+            fi
+
+            if (( attempt == max_attempts )); then
+              echo "::error::Gradle dependency resolution still failed after $max_attempts attempts."
+              exit "$status"
+            fi
+
+            echo "::warning::Transient dependency repository/network failure detected. Retrying in ${delay}s (attempt $((attempt + 1))/$max_attempts)."
+            sleep "$delay"
+            delay=$((delay * 2))
+            attempt=$((attempt + 1))
+          done
+          SCRIPT
+          chmod +x "$RUNNER_TEMP/gradle-with-retries.sh"
+
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+        run: "$RUNNER_TEMP/gradle-with-retries.sh" :app:testDebugUnitTest
 
       - name: Run Android lint
-        run: ./gradlew :app:lintDebug --no-daemon --stacktrace
+        run: "$RUNNER_TEMP/gradle-with-retries.sh" :app:lintDebug
 
       - name: Assemble signed release APK
         env:
           STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+        run: "$RUNNER_TEMP/gradle-with-retries.sh" :app:assembleRelease
 
       - name: Verify release APK signature & native packaging
         env:
