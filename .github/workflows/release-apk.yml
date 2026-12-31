@@ -1,7 +1,7 @@
 # Refresh GitHub Actions workflow registration; execution remains manual-only.
 name: Build Release APK
 
-on:
+"on":
   workflow_dispatch:
     inputs:
       runtime_tag:
