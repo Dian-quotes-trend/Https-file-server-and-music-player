@@ -1,3 +1,4 @@
+# Refresh GitHub Actions workflow registration; execution remains manual-only.
 name: Build Release APK
 
 on:
