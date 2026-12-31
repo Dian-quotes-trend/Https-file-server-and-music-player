@@ -2,16 +2,6 @@ name: Build Release APK
 
 on:
   workflow_dispatch:
-    inputs:
-      runtime_tag:
-        description: "Optional GitHub Release tag (e.g. wa-runtime-1.1.0). Blank uses latest release."
-        required: false
-        default: ""
-      require_runtime:
-        description: "Fail build if no published WhatsApp runtime release is available"
-        type: boolean
-        required: false
-        default: true
 
 permissions:
   contents: read
@@ -71,8 +61,8 @@ jobs:
         id: runtime
         env:
           REPO: ${{ github.repository }}
-          RUNTIME_TAG: ${{ inputs.runtime_tag }}
-          REQUIRE_RUNTIME: ${{ inputs.require_runtime }}
+          RUNTIME_TAG: ""
+          REQUIRE_RUNTIME: "true"
         run: |
           if [ -n "$RUNTIME_TAG" ]; then
             MANIFEST_URL="https://github.com/${REPO}/releases/download/${RUNTIME_TAG}/runtime-manifest.json"
