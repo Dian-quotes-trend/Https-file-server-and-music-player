@@ -220,11 +220,13 @@ jobs:
 
           while (( attempt <= max_attempts )); do
             echo "::group::Gradle attempt $attempt/$max_attempts: $*"
-            if ./gradlew "$@" --no-daemon --stacktrace --max-workers=2 > >(tee "$log_file") 2>&1; then
+            if ./gradlew "$@" --no-daemon --stacktrace --max-workers=2 > "$log_file" 2>&1; then
+              cat "$log_file"
               echo "::endgroup::"
               exit 0
             else
               status=$?
+              cat "$log_file"
             fi
             echo "::endgroup::"
 
