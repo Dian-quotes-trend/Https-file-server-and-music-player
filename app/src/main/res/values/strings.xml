@@ -596,5 +596,21 @@
     <string name="title_diagnostics_viewer">Usage &amp; Bug Log</string>
     <string name="action_view_diagnostics">View Usage &amp; Bug Log</string>
     <string name="action_copy_diagnostics">Copy Redacted Diagnostics</string>
+    <string name="audio_feedback_title">Audio Feedback &amp; Sound Effects</string>
+    <string name="audio_feedback_desc">Subtle procedural sound effects for file transfers and connection alerts</string>
+    <string name="audio_feedback_master_label">Enable Sound Effects</string>
+    <string name="audio_feedback_master_desc">Offline procedural audio chimes for uploads, downloads, and alerts</string>
+    <string name="audio_feedback_volume_label">Chime Volume</string>
+    <string name="audio_feedback_events_section">EVENT SOUND EFFECTS</string>
+    <string name="audio_upload_sound_title">File Uploads</string>
+    <string name="audio_upload_sound_desc">Subtle ascending chime when a file completes uploading</string>
+    <string name="audio_download_sound_title">File Downloads</string>
+    <string name="audio_download_sound_desc">Gentle resolution chime when a file download completes</string>
+    <string name="audio_connection_sound_title">Connection Alerts</string>
+    <string name="audio_connection_sound_desc">Soft chime when a LAN device connects or disconnects</string>
+    <string name="audio_server_sound_title">Server Status</string>
+    <string name="audio_server_sound_desc">Uplifting chime when the file server starts or stops</string>
+    <string name="audio_play_sample">Play sample</string>
+    <string name="audio_feedback_muted_hint">Sound effects are currently muted</string>
 </resources>
 

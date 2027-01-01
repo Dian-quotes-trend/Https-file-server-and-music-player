@@ -279,6 +279,9 @@ object ServerRuntimeBus {
       val updatedClients =
         if (normalizedIp != null && !isPolling) {
           val existing = prev.clientHistory.firstOrNull { it.ip == normalizedIp }
+          if (existing == null && !isLoopbackIp(normalizedIp)) {
+            com.example.lanfilebox.AudioFeedbackManager.onClientConnected(null, normalizedIp)
+          }
           val entry =
             if (existing != null) {
               existing.copy(
@@ -513,6 +516,28 @@ class ServerPreferences(context: Context) {
       .putLong(KEY_TRIAL_NUDGE_EXPIRES_MS, expiresAtMs)
       .putBoolean(KEY_TRIAL_NUDGE_STAGE_EXPIRED, isExpiredStage)
       .putLong(KEY_TRIAL_NUDGE_DISMISSED_AT_MS, nowMs)
+      .apply()
+  }
+
+  fun getAudioFeedbackSettings(): com.example.lanfilebox.AudioFeedbackSettings {
+    return com.example.lanfilebox.AudioFeedbackSettings(
+      enabled = prefs.getBoolean(KEY_AUDIO_FEEDBACK_ENABLED, true),
+      volumePercent = prefs.getInt(KEY_AUDIO_FEEDBACK_VOLUME, 75).coerceIn(0, 100),
+      uploadSoundEnabled = prefs.getBoolean(KEY_AUDIO_UPLOAD_SOUND_ENABLED, true),
+      downloadSoundEnabled = prefs.getBoolean(KEY_AUDIO_DOWNLOAD_SOUND_ENABLED, true),
+      connectionSoundEnabled = prefs.getBoolean(KEY_AUDIO_CONNECTION_SOUND_ENABLED, true),
+      serverStatusSoundEnabled = prefs.getBoolean(KEY_AUDIO_SERVER_STATUS_SOUND_ENABLED, true),
+    )
+  }
+
+  fun saveAudioFeedbackSettings(settings: com.example.lanfilebox.AudioFeedbackSettings) {
+    prefs.edit()
+      .putBoolean(KEY_AUDIO_FEEDBACK_ENABLED, settings.enabled)
+      .putInt(KEY_AUDIO_FEEDBACK_VOLUME, settings.volumePercent.coerceIn(0, 100))
+      .putBoolean(KEY_AUDIO_UPLOAD_SOUND_ENABLED, settings.uploadSoundEnabled)
+      .putBoolean(KEY_AUDIO_DOWNLOAD_SOUND_ENABLED, settings.downloadSoundEnabled)
+      .putBoolean(KEY_AUDIO_CONNECTION_SOUND_ENABLED, settings.connectionSoundEnabled)
+      .putBoolean(KEY_AUDIO_SERVER_STATUS_SOUND_ENABLED, settings.serverStatusSoundEnabled)
       .apply()
   }
 
@@ -1189,6 +1214,12 @@ class ServerPreferences(context: Context) {
     private const val KEY_TRIAL_NUDGE_DISMISSED_AT_MS = "trial_nudge_dismissed_at_ms"
     private const val KEY_FREE_CALLS_DATE = "free_calls_date"
     private const val KEY_FREE_CALLS_COUNT = "free_calls_count"
+    private const val KEY_AUDIO_FEEDBACK_ENABLED = "audio_feedback_enabled"
+    private const val KEY_AUDIO_FEEDBACK_VOLUME = "audio_feedback_volume"
+    private const val KEY_AUDIO_UPLOAD_SOUND_ENABLED = "audio_upload_sound_enabled"
+    private const val KEY_AUDIO_DOWNLOAD_SOUND_ENABLED = "audio_download_sound_enabled"
+    private const val KEY_AUDIO_CONNECTION_SOUND_ENABLED = "audio_connection_sound_enabled"
+    private const val KEY_AUDIO_SERVER_STATUS_SOUND_ENABLED = "audio_server_status_sound_enabled"
     private const val HEX_CHARS = "0123456789abcdef"
 
     const val DEFAULT_RECYCLE_BIN_RETENTION_DAYS = 14

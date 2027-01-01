@@ -459,6 +459,7 @@ class HttpFileServerService : Service() {
         activeConnections = 0,
       )
     }
+    com.example.lanfilebox.AudioFeedbackManager.onServerStatusChanged(applicationContext, running = false)
     super.onDestroy()
   }
 
@@ -1213,6 +1214,11 @@ class HttpFileServerService : Service() {
             fileName = fileName,
             bytesTransferred = bytesTransferred,
           )
+          if (direction.equals("upload", ignoreCase = true)) {
+            com.example.lanfilebox.AudioFeedbackManager.onFileUploadComplete(applicationContext)
+          } else if (direction.equals("download", ignoreCase = true)) {
+            com.example.lanfilebox.AudioFeedbackManager.onFileDownloadComplete(applicationContext)
+          }
         },
         isProHost = {
           com.example.lanfilebox.cloud.ProEntitlementManager.currentCachedOrActiveStatus(applicationContext).isPro
@@ -1308,6 +1314,7 @@ class HttpFileServerService : Service() {
       addressAnnouncer.stop()
     }
     runCatching { TelemetryAndReportManager.recordServerStart(applicationContext) }
+    com.example.lanfilebox.AudioFeedbackManager.onServerStatusChanged(applicationContext, running = true)
     FsiScheduler.onServerStarted(applicationContext, fromBoot = fromBoot, fromHub = fromHub)
   }
 

@@ -20,6 +20,7 @@ class LanFileBoxApp : Application() {
     ensureFirebaseAppInitialized(this)
     com.example.lanfilebox.cloud.BillingConfigManager.init(this)
     StorageVolumeRegistry.init(this)
+    com.example.lanfilebox.AudioFeedbackManager.init(this)
     TrustedWifiMonitor.syncWithPrefs(this)
     TrustedWifiSyncManager.init(this)
     registerActivityLifecycleCallbacks(

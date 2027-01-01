@@ -151,4 +151,68 @@ class FloatingHubAndPasscodeTest {
     assertFalse(DialerPasscodeUtils.matchesTriggerNumber("", "0700123456"))
     assertFalse(DialerPasscodeUtils.matchesTriggerNumber("0700123456", ""))
   }
+
+  @Test
+  fun evaluateSpring_startsAtZeroEndsAtOne_andProducesControlledOvershoot() {
+    assertEquals(0f, FloatingHubGeometry.evaluateSpring(-0.1f), 0.0001f)
+    assertEquals(0f, FloatingHubGeometry.evaluateSpring(0f), 0.0001f)
+    assertEquals(1f, FloatingHubGeometry.evaluateSpring(1f), 0.0001f)
+    assertEquals(1f, FloatingHubGeometry.evaluateSpring(1.2f), 0.0001f)
+
+    val expandPeak =
+      (1..99).maxOf { step ->
+        FloatingHubGeometry.evaluateSpring(
+          progress = step / 100f,
+          dampingRatio = FloatingHubGeometry.EXPAND_DAMPING_RATIO,
+        )
+      }
+    assertTrue("Expand spring should gently overshoot (> 1.0), got $expandPeak", expandPeak > 1.02f)
+    assertTrue("Expand spring overshoot should stay controlled (< 1.15), got $expandPeak", expandPeak < 1.15f)
+
+    val collapsePeak =
+      (1..99).maxOf { step ->
+        FloatingHubGeometry.evaluateSpring(
+          progress = step / 100f,
+          dampingRatio = FloatingHubGeometry.COLLAPSE_DAMPING_RATIO,
+        )
+      }
+    assertTrue("Collapse spring should settle cleanly without harsh bounce, got $collapsePeak", collapsePeak < 1.02f)
+    assertTrue("Collapse spring should reach close to 1.0, got $collapsePeak", collapsePeak >= 0.99f)
+  }
+
+  @Test
+  fun evaluateSpring_handlesCriticallyAndOverdampedRatios() {
+    val criticalMid = FloatingHubGeometry.evaluateSpring(0.5f, dampingRatio = 1.0f)
+    assertTrue(criticalMid > 0.9f && criticalMid <= 1.0f)
+
+    val overdampedMid = FloatingHubGeometry.evaluateSpring(0.5f, dampingRatio = 1.4f)
+    assertTrue(overdampedMid > 0.5f && overdampedMid <= 1.0f)
+  }
+
+  @Test
+  fun computeEdgeTuckPx_andLerp_behaveProperly() {
+    val leftTuck = FloatingHubGeometry.computeEdgeTuckPx(FloatingHubGeometry.EDGE_LEFT, 100, 0.18f)
+    val rightTuck = FloatingHubGeometry.computeEdgeTuckPx(FloatingHubGeometry.EDGE_RIGHT, 100, 0.18f)
+    val unknownTuck = FloatingHubGeometry.computeEdgeTuckPx(null, 100, 0.18f)
+    assertEquals(-18f, leftTuck, 0.001f)
+    assertEquals(18f, rightTuck, 0.001f)
+    assertEquals(18f, unknownTuck, 0.001f)
+    assertEquals(0f, FloatingHubGeometry.computeEdgeTuckPx(FloatingHubGeometry.EDGE_LEFT, 0, 0.18f), 0.001f)
+    assertEquals(0f, FloatingHubGeometry.computeEdgeTuckPx(FloatingHubGeometry.EDGE_LEFT, 100, 0f), 0.001f)
+
+    assertEquals(2f, FloatingHubGeometry.lerp(2f, 10f, 0f), 0.001f)
+    assertEquals(6f, FloatingHubGeometry.lerp(2f, 10f, 0.5f), 0.001f)
+    assertEquals(10f, FloatingHubGeometry.lerp(2f, 10f, 1f), 0.001f)
+  }
+
+  @Test
+  fun evaluateTapPulseScale_dipsThenReboundsToBaseScale() {
+    assertEquals(FloatingHubGeometry.EXPANDED_SCALE, FloatingHubGeometry.evaluateTapPulseScale(0f), 0.0001f)
+    assertEquals(FloatingHubGeometry.EXPANDED_SCALE, FloatingHubGeometry.evaluateTapPulseScale(1f), 0.0001f)
+    val dipped = FloatingHubGeometry.evaluateTapPulseScale(0.25f)
+    assertEquals(FloatingHubGeometry.TAP_DIP_SCALE, dipped, 0.001f)
+    val rebounded =
+      (30..95).maxOf { step -> FloatingHubGeometry.evaluateTapPulseScale(step / 100f) }
+    assertTrue("Tap pulse should spring back above base scale slightly, got $rebounded", rebounded > 1.0f)
+  }
 }

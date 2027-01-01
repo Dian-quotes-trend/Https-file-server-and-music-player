@@ -416,6 +416,7 @@ class ResumableTransferManager(
         updatedAtMs = nowMs,
       )
     putAndPersistLocked(completed)
+    com.example.lanfilebox.AudioFeedbackManager.onFileUploadComplete(null)
     return TransferOpResult.Success(completed)
   }
 

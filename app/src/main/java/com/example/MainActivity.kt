@@ -153,6 +153,7 @@ import com.example.ui.PermissionsAndBatteryCard
 import com.example.ui.PrivacyPermissionsCenterScreen
 import com.example.ui.QuickActionsSection
 import com.example.ui.ReliabilityTogglesCard
+import com.example.ui.AudioFeedbackSettingsCard
 import com.example.ui.RemoteHostAlertBanner
 import com.example.ui.SegmentedSubTabBar
 import com.example.ui.ServerConfigCard
@@ -1536,6 +1537,11 @@ fun LanFileBoxScreen(
                             onOpenFullScreenIntentSettings = { FsiScheduler.openFullScreenIntentSettings(context) },
                             onOpenExactAlarmSettings = { FsiScheduler.openExactAlarmSettings(context) },
                             onOpenBatterySettings = ::openBatteryOptimizationSettings,
+                          )
+                        }
+                        item {
+                          AudioFeedbackSettingsCard(
+                            onShowMessage = ::showToastMessage,
                           )
                         }
                         item {

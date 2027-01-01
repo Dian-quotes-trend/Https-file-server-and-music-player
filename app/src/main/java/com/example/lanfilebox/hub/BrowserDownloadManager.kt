@@ -340,6 +340,7 @@ object BrowserDownloadManager {
           canRetry = false,
         ).also { done ->
           BrowserDownloadNotificationHelper.notifyFinished(appContext, done)
+          com.example.lanfilebox.AudioFeedbackManager.onFileDownloadComplete(appContext)
         }
       }
     }
@@ -522,6 +523,9 @@ object BrowserDownloadManager {
                 else BrowserDiagnostics.redactSensitiveText(result.message, 180),
             ).also { done ->
               BrowserDownloadNotificationHelper.notifyFinished(appContext, done)
+              if (done.status == BrowserDownloadStatus.COMPLETED) {
+                com.example.lanfilebox.AudioFeedbackManager.onFileDownloadComplete(appContext)
+              }
             }
           }
         }

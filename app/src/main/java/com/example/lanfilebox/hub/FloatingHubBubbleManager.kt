@@ -1,5 +1,7 @@
 package com.example.lanfilebox.hub
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
@@ -19,12 +21,12 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
 import com.example.FsiScheduler
 import com.example.ServerPreferences
 import com.example.lanfilebox.HostAccessibilityManager
 import com.example.lanfilebox.HostAccessibilityService
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Manages the persistent Shazam-style floating Hub bubble.
@@ -35,6 +37,8 @@ import kotlin.math.min
 object FloatingHubBubbleManager {
   private const val TAG = "FloatingHubBubble"
   private const val BUBBLE_SIZE_DP = 56
+  private const val WINDOW_PADDING_DP = 6
+  private const val WINDOW_SIZE_DP = BUBBLE_SIZE_DP + WINDOW_PADDING_DP * 2
   private const val EDGE_MARGIN_DP = 8
 
   private enum class LayerMode { NONE, ACCESSIBILITY, APP_OVERLAY }
@@ -44,11 +48,26 @@ object FloatingHubBubbleManager {
   private var activeWm: WindowManager? = null
   private var activeParams: WindowManager.LayoutParams? = null
   private var activeLayer: LayerMode = LayerMode.NONE
+  private var currentEdge: String = FloatingHubGeometry.EDGE_RIGHT
+  private var currentBubbleSizePx: Int = 0
   private var snapAnimator: ValueAnimator? = null
+  private var transformAnimator: ValueAnimator? = null
+  private var isCollapsing: Boolean = false
+  private var removeGeneration: Int = 0
   @Volatile private var hubCurrentlyVisible: Boolean = false
 
   private val idleDimRunnable = Runnable {
-    bubbleView?.animate()?.alpha(FloatingHubGeometry.IDLE_DIM_ALPHA)?.setDuration(260L)?.start()
+    val v = bubbleView ?: return@Runnable
+    if (isCollapsing) return@Runnable
+    val tuckX = FloatingHubGeometry.computeEdgeTuckPx(currentEdge, currentBubbleSizePx)
+    animateTransform(
+      view = v,
+      targetScale = FloatingHubGeometry.COLLAPSED_SCALE,
+      targetAlpha = FloatingHubGeometry.IDLE_DIM_ALPHA,
+      targetTranslationX = tuckX,
+      durationMs = FloatingHubGeometry.IDLE_COLLAPSE_DURATION_MS,
+      dampingRatio = FloatingHubGeometry.COLLAPSE_DAMPING_RATIO,
+    )
   }
 
   fun setHubVisible(context: Context, visible: Boolean) {
@@ -60,7 +79,7 @@ object FloatingHubBubbleManager {
     val appCtx = service.applicationContext
     mainHandler.post {
       if (activeLayer == LayerMode.ACCESSIBILITY) {
-        removeViewLocked()
+        removeViewImmediateLocked()
       }
       syncOnMain(appCtx)
     }
@@ -90,9 +109,9 @@ object FloatingHubBubbleManager {
 
   fun hideImmediately() {
     if (Looper.myLooper() == Looper.getMainLooper()) {
-      removeViewLocked()
+      removeViewImmediateLocked()
     } else {
-      mainHandler.post { removeViewLocked() }
+      mainHandler.post { removeViewImmediateLocked() }
     }
   }
 
@@ -100,7 +119,7 @@ object FloatingHubBubbleManager {
   private fun syncOnMain(appCtx: Context, allowFallbackToAppOverlay: Boolean = true) {
     val prefs = ServerPreferences(appCtx)
     if (!prefs.isFloatingHubEnabled() || hubCurrentlyVisible) {
-      removeViewLocked()
+      collapseAndRemoveLocked()
       return
     }
 
@@ -115,16 +134,31 @@ object FloatingHubBubbleManager {
       }
 
     if (desiredLayer == LayerMode.NONE) {
-      removeViewLocked()
+      collapseAndRemoveLocked()
       return
     }
 
-    if (bubbleView != null && activeLayer == desiredLayer) {
-      bubbleView?.visibility = View.VISIBLE
+    val existing = bubbleView
+    if (existing != null && activeLayer == desiredLayer) {
+      existing.visibility = View.VISIBLE
+      if (isCollapsing) {
+        // Cancel pending collapse and spring smoothly back open.
+        removeGeneration++
+        isCollapsing = false
+        animateTransform(
+          view = existing,
+          targetScale = FloatingHubGeometry.EXPANDED_SCALE,
+          targetAlpha = FloatingHubGeometry.ACTIVE_ALPHA,
+          targetTranslationX = 0f,
+          durationMs = FloatingHubGeometry.EXPAND_DURATION_MS,
+          dampingRatio = FloatingHubGeometry.EXPAND_DAMPING_RATIO,
+        )
+        scheduleIdleDim()
+      }
       return
     }
 
-    removeViewLocked()
+    removeViewImmediateLocked()
 
     val hostContext: Context =
       if (desiredLayer == LayerMode.ACCESSIBILITY && a11yService != null) a11yService else appCtx
@@ -134,14 +168,16 @@ object FloatingHubBubbleManager {
 
     val density = hostContext.resources.displayMetrics.density
     val bubbleSizePx = (BUBBLE_SIZE_DP * density).toInt()
-    val edgeMarginPx = (EDGE_MARGIN_DP * density).toInt()
+    val paddingPx = (WINDOW_PADDING_DP * density).toInt()
+    val windowSizePx = (WINDOW_SIZE_DP * density).toInt()
+    val edgeMarginPx = ((EDGE_MARGIN_DP - WINDOW_PADDING_DP).coerceAtLeast(0) * density).toInt()
     val screenBounds = readScreenSizePx(wm, hostContext)
     val screenW = screenBounds.first
     val screenH = screenBounds.second
     val minY = (48 * density).toInt()
-    val maxY = (screenH - bubbleSizePx - (72 * density).toInt()).coerceAtLeast(minY)
+    val maxY = (screenH - windowSizePx - (72 * density).toInt()).coerceAtLeast(minY)
 
-    val savedEdge = prefs.getFloatingHubEdge()
+    val savedEdge = FloatingHubGeometry.normalizeEdge(prefs.getFloatingHubEdge())
     val restoredY =
       FloatingHubGeometry.resolveRestoredY(
         yFraction = prefs.getFloatingHubYFraction(),
@@ -151,7 +187,7 @@ object FloatingHubBubbleManager {
       )
     val initialX =
       if (savedEdge == FloatingHubGeometry.EDGE_LEFT) edgeMarginPx
-      else (screenW - bubbleSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+      else (screenW - windowSizePx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
 
     val windowType =
       when {
@@ -165,8 +201,8 @@ object FloatingHubBubbleManager {
 
     val params =
       WindowManager.LayoutParams(
-        bubbleSizePx,
-        bubbleSizePx,
+        windowSizePx,
+        windowSizePx,
         windowType,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
           WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
@@ -182,10 +218,21 @@ object FloatingHubBubbleManager {
         }
       }
 
+    val entryTuckX = FloatingHubGeometry.computeEdgeTuckPx(savedEdge, bubbleSizePx)
     val touchSlop = ViewConfiguration.get(hostContext).scaledTouchSlop.toFloat()
     val view = FloatingHubMedallionView(hostContext).apply {
       contentDescription = "Open LAN FileBox Server Hub"
-      alpha = FloatingHubGeometry.ACTIVE_ALPHA
+      if (animationsEnabled()) {
+        alpha = 0f
+        scaleX = FloatingHubGeometry.HIDDEN_SCALE
+        scaleY = FloatingHubGeometry.HIDDEN_SCALE
+        translationX = entryTuckX
+      } else {
+        alpha = FloatingHubGeometry.ACTIVE_ALPHA
+        scaleX = FloatingHubGeometry.EXPANDED_SCALE
+        scaleY = FloatingHubGeometry.EXPANDED_SCALE
+        translationX = 0f
+      }
     }
 
     var downRawX = 0f
@@ -201,7 +248,18 @@ object FloatingHubBubbleManager {
         MotionEvent.ACTION_DOWN -> {
           snapAnimator?.cancel()
           mainHandler.removeCallbacks(idleDimRunnable)
-          v.animate().alpha(FloatingHubGeometry.ACTIVE_ALPHA).scaleX(1.06f).scaleY(1.06f).setDuration(120L).start()
+          if (isCollapsing) {
+            removeGeneration++
+            isCollapsing = false
+          }
+          animateTransform(
+            view = v,
+            targetScale = FloatingHubGeometry.PRESSED_SCALE,
+            targetAlpha = FloatingHubGeometry.ACTIVE_ALPHA,
+            targetTranslationX = 0f,
+            durationMs = FloatingHubGeometry.PRESS_DURATION_MS,
+            dampingRatio = FloatingHubGeometry.EXPAND_DAMPING_RATIO,
+          )
           downRawX = event.rawX
           downRawY = event.rawY
           startParamX = lp.x
@@ -217,17 +275,19 @@ object FloatingHubBubbleManager {
           }
           if (dragged) {
             val curBounds = readScreenSizePx(windowMgr, hostContext)
-            val dynMaxY = (curBounds.second - bubbleSizePx - (64 * density).toInt()).coerceAtLeast(minY)
-            lp.x = (startParamX + dx.toInt()).coerceIn(0, (curBounds.first - bubbleSizePx).coerceAtLeast(0))
+            val dynMaxY = (curBounds.second - windowSizePx - (64 * density).toInt()).coerceAtLeast(minY)
+            lp.x =
+              (startParamX + dx.toInt())
+                .coerceIn(-paddingPx, (curBounds.first - windowSizePx + paddingPx).coerceAtLeast(-paddingPx))
             lp.y = (startParamY + dy.toInt()).coerceIn(minY, dynMaxY)
             runCatching { windowMgr.updateViewLayout(v, lp) }
           }
           true
         }
         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-          v.animate().scaleX(1f).scaleY(1f).setDuration(140L).start()
           if (!dragged && event.actionMasked == MotionEvent.ACTION_UP) {
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            animateTapPulse(v)
             FsiScheduler.triggerHub(
               context = appCtx,
               preferNotificationOnly = false,
@@ -239,20 +299,37 @@ object FloatingHubBubbleManager {
             scheduleIdleDim()
           } else {
             val curBounds = readScreenSizePx(windowMgr, hostContext)
-            val dynMaxY = (curBounds.second - bubbleSizePx - (64 * density).toInt()).coerceAtLeast(minY)
+            val dynMaxY = (curBounds.second - windowSizePx - (64 * density).toInt()).coerceAtLeast(minY)
             val snap =
               FloatingHubGeometry.computeSnap(
                 currentX = lp.x,
                 currentY = lp.y,
-                bubbleSizePx = bubbleSizePx,
+                bubbleSizePx = windowSizePx,
                 screenWidthPx = curBounds.first,
                 screenHeightPx = curBounds.second,
                 edgeMarginPx = edgeMarginPx,
                 minY = minY,
                 maxY = dynMaxY,
               )
+            currentEdge = snap.edge
             prefs.saveFloatingHubPosition(snap.edge, snap.yFraction)
-            animateSnapX(v, lp, windowMgr, lp.x, snap.targetX)
+            animateTransform(
+              view = v,
+              targetScale = FloatingHubGeometry.EXPANDED_SCALE,
+              targetAlpha = FloatingHubGeometry.ACTIVE_ALPHA,
+              targetTranslationX = 0f,
+              durationMs = FloatingHubGeometry.EXPAND_DURATION_MS,
+              dampingRatio = FloatingHubGeometry.EXPAND_DAMPING_RATIO,
+            )
+            animateSnapX(
+              view = v,
+              params = lp,
+              wm = windowMgr,
+              fromX = lp.x,
+              toX = snap.targetX,
+              minX = -paddingPx,
+              maxX = (curBounds.first - windowSizePx + paddingPx).coerceAtLeast(-paddingPx),
+            )
             scheduleIdleDim()
           }
           true
@@ -275,6 +352,17 @@ object FloatingHubBubbleManager {
       activeWm = wm
       activeParams = params
       activeLayer = desiredLayer
+      currentEdge = savedEdge
+      currentBubbleSizePx = bubbleSizePx
+      isCollapsing = false
+      animateTransform(
+        view = view,
+        targetScale = FloatingHubGeometry.EXPANDED_SCALE,
+        targetAlpha = FloatingHubGeometry.ACTIVE_ALPHA,
+        targetTranslationX = 0f,
+        durationMs = FloatingHubGeometry.ENTER_DURATION_MS,
+        dampingRatio = FloatingHubGeometry.EXPAND_DAMPING_RATIO,
+      )
       scheduleIdleDim()
     } else if (desiredLayer == LayerMode.ACCESSIBILITY && overlayPermitted) {
       // One-time fallback to standard overlay if Accessibility overlay window rejected.
@@ -286,23 +374,157 @@ object FloatingHubBubbleManager {
     }
   }
 
+  private fun animateTransform(
+    view: View,
+    targetScale: Float,
+    targetAlpha: Float,
+    targetTranslationX: Float,
+    durationMs: Long,
+    dampingRatio: Float,
+    onEnd: (() -> Unit)? = null,
+  ) {
+    transformAnimator?.cancel()
+    transformAnimator = null
+
+    if (!animationsEnabled()) {
+      view.scaleX = targetScale
+      view.scaleY = targetScale
+      view.alpha = targetAlpha.coerceIn(0f, 1f)
+      view.translationX = targetTranslationX
+      onEnd?.invoke()
+      return
+    }
+
+    val startScale = view.scaleX
+    val startAlpha = view.alpha
+    val startTx = view.translationX
+    var cancelled = false
+
+    transformAnimator =
+      ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = durationMs
+        addUpdateListener { anim ->
+          if (bubbleView !== view) return@addUpdateListener
+          val progress = anim.animatedValue as Float
+          val spring = FloatingHubGeometry.evaluateSpring(progress, dampingRatio)
+          val clamped = progress.coerceIn(0f, 1f)
+          val scale = FloatingHubGeometry.lerp(startScale, targetScale, spring).coerceAtLeast(0f)
+          view.scaleX = scale
+          view.scaleY = scale
+          view.alpha = FloatingHubGeometry.lerp(startAlpha, targetAlpha, clamped).coerceIn(0f, 1f)
+          view.translationX = FloatingHubGeometry.lerp(startTx, targetTranslationX, spring)
+        }
+        addListener(
+          object : AnimatorListenerAdapter() {
+            override fun onAnimationCancel(animation: Animator) {
+              cancelled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+              if (!cancelled && bubbleView === view) {
+                view.scaleX = targetScale
+                view.scaleY = targetScale
+                view.alpha = targetAlpha.coerceIn(0f, 1f)
+                view.translationX = targetTranslationX
+                onEnd?.invoke()
+              }
+            }
+          }
+        )
+        start()
+      }
+  }
+
+  private fun animateTapPulse(view: View) {
+    transformAnimator?.cancel()
+    transformAnimator = null
+
+    if (!animationsEnabled()) {
+      view.scaleX = FloatingHubGeometry.EXPANDED_SCALE
+      view.scaleY = FloatingHubGeometry.EXPANDED_SCALE
+      view.alpha = FloatingHubGeometry.ACTIVE_ALPHA
+      view.translationX = 0f
+      return
+    }
+
+    val startAlpha = view.alpha
+    val startTx = view.translationX
+    val startScale = view.scaleX
+    var cancelled = false
+    transformAnimator =
+      ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = FloatingHubGeometry.TAP_PULSE_DURATION_MS
+        addUpdateListener { anim ->
+          if (bubbleView !== view) return@addUpdateListener
+          val progress = anim.animatedValue as Float
+          val scale =
+            FloatingHubGeometry.evaluateTapPulseScale(
+              progress = progress,
+              baseScale = FloatingHubGeometry.EXPANDED_SCALE,
+              dipScale = FloatingHubGeometry.TAP_DIP_SCALE.coerceAtMost(startScale),
+            )
+          view.scaleX = scale
+          view.scaleY = scale
+          view.alpha = FloatingHubGeometry.lerp(startAlpha, FloatingHubGeometry.ACTIVE_ALPHA, progress)
+          view.translationX = FloatingHubGeometry.lerp(startTx, 0f, progress)
+        }
+        addListener(
+          object : AnimatorListenerAdapter() {
+            override fun onAnimationCancel(animation: Animator) {
+              cancelled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+              if (!cancelled && bubbleView === view) {
+                view.scaleX = FloatingHubGeometry.EXPANDED_SCALE
+                view.scaleY = FloatingHubGeometry.EXPANDED_SCALE
+                view.alpha = FloatingHubGeometry.ACTIVE_ALPHA
+                view.translationX = 0f
+              }
+            }
+          }
+        )
+        start()
+      }
+  }
+
   private fun animateSnapX(
     view: View,
     params: WindowManager.LayoutParams,
     wm: WindowManager,
     fromX: Int,
     toX: Int,
+    minX: Int,
+    maxX: Int,
   ) {
     snapAnimator?.cancel()
+    snapAnimator = null
+
+    if (!animationsEnabled()) {
+      params.x = toX.coerceIn(minX, maxX)
+      if (bubbleView === view && view.isAttachedToWindow) {
+        runCatching { wm.updateViewLayout(view, params) }
+      }
+      return
+    }
+
     snapAnimator =
-      ValueAnimator.ofInt(fromX, toX).apply {
-        duration = 210L
-        interpolator = DecelerateInterpolator()
+      ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = FloatingHubGeometry.SNAP_SPRING_DURATION_MS
         addUpdateListener { anim ->
-          params.x = anim.animatedValue as Int
-          if (bubbleView === view && view.isAttachedToWindow) {
-            runCatching { wm.updateViewLayout(view, params) }
-          }
+          if (bubbleView !== view || !view.isAttachedToWindow) return@addUpdateListener
+          val progress = anim.animatedValue as Float
+          val spring =
+            FloatingHubGeometry.evaluateSpring(
+              progress = progress,
+              dampingRatio = FloatingHubGeometry.SNAP_DAMPING_RATIO,
+            )
+          val nextX =
+            FloatingHubGeometry.lerp(fromX.toFloat(), toX.toFloat(), spring)
+              .roundToInt()
+              .coerceIn(minX, maxX)
+          params.x = nextX
+          runCatching { wm.updateViewLayout(view, params) }
         }
         start()
       }
@@ -313,9 +535,47 @@ object FloatingHubBubbleManager {
     mainHandler.postDelayed(idleDimRunnable, FloatingHubGeometry.IDLE_DIM_DELAY_MS)
   }
 
-  private fun removeViewLocked() {
+  private fun collapseAndRemoveLocked() {
+    val v = bubbleView ?: return
+    if (activeWm == null) {
+      removeViewImmediateLocked()
+      return
+    }
+    if (isCollapsing) return
+    mainHandler.removeCallbacks(idleDimRunnable)
     snapAnimator?.cancel()
     snapAnimator = null
+
+    if (!animationsEnabled()) {
+      removeViewImmediateLocked()
+      return
+    }
+
+    isCollapsing = true
+    val gen = ++removeGeneration
+    val exitTuckX = FloatingHubGeometry.computeEdgeTuckPx(currentEdge, currentBubbleSizePx)
+    animateTransform(
+      view = v,
+      targetScale = FloatingHubGeometry.HIDDEN_SCALE,
+      targetAlpha = 0f,
+      targetTranslationX = exitTuckX,
+      durationMs = FloatingHubGeometry.EXIT_DURATION_MS,
+      dampingRatio = FloatingHubGeometry.COLLAPSE_DAMPING_RATIO,
+      onEnd = {
+        if (gen == removeGeneration) {
+          removeViewImmediateLocked()
+        }
+      },
+    )
+  }
+
+  private fun removeViewImmediateLocked() {
+    removeGeneration++
+    isCollapsing = false
+    snapAnimator?.cancel()
+    snapAnimator = null
+    transformAnimator?.cancel()
+    transformAnimator = null
     mainHandler.removeCallbacks(idleDimRunnable)
     val v = bubbleView
     val wm = activeWm
@@ -328,6 +588,9 @@ object FloatingHubBubbleManager {
     }
   }
 
+  private fun animationsEnabled(): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ValueAnimator.areAnimatorsEnabled()
+
   private fun readScreenSizePx(wm: WindowManager, context: Context): Pair<Int, Int> {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       val bounds = wm.currentWindowMetrics.bounds
@@ -339,7 +602,8 @@ object FloatingHubBubbleManager {
   }
 
   /**
-   * Custom Shazam-inspired glowing circular Hub medallion.
+   * Custom Shazam-inspired glowing circular Hub medallion sized inside a padded overlay
+   * window so spring overshoot and soft glow shadow never clip against surface borders.
    */
   private class FloatingHubMedallionView(context: Context) : View(context) {
     private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -364,7 +628,8 @@ object FloatingHubBubbleManager {
       val h = height.toFloat()
       val cx = w / 2f
       val cy = h / 2f
-      val radius = min(w, h) * 0.44f
+      // Medallion keeps 56dp visual proportion inside the 68dp window container for unclipped spring bounce.
+      val radius = min(w, h) * (BUBBLE_SIZE_DP.toFloat() / WINDOW_SIZE_DP.toFloat()) * 0.44f
 
       // Soft contact shadow
       canvas.drawCircle(cx, cy + radius * 0.12f, radius * 1.03f, shadowPaint)

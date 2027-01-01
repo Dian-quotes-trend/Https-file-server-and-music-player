@@ -644,6 +644,7 @@ object WifiDirectShareManager {
               savedDisplayPath = "/$RECEIVED_SUBDIR/${finalTarget.name}",
             )
           }
+          com.example.lanfilebox.AudioFeedbackManager.onFileUploadComplete(context)
         }
       } catch (e: Throwable) {
         runCatching { tempFile?.delete() }
@@ -821,6 +822,7 @@ object WifiDirectShareManager {
           savedDisplayPath = "/$RECEIVED_SUBDIR/${finalTarget.name}",
         )
       }
+      com.example.lanfilebox.AudioFeedbackManager.onFileUploadComplete(context)
       val ack =
         WifiDirectProtocol.encodeAck(
           WifiDirectProtocol.TransferAck(ok = true, savedName = finalTarget.name, verifiedSha256 = verified),
@@ -912,6 +914,7 @@ object WifiDirectShareManager {
             verifiedSha256 = ack.verifiedSha256,
           )
         }
+        com.example.lanfilebox.AudioFeedbackManager.onFileDownloadComplete(context)
       }
     } catch (e: Throwable) {
       val canceled = cancelFlags.remove(transferId) == true

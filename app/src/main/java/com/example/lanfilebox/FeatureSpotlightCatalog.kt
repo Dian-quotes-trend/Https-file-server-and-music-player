@@ -206,6 +206,14 @@ object FeatureSpotlightCatalog {
         keywords = listOf("ludo", "game", "dice", "board"),
         destination = SpotlightDestination.HubFeature(AppIntentRouter.FEATURE_LUDO),
       ),
+      SpotlightEntry(
+        id = "settings_audio_feedback",
+        title = "Audio Feedback & Sound Effects",
+        subtitle = "Subtle chimes for uploads, downloads, and connection alerts",
+        category = SpotlightCategory.FILES_SYNC,
+        keywords = listOf("audio", "sound", "effects", "chime", "upload", "download", "connection", "alert", "bell", "volume"),
+        destination = SpotlightDestination.MainTab(FsiScheduler.TAB_SETTINGS_SERVER),
+      ),
     )
 
   fun search(
