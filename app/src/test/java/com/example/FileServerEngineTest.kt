@@ -1853,7 +1853,7 @@ class FileServerEngineTest {
   fun `v3 remote server admin toggles locks updates battery rule and respects pin lock`() {
     val st = org.json.JSONObject(URL("http://127.0.0.1:$port/api/admin/status").readText())
     assertEquals("4.7", st.getString("versionName"))
-    assertEquals(11, st.getInt("versionCode"))
+    assertEquals(12, st.getInt("versionCode"))
 
     val lockConn = (URL("http://127.0.0.1:$port/api/admin/locks").openConnection() as HttpURLConnection).apply {
       requestMethod = "POST"
