@@ -196,8 +196,18 @@ import com.example.ui.hub.FsiFileChooserRequest
 import com.example.lanfilebox.hub.WifiDirectShareManager
 import com.example.lanfilebox.hub.WifiDirectTransferStatus
 import com.example.ui.hub.InAppFsiFileSelectorDialog
+import com.example.ui.AllPermissionsScreen
+import com.example.ui.AppsEntryCard
+import com.example.ui.MobileAppsLauncherScreen
+import com.example.ui.hub.ServerHubSettingsScreen
+import com.example.ui.hub.ServerHubWebAppScreen
 import com.example.ui.hub.ServerHubWhatsAppScreen
 import com.example.ui.hub.ServerHubWifiDirectScreen
+import com.example.AppsLauncherPrefsBus
+import com.example.lanfilebox.hub.MobileAppAction
+import com.example.lanfilebox.hub.MobileAppCategory
+import com.example.lanfilebox.hub.MobileAppItem
+import com.example.lanfilebox.hub.MobileAppsCatalog
 import com.example.ui.FeatureSearchDialog
 import com.example.ui.UnifiedTransferDialog
 import com.example.ui.ProUpgradeDialog
@@ -233,6 +243,8 @@ class ServerHubActivity : ComponentActivity() {
 
   private val requestedFeatureKeyState = mutableStateOf<String?>(null)
   private val requestedBrowserUrlState = mutableStateOf<String?>(null)
+  private val requestedWebAppTitleState = mutableStateOf<String?>(null)
+  private val requestedWebAppAccentState = mutableStateOf<Long?>(null)
   private val requestedFeatureNonceState = mutableIntStateOf(0)
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -250,10 +262,14 @@ class ServerHubActivity : ComponentActivity() {
           currentThemePreset = hubThemePreset,
           initialFeatureKey = requestedFeatureKeyState.value,
           initialBrowserUrl = requestedBrowserUrlState.value,
+          initialWebAppTitle = requestedWebAppTitleState.value,
+          initialWebAppAccent = requestedWebAppAccentState.value,
           initialFeatureNonce = requestedFeatureNonceState.intValue,
           onInitialFeatureHandled = {
             requestedFeatureKeyState.value = null
             requestedBrowserUrlState.value = null
+            requestedWebAppTitleState.value = null
+            requestedWebAppAccentState.value = null
           },
           onThemePresetChanged = { preset ->
             prefs.setHubThemePreset(preset)
@@ -292,6 +308,14 @@ class ServerHubActivity : ComponentActivity() {
         com.example.lanfilebox.hub.AppIntentRouter.sanitizeWebUrl(
           intent.getStringExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_BROWSER_URL),
         )
+      requestedWebAppTitleState.value =
+        intent.getStringExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_TITLE)
+      requestedWebAppAccentState.value =
+        if (intent.hasExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_ACCENT)) {
+          intent.getLongExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_ACCENT, 0xFF2563EB)
+        } else {
+          null
+        }
       requestedFeatureNonceState.intValue += 1
     }
   }
@@ -374,6 +398,8 @@ private fun ServerHubScreen(
   currentThemePreset: String,
   initialFeatureKey: String? = null,
   initialBrowserUrl: String? = null,
+  initialWebAppTitle: String? = null,
+  initialWebAppAccent: Long? = null,
   initialFeatureNonce: Int = 0,
   onInitialFeatureHandled: () -> Unit = {},
   onThemePresetChanged: (String) -> Unit,
@@ -440,6 +466,16 @@ private fun ServerHubScreen(
   var showAccentPicker by remember { mutableStateOf(false) }
   var showAdminConsole by remember { mutableStateOf(false) }
   var showDiagnosticsViewer by remember { mutableStateOf(false) }
+  var showAppsLauncher by remember { mutableStateOf(false) }
+  var startAppsInEditMode by remember { mutableStateOf(false) }
+  var returnToAppsOnBack by remember { mutableStateOf(false) }
+  var activeWebApp by remember { mutableStateOf<Triple<String, String, Long>?>(null) }
+  var showFullSettings by remember { mutableStateOf(false) }
+  var showAllPermissions by remember { mutableStateOf(false) }
+  val appsLauncherPrefs by AppsLauncherPrefsBus.state.collectAsStateWithLifecycle()
+  val orderedLauncherApps = remember(appsLauncherPrefs.orderedAppIds) {
+    MobileAppsCatalog.orderedAllApps(appsLauncherPrefs.orderedAppIds)
+  }
   val accentHex by AccentColorBus.accentHex.collectAsStateWithLifecycle()
   val proStatusFlow = remember(context) { ProEntitlementManager.observeStatus(context) }
   val proStatus by proStatusFlow.collectAsStateWithLifecycle(initialValue = ProStatusSnapshot())
@@ -455,6 +491,7 @@ private fun ServerHubScreen(
   }
   val latestProStatus by rememberUpdatedState(proStatus)
   LaunchedEffect(Unit) {
+    prefs.syncAppsLauncherPrefsBus()
     com.example.lanfilebox.cloud.BillingConfigManager.init(context)
     if (!PaywallPromptSession.autoPromptAttempted) {
       PaywallPromptSession.autoPromptAttempted = true
@@ -515,8 +552,15 @@ private fun ServerHubScreen(
   }
 
   // Live lightweight polling only while hub is open and showing native home view
-  LaunchedEffect(showWebUi, showChess, showLudo, showWebBrowser, showWhatsApp, showAssistant, showWifiDirect) {
-    while (!showWebUi && !showChess && !showLudo && !showWebBrowser && !showWhatsApp && !showAssistant && !showWifiDirect) {
+  LaunchedEffect(
+    showWebUi, showChess, showLudo, showWebBrowser, showWhatsApp, showAssistant, showWifiDirect,
+    showAppsLauncher, activeWebApp, showFullSettings, showAllPermissions,
+  ) {
+    while (
+      !showWebUi && !showChess && !showLudo && !showWebBrowser && !showWhatsApp &&
+      !showAssistant && !showWifiDirect && !showAppsLauncher && activeWebApp == null &&
+      !showFullSettings && !showAllPermissions
+    ) {
       refreshSnapshot()
       delay(3_000L)
     }
@@ -554,12 +598,20 @@ private fun ServerHubScreen(
     }
   }
 
+  fun exitSubScreenToOrigin(clear: () -> Unit) {
+    clear()
+    if (returnToAppsOnBack) {
+      returnToAppsOnBack = false
+      showAppsLauncher = true
+    }
+  }
+
   BackHandler(enabled = showChess) {
-    showChess = false
+    exitSubScreenToOrigin { showChess = false }
   }
 
   BackHandler(enabled = showLudo) {
-    showLudo = false
+    exitSubScreenToOrigin { showLudo = false }
   }
 
   val isRunning = runtime.status == ServerStatus.RUNNING
@@ -632,6 +684,108 @@ private fun ServerHubScreen(
     showWebUi = true
   }
 
+  fun launchMobileAppFromFsi(item: MobileAppItem) {
+    if (item.category == MobileAppCategory.WEB) {
+      val safeUrl =
+        when (val action = item.action) {
+          is MobileAppAction.OpenHubFeature ->
+            AppIntentRouter.sanitizeWebUrl(action.browserUrl)
+          else -> null
+        }
+      if (safeUrl != null) {
+        activeWebApp = Triple(item.label, safeUrl, item.badgeColorStart)
+      }
+      return
+    }
+    when (val action = item.action) {
+      is MobileAppAction.OpenHubFeature -> {
+        when (action.featureKey) {
+          AppIntentRouter.FEATURE_HUB -> {
+            showAppsLauncher = false
+            returnToAppsOnBack = false
+          }
+          AppIntentRouter.FEATURE_FILES -> {
+            runSensitiveAction("Browse Files") {
+              showAppsLauncher = false
+              returnToAppsOnBack = true
+              filesInitialPath = "/"
+              showFilesBrowser = true
+            }
+          }
+          AppIntentRouter.FEATURE_BROWSER -> {
+            showAppsLauncher = false
+            returnToAppsOnBack = true
+            browserInitialUrl = AppIntentRouter.sanitizeWebUrl(action.browserUrl)
+            showWebBrowser = true
+          }
+          AppIntentRouter.FEATURE_LUDO -> {
+            showAppsLauncher = false
+            returnToAppsOnBack = true
+            showLudo = true
+          }
+          AppIntentRouter.FEATURE_CHESS -> {
+            showAppsLauncher = false
+            returnToAppsOnBack = true
+            showChess = true
+          }
+          AppIntentRouter.FEATURE_WHATSAPP -> {
+            runSensitiveAction("WhatsApp") {
+              showAppsLauncher = false
+              returnToAppsOnBack = true
+              showWhatsApp = true
+            }
+          }
+          AppIntentRouter.FEATURE_ALERTS -> {
+            showAppsLauncher = false
+            returnToAppsOnBack = true
+            showAlerts = true
+          }
+          AppIntentRouter.FEATURE_QUICK_CONTROLS -> {
+            showAppsLauncher = false
+            returnToAppsOnBack = true
+            showQuickControls = true
+          }
+          AppIntentRouter.FEATURE_PHONE -> {
+            runSensitiveAction("Phone & SMS") {
+              showAppsLauncher = false
+              returnToAppsOnBack = true
+              showPhoneDialer = true
+            }
+          }
+          AppIntentRouter.FEATURE_ASSISTANT -> {
+            if (prefs.isGeminiEnabled()) {
+              showAppsLauncher = false
+              returnToAppsOnBack = true
+              showAssistant = true
+            } else {
+              quickControlNotice = "Enable Gemini AI in Settings first"
+            }
+          }
+          AppIntentRouter.FEATURE_WIFI_DIRECT -> {
+            runSensitiveAction("Wi-Fi Direct") {
+              showAppsLauncher = false
+              returnToAppsOnBack = true
+              showWifiDirect = true
+            }
+          }
+        }
+      }
+      MobileAppAction.OpenMusicPlayer -> {
+        onOpenMusicPlayer()
+      }
+      MobileAppAction.OpenWebUi -> {
+        showAppsLauncher = false
+        returnToAppsOnBack = true
+        openAuthorizedWebRoute(loopbackWebUrl)
+      }
+      MobileAppAction.OpenAndroidSettings -> {
+        showAppsLauncher = false
+        returnToAppsOnBack = true
+        showFullSettings = true
+      }
+    }
+  }
+
   LaunchedEffect(initialFeatureNonce, initialFeatureKey) {
     val key = initialFeatureKey ?: return@LaunchedEffect
     if (initialFeatureNonce <= 0) return@LaunchedEffect
@@ -647,8 +801,34 @@ private fun ServerHubScreen(
     showWhatsApp = false
     showAssistant = false
     showWifiDirect = false
+    activeWebApp = null
     when (key) {
-      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_HUB -> Unit
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_HUB -> {
+        showAppsLauncher = false
+        showFullSettings = false
+        showAllPermissions = false
+      }
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_APPS -> {
+        startAppsInEditMode = false
+        showAppsLauncher = true
+      }
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_WEB_APP -> {
+        val safeUrl = com.example.lanfilebox.hub.AppIntentRouter.sanitizeWebUrl(initialBrowserUrl)
+        if (safeUrl != null) {
+          showAppsLauncher = true
+          activeWebApp = Triple(
+            initialWebAppTitle?.takeIf { it.isNotBlank() } ?: "App",
+            safeUrl,
+            initialWebAppAccent ?: 0xFF2563EB,
+          )
+        }
+      }
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_SETTINGS -> {
+        showFullSettings = true
+      }
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_PERMISSIONS -> {
+        showAllPermissions = true
+      }
       com.example.lanfilebox.hub.AppIntentRouter.FEATURE_FILES -> {
         runSensitiveAction("Browse Files") {
           filesInitialPath = "/"
@@ -681,13 +861,34 @@ private fun ServerHubScreen(
     onInitialFeatureHandled()
   }
 
+  val webAppActive = activeWebApp
+  if (webAppActive != null) {
+    ServerHubWebAppScreen(
+      appTitle = webAppActive.first,
+      initialUrl = webAppActive.second,
+      accentColor = Color(webAppActive.third),
+      onBackToApps = {
+        activeWebApp = null
+        showAppsLauncher = true
+      },
+    )
+    return
+  }
+
+  if (showAllPermissions) {
+    AllPermissionsScreen(onBack = { showAllPermissions = false })
+    return
+  }
+
+  // Sub-screens that don't rely on Settings/Launcher global dialogs can still return early below
+
   if (showChess) {
-    ServerHubChessScreen(onBackToHub = { showChess = false })
+    ServerHubChessScreen(onBackToHub = { exitSubScreenToOrigin { showChess = false } })
     return
   }
 
   if (showLudo) {
-    ServerHubLudoScreen(onBackToHub = { showLudo = false })
+    ServerHubLudoScreen(onBackToHub = { exitSubScreenToOrigin { showLudo = false } })
     return
   }
 
@@ -706,9 +907,11 @@ private fun ServerHubScreen(
         showWifiDirect = true
       },
       onBackToHub = {
-        showFilesBrowser = false
-        filesInitialPath = "/"
-        filesInitialShowBreakdown = false
+        exitSubScreenToOrigin {
+          showFilesBrowser = false
+          filesInitialPath = "/"
+          filesInitialShowBreakdown = false
+        }
       },
     )
     return
@@ -721,7 +924,7 @@ private fun ServerHubScreen(
         filesInitialPath = relPath
         showFilesBrowser = true
       },
-      onBackToHub = { showWifiDirect = false },
+      onBackToHub = { exitSubScreenToOrigin { showWifiDirect = false } },
     )
     return
   }
@@ -733,24 +936,24 @@ private fun ServerHubScreen(
         highlightedProFeature = feat
         showProUpgrade = true
       },
-      onBackToHub = { showPhoneDialer = false },
+      onBackToHub = { exitSubScreenToOrigin { showPhoneDialer = false } },
     )
     return
   }
 
   if (showQuickControls) {
-    ServerHubQuickControlsScreen(onBackToHub = { showQuickControls = false })
+    ServerHubQuickControlsScreen(onBackToHub = { exitSubScreenToOrigin { showQuickControls = false } })
     return
   }
 
   if (showAlerts) {
-    ServerHubAlertsScreen(onBackToHub = { showAlerts = false })
+    ServerHubAlertsScreen(onBackToHub = { exitSubScreenToOrigin { showAlerts = false } })
     return
   }
 
   if (showWhatsApp) {
     ServerHubWhatsAppScreen(
-      onBackToHub = { showWhatsApp = false },
+      onBackToHub = { exitSubScreenToOrigin { showWhatsApp = false } },
       onOpenSettingsBackup = {
         showWhatsApp = false
         onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER)
@@ -765,7 +968,8 @@ private fun ServerHubScreen(
       activeRootDir = prefs.getRootDirectory(),
       onOpenSettings = {
         showAssistant = false
-        onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER)
+        returnToAppsOnBack = false
+        showFullSettings = true
       },
       onOpenFiles = {
         showAssistant = false
@@ -774,7 +978,7 @@ private fun ServerHubScreen(
           showFilesBrowser = true
         }
       },
-      onBackToHub = { showAssistant = false },
+      onBackToHub = { exitSubScreenToOrigin { showAssistant = false } },
     )
     return
   }
@@ -791,13 +995,75 @@ private fun ServerHubScreen(
         showFilesBrowser = true
       },
       onBackToHub = {
-        showWebBrowser = false
-        browserInitialUrl = null
+        exitSubScreenToOrigin {
+          showWebBrowser = false
+          browserInitialUrl = null
+        }
       },
     )
     return
   }
 
+  if (showFullSettings) {
+    ServerHubSettingsScreen(
+      accentHex = accentHex,
+      proStatus = proStatus,
+      onOpenAccentPicker = { showAccentPicker = true },
+      onOpenAllPermissions = { showAllPermissions = true },
+      onOpenArrangeApps = {
+        startAppsInEditMode = true
+        returnToAppsOnBack = false
+        showFullSettings = false
+        showAppsLauncher = true
+      },
+      onOpenAppsLauncher = {
+        startAppsInEditMode = false
+        returnToAppsOnBack = false
+        showFullSettings = false
+        showAppsLauncher = true
+      },
+      onLaunchApp = { app ->
+        showFullSettings = false
+        launchMobileAppFromFsi(app)
+      },
+      onOpenSignIn = { SignInActivity.launch(context) },
+      onOpenProUpgrade = { feat ->
+        highlightedProFeature = feat
+        showProUpgrade = true
+      },
+      onOpenDiagnostics = { showDiagnosticsViewer = true },
+      onOpenMainConsole = {
+        showFullSettings = false
+        onOpenMainDestination(FsiScheduler.TAB_OVERVIEW)
+      },
+      onClose = {
+        exitSubScreenToOrigin { showFullSettings = false }
+      },
+    )
+  } else if (showAppsLauncher) {
+    MobileAppsLauncherScreen(
+      serverRunning = isRunning,
+      batteryPercent = stats.batteryPercent,
+      isCharging = stats.isCharging,
+      layoutMode = appsLauncherPrefs.layoutMode,
+      orderedApps = orderedLauncherApps,
+      startInEditMode = startAppsInEditMode,
+      onOrderChange = { ids -> prefs.setAppsOrderIds(ids) },
+      onResetLayout = {
+        prefs.resetAppsLauncherLayout()
+        quickControlNotice = context.getString(R.string.apps_layout_reset_toast)
+      },
+      onLaunchApp = ::launchMobileAppFromFsi,
+      onSearchWeb = { safeSearchUrl ->
+        activeWebApp = Triple("Search", safeSearchUrl, 0xFF4285F4)
+      },
+      onClose = {
+        startAppsInEditMode = false
+        returnToAppsOnBack = false
+        showAppsLauncher = false
+      },
+    )
+  } else {
   Box(modifier = Modifier.fillMaxSize()) {
 
   Surface(
@@ -858,7 +1124,10 @@ private fun ServerHubScreen(
             isPowerSaveMode = isPowerSaveMode,
             isSignedIn = proStatus.isSignedIn,
             onOpenSignIn = { SignInActivity.launch(context) },
-            onOpenSettings = { onOpenMainDestination(FsiScheduler.TAB_SETTINGS_SERVER) },
+            onOpenSettings = {
+              returnToAppsOnBack = false
+              showFullSettings = true
+            },
             onOpenSearch = { showFeatureSearch = true },
             onOpenTransfers = { showUnifiedTransfers = true },
             onCustomize = { showCustomizeDialog = true },
@@ -873,6 +1142,13 @@ private fun ServerHubScreen(
             copied = copiedFeedback,
             onCopy = ::copyActiveAddress,
             onShowQr = { runSensitiveAction("Show QR Code") { showQrDialog = true } },
+          )
+
+          AppsEntryCard(
+            onClick = {
+              startAppsInEditMode = false
+              showAppsLauncher = true
+            },
           )
 
           // Android 14+ Permissions prompt banner (only when missing)
@@ -1589,9 +1865,10 @@ private fun ServerHubScreen(
         allowedPort = activePort,
         pinSessionAuthorized = pinSessionAuthorized,
         onStartServer = ::toggleServer,
-        onBackToHub = { showWebUi = false },
+        onBackToHub = { exitSubScreenToOrigin { showWebUi = false } },
       )
     }
+  }
   }
 
   if (showQrDialog) {

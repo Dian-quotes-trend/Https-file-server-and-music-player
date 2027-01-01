@@ -220,24 +220,11 @@ fun AppsEntryCard(
             )
           }
           previewItems.forEach { item ->
-            Box(
-              modifier = Modifier
-                .size(20.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(
-                  Brush.linearGradient(
-                    listOf(Color(item.badgeColorStart), Color(item.badgeColorEnd))
-                  )
-                ),
-              contentAlignment = Alignment.Center,
-            ) {
-              Icon(
-                imageVector = iconForKey(item.iconKey),
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(12.dp),
-              )
-            }
+            RealAppIconBadge(
+              item = item,
+              iconSize = 24.dp,
+              elevated = false,
+            )
           }
         }
       }
@@ -264,7 +251,6 @@ fun MobileAppsLauncherScreen(
   layoutMode: AppsLayoutMode,
   orderedApps: List<MobileAppItem>,
   startInEditMode: Boolean = false,
-  onLayoutModeChange: (AppsLayoutMode) -> Unit,
   onOrderChange: (List<String>) -> Unit,
   onResetLayout: () -> Unit,
   onLaunchApp: (MobileAppItem) -> Unit,
@@ -492,66 +478,15 @@ fun MobileAppsLauncherScreen(
         }
       }
 
-      // Frosted toolbar row: Layout segmented selector (3x3 / 4x4 / List) + Arrange/Done
+      // Frosted toolbar row: Arrange/Done (grid layout switcher lives in Settings)
       Row(
         modifier = Modifier
           .widthIn(max = 900.dp)
           .fillMaxWidth()
           .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.End,
       ) {
-        Surface(
-          shape = RoundedCornerShape(22.dp),
-          color = glassSurface,
-          border = BorderStroke(1.dp, glassBorder),
-          modifier = Modifier.weight(1f).testTag("launcher_layout_switcher"),
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            AppsLayoutMode.entries.forEach { mode ->
-              val selected = layoutMode == mode
-              Surface(
-                onClick = { onLayoutModeChange(mode) },
-                shape = RoundedCornerShape(18.dp),
-                color = if (selected) primary else Color.Transparent,
-                modifier = Modifier
-                  .weight(1f)
-                  .heightIn(min = 42.dp)
-                  .testTag("launcher_layout_${mode.storageKey}"),
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.Center,
-                ) {
-                  Icon(
-                    imageVector = when (mode) {
-                      AppsLayoutMode.GRID_3X3 -> Icons.Outlined.Apps
-                      AppsLayoutMode.GRID_4X4 -> Icons.Outlined.GridView
-                      AppsLayoutMode.LIST -> Icons.Outlined.ViewList
-                    },
-                    contentDescription = null,
-                    tint = if (selected) MaterialTheme.colorScheme.onPrimary else mutedColor,
-                    modifier = Modifier.size(16.dp),
-                  )
-                  Spacer(modifier = Modifier.width(4.dp))
-                  Text(
-                    text = mode.shortLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (selected) MaterialTheme.colorScheme.onPrimary else contentColor,
-                    maxLines = 1,
-                  )
-                }
-              }
-            }
-          }
-        }
-
         Surface(
           onClick = { editMode = !editMode },
           shape = RoundedCornerShape(22.dp),
@@ -1029,7 +964,7 @@ private fun CombinedAppsGridView(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
-            SquircleAppBadge(
+            RealAppIconBadge(
               item = item,
               iconSize = iconSize,
               elevated = isDragging,
@@ -1226,40 +1161,21 @@ private fun CombinedAppsListView(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
           ) {
-            SquircleAppBadge(
+            RealAppIconBadge(
               item = item,
               iconSize = 46.dp,
               elevated = isDragging,
             )
 
             Column(modifier = Modifier.weight(1f)) {
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
-                Text(
-                  text = item.label,
-                  style = MaterialTheme.typography.titleSmall,
-                  fontWeight = FontWeight.SemiBold,
-                  color = labelColor,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                if (item.category == MobileAppCategory.WEB) {
-                  Surface(
-                    shape = CircleShape,
-                    color = primary.copy(alpha = 0.16f),
-                  ) {
-                    Text(
-                      text = stringResource(R.string.apps_badge_web),
-                      style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                      fontWeight = FontWeight.SemiBold,
-                      color = primary,
-                      modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                    )
-                  }
-                }
-              }
+              Text(
+                text = item.label,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = labelColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
               Text(
                 text = item.subtitle,
                 style = MaterialTheme.typography.bodySmall,
@@ -1347,75 +1263,7 @@ private fun DockAppIcon(
       .testTag(testTag),
     contentAlignment = Alignment.Center,
   ) {
-    SquircleAppBadge(item = item, iconSize = iconSize, elevated = false)
-  }
-}
-
-@Composable
-private fun SquircleAppBadge(
-  item: MobileAppItem,
-  iconSize: Dp,
-  elevated: Boolean,
-) {
-  val corner = (iconSize * 0.30f).coerceAtLeast(13.dp)
-  Box(
-    modifier = Modifier
-      .size(iconSize)
-      .shadow(
-        elevation = if (elevated) 14.dp else 6.dp,
-        shape = RoundedCornerShape(corner),
-        clip = false,
-      )
-      .clip(RoundedCornerShape(corner))
-      .background(
-        Brush.linearGradient(
-          listOf(Color(item.badgeColorStart), Color(item.badgeColorEnd))
-        )
-      )
-      .border(
-        width = 0.75.dp,
-        color = Color.White.copy(alpha = 0.32f),
-        shape = RoundedCornerShape(corner),
-      ),
-    contentAlignment = Alignment.Center,
-  ) {
-    Box(
-      modifier = Modifier
-        .fillMaxSize()
-        .background(
-          Brush.verticalGradient(
-            listOf(
-              Color.White.copy(alpha = 0.22f),
-              Color.Transparent,
-              Color.Black.copy(alpha = 0.08f),
-            )
-          )
-        )
-    )
-    Icon(
-      imageVector = iconForKey(item.iconKey),
-      contentDescription = item.label,
-      tint = Color.White,
-      modifier = Modifier.size(iconSize * 0.50f),
-    )
-    if (item.category == MobileAppCategory.WEB) {
-      Box(
-        modifier = Modifier
-          .align(Alignment.BottomEnd)
-          .padding(4.dp)
-          .size(13.dp)
-          .clip(CircleShape)
-          .background(Color.Black.copy(alpha = 0.38f)),
-        contentAlignment = Alignment.Center,
-      ) {
-        Icon(
-          imageVector = Icons.Outlined.Public,
-          contentDescription = null,
-          tint = Color.White,
-          modifier = Modifier.size(8.dp),
-        )
-      }
-    }
+    RealAppIconBadge(item = item, iconSize = iconSize, elevated = false)
   }
 }
 

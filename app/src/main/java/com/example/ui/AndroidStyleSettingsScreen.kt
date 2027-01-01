@@ -82,6 +82,7 @@ fun AndroidStyleSettingsScreen(
   appVersionLabel: String,
   serverRunning: Boolean,
   onClose: () -> Unit,
+  headerContent: (LazyListScope.() -> Unit)? = null,
   categoryItems: LazyListScope.(AndroidSettingsCategory) -> Unit,
 ) {
   var selectedCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -252,6 +253,7 @@ fun AndroidStyleSettingsScreen(
               contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
               verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+              headerContent?.invoke(this)
               if (filteredCategories.isEmpty()) {
                 item {
                   Text(
@@ -438,20 +440,11 @@ fun SettingsQuickLaunchCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
               ) {
-                Box(
-                  modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(Color(app.badgeColorStart)),
-                  contentAlignment = Alignment.Center,
-                ) {
-                  Icon(
-                    imageVector = iconForKey(app.iconKey),
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp),
-                  )
-                }
+                RealAppIconBadge(
+                  item = app,
+                  iconSize = 32.dp,
+                  elevated = false,
+                )
                 Text(
                   text = app.label,
                   style = MaterialTheme.typography.labelLarge,

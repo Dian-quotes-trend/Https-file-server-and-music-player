@@ -195,6 +195,8 @@ import com.example.lanfilebox.hub.AndroidSettingsCategory
 import com.example.lanfilebox.hub.MobileAppAction
 import com.example.lanfilebox.hub.MobileAppItem
 import com.example.lanfilebox.hub.MobileAppsCatalog
+import com.example.ui.AllPermissionsEntryCard
+import com.example.ui.AllPermissionsScreen
 import com.example.ui.AndroidStyleSettingsScreen
 import com.example.ui.AppsEntryCard
 import com.example.ui.AppsLauncherLayoutCard
@@ -819,6 +821,7 @@ fun LanFileBoxScreen(
   }
 
   var showPrivacyCenter by remember { mutableStateOf(false) }
+  var showAllPermissions by rememberSaveable { mutableStateOf(false) }
   var showTrustedDevicesDialog by remember { mutableStateOf(false) }
   var showFeatureSearch by remember { mutableStateOf(false) }
   var showUnifiedTransfers by remember { mutableStateOf(false) }
@@ -2144,6 +2147,30 @@ fun LanFileBoxScreen(
     }
 
     fun launchMobileApp(item: MobileAppItem) {
+      if (item.category == com.example.lanfilebox.hub.MobileAppCategory.WEB) {
+        val safeUrl =
+          when (val action = item.action) {
+            is MobileAppAction.OpenHubFeature ->
+              com.example.lanfilebox.hub.AppIntentRouter.sanitizeWebUrl(action.browserUrl)
+            else -> null
+          }
+        if (safeUrl != null) {
+          val hubIntent = Intent(context, ServerHubActivity::class.java).apply {
+            putExtra(
+              com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_FEATURE,
+              com.example.lanfilebox.hub.AppIntentRouter.FEATURE_WEB_APP,
+            )
+            putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_BROWSER_URL, safeUrl)
+            putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_TITLE, item.label)
+            putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_ACCENT, item.badgeColorStart)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+          }
+          runCatching { context.startActivity(hubIntent) }.onFailure {
+            showToastMessage("Unable to open ${item.label}")
+          }
+        }
+        return
+      }
       when (val action = item.action) {
         is MobileAppAction.OpenHubFeature -> {
           openHubFeatureFromLauncher(action.featureKey, action.browserUrl)
@@ -2190,7 +2217,6 @@ fun LanFileBoxScreen(
         layoutMode = appsLauncherPrefs.layoutMode,
         orderedApps = orderedLauncherApps,
         startInEditMode = startAppsInEditMode,
-        onLayoutModeChange = { mode -> appPrefsStore.setAppsLayoutMode(mode) },
         onOrderChange = { ids -> appPrefsStore.setAppsOrderIds(ids) },
         onResetLayout = {
           appPrefsStore.resetAppsLauncherLayout()
@@ -2198,10 +2224,19 @@ fun LanFileBoxScreen(
         },
         onLaunchApp = ::launchMobileApp,
         onSearchWeb = { safeSearchUrl ->
-          openHubFeatureFromLauncher(
-            com.example.lanfilebox.hub.AppIntentRouter.FEATURE_BROWSER,
-            safeSearchUrl,
-          )
+          val hubIntent = Intent(context, ServerHubActivity::class.java).apply {
+            putExtra(
+              com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_FEATURE,
+              com.example.lanfilebox.hub.AppIntentRouter.FEATURE_WEB_APP,
+            )
+            putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_BROWSER_URL, safeSearchUrl)
+            putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_TITLE, "Search")
+            putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_ACCENT, 0xFF4285F4L)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+          }
+          runCatching { context.startActivity(hubIntent) }.onFailure {
+            showToastMessage("Unable to open Search")
+          }
         },
         onClose = {
           startAppsInEditMode = false
@@ -2219,6 +2254,13 @@ fun LanFileBoxScreen(
         appVersionLabel = "v${BuildConfig.VERSION_NAME}",
         serverRunning = uiState.runtime.status == ServerStatus.RUNNING,
         onClose = { showAndroidSettings = false },
+        headerContent = {
+          item(key = "main_all_permissions_entry") {
+            AllPermissionsEntryCard(
+              onClick = { showAllPermissions = true },
+            )
+          }
+        },
       ) { category ->
         when (category) {
           AndroidSettingsCategory.NETWORK_SERVER -> {
@@ -2541,6 +2583,9 @@ fun LanFileBoxScreen(
           }
           AndroidSettingsCategory.SECURITY_PRIVACY -> {
             item {
+              AllPermissionsEntryCard(onClick = { showAllPermissions = true })
+            }
+            item {
               androidx.compose.material3.ElevatedCard(
                 onClick = { showPrivacyCenter = true },
                 modifier = Modifier.fillMaxWidth().testTag("android_settings_privacy_center_card"),
@@ -2636,6 +2681,9 @@ fun LanFileBoxScreen(
             }
           }
           AndroidSettingsCategory.SYSTEM_POWER -> {
+            item {
+              AllPermissionsEntryCard(onClick = { showAllPermissions = true })
+            }
             item {
               ReliabilityTogglesCard(
                 uiState = uiState,
@@ -2792,6 +2840,11 @@ fun LanFileBoxScreen(
     if (uiState.showLaunchSplash) {
       LogoDrawSplashOverlay(
         onFinished = { viewModel.finishLaunchSplash() },
+      )
+    }
+    if (showAllPermissions) {
+      AllPermissionsScreen(
+        onBack = { showAllPermissions = false },
       )
     }
     if (showPrivacyCenter) {
