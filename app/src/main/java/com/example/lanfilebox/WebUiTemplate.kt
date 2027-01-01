@@ -2152,6 +2152,103 @@ $accentStyle
     max-height: 70vh;
     overflow: auto;
   }
+  .text-editor-panel {
+    width: 96%;
+    max-width: 980px;
+    margin: 24px auto;
+    padding: 14px;
+    background-color: #141d29;
+    border: 1px solid #2b3c52;
+    border-radius: 10px;
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
+    color: #e2e8f0;
+  }
+  .text-editor-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .text-editor-badge {
+    display: inline-block;
+    padding: 3px 8px;
+    border-radius: 12px;
+    font-size: 11px;
+    font-weight: bold;
+    letter-spacing: 0.5px;
+    color: #ffffff;
+    background-color: #2563eb;
+  }
+  .text-editor-badge-new {
+    background-color: #15803d;
+  }
+  .text-editor-name-input {
+    flex: 1;
+    min-width: 170px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid #334863;
+    background-color: #0d141e;
+    color: #f8fafc;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 13px;
+  }
+  .text-editor-name-input[readonly] {
+    border-color: #243447;
+    color: #cbd5e1;
+    background-color: #101824;
+  }
+  .text-editor-dirty {
+    display: none;
+    padding: 2px 7px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: bold;
+    color: #fde68a;
+    background-color: #45310f;
+    border: 1px solid #785517;
+  }
+  .text-editor-meta {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 8px;
+    font-size: 12px;
+    color: #93acc6;
+  }
+  .text-editor-textarea {
+    width: 100%;
+    min-height: 54vh;
+    max-height: 68vh;
+    padding: 12px;
+    border-radius: 8px;
+    border: 1px solid #2b3c52;
+    background-color: #0b1118;
+    color: #f1f5f9;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    resize: vertical;
+    box-sizing: border-box;
+    outline: none;
+  }
+  .text-editor-textarea:focus {
+    border-color: #38bdf8;
+  }
+  .text-editor-status {
+    margin-top: 8px;
+    font-size: 12px;
+    color: #93acc6;
+    min-height: 16px;
+  }
+  .text-editor-status-ok {
+    color: #4ade80;
+  }
+  .text-editor-status-err {
+    color: #fda4af;
+  }
   .modal-stage iframe.viewer-frame {
     width: 100%;
     height: 70vh;
@@ -3743,6 +3840,7 @@ $accentStyle
                 </td>
                 <td class="act-cell" style="padding-left:6px;">
                   <button type="button" class="btn btn-green" id="newFolderBtn">New Folder</button>
+                  <button type="button" class="btn btn-slate" id="newTextFileBtn" style="margin-left:4px;">New Text File</button>
                 </td>
               </tr>
             </table>
@@ -4522,6 +4620,7 @@ ${ChessWebUiModule.PROMO_MODAL_HTML}
           <button type="button" class="btn btn-sm btn-slate" id="addSubtitleBtn" style="display:none;">Add Subtitle</button>
           <button type="button" class="btn btn-sm btn-slate" id="viewerMaxBtn" style="display:none;">Maximize</button>
           <button type="button" class="btn btn-sm btn-slate" id="toggleZoomBtn" style="display:none;">Toggle Fit / Full</button>
+          <button type="button" class="btn btn-sm btn-green" id="viewerEditBtn" style="display:none;">Edit</button>
           <a class="btn btn-sm" id="viewerDownloadBtn" href="#" download>Download</a>
           <button type="button" class="btn btn-sm btn-red" id="viewerDeleteBtn">Delete</button>
           <button type="button" class="btn btn-sm btn-slate" id="viewerCloseBtn">Close</button>
@@ -4536,6 +4635,25 @@ ${ChessWebUiModule.PROMO_MODAL_HTML}
         </div>
       </div>
       <div class="modal-stage" id="viewerStage"></div>
+    </div>
+  </div>
+
+  <!-- Web-Based Text Editor Modal -->
+  <div class="move-modal-bg" id="textEditorModal" style="display:none;">
+    <div class="text-editor-panel">
+      <div class="text-editor-head">
+        <span class="text-editor-badge" id="textEditorModeBadge">EDITING</span>
+        <input type="text" id="textEditorNameInput" class="text-editor-name-input" placeholder="e.g. notes.txt">
+        <span class="text-editor-dirty" id="textEditorDirtyBadge">&bull; Unsaved</span>
+        <button type="button" class="btn btn-sm btn-green" id="textEditorSaveBtn" style="margin:0;">Save</button>
+        <button type="button" class="btn btn-sm btn-slate" id="textEditorCloseBtn" style="margin:0;">Close</button>
+      </div>
+      <div class="text-editor-meta">
+        <span id="textEditorPathLabel">/</span>
+        <span id="textEditorStats">1 line &bull; 0 chars &bull; 0 B</span>
+      </div>
+      <textarea id="textEditorTextarea" class="text-editor-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Write or edit text here..."></textarea>
+      <div class="text-editor-status" id="textEditorStatus">Tip: Press Ctrl+S (or Cmd+S) to save changes directly to the Android device.</div>
     </div>
   </div>
 
@@ -4682,6 +4800,12 @@ ${WhatsAppWebUiModule.HTML}
   var shareTargetPath = "";
   var activeViewerPath = "";
   var activeViewerName = "";
+  var textEditorMode = "save";
+  var textEditorTargetPath = "/";
+  var textEditorFileName = "";
+  var textEditorInitialContent = "";
+  var textEditorDirty = false;
+  var textEditorSaving = false;
   var queueDrawerOpen = false;
   var lastRenderedTrackPath = "";
   var snapFlashOn = false;
@@ -5540,6 +5664,9 @@ ${WhatsAppWebUiModule.HTML}
         } else if (kind === "video" || kind === "image" || kind === "pdf" || kind === "text") {
           openLabel = (kind === "video") ? "Play" : "View";
           actions += '<button type="button" class="btn btn-sm btn-green" data-open="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + openLabel + '</button>';
+          if (kind === "text" && !isGuestRole) {
+            actions += '<button type="button" class="btn btn-sm btn-slate" data-edit="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Edit</button>';
+          }
         }
         actions += '<a class="btn btn-sm" href="' + escapeHtml(downloadUrl(itemPath)) + '">Download</a>';
       }
@@ -5616,6 +5743,9 @@ ${WhatsAppWebUiModule.HTML}
         } else if (kind === "video" || kind === "image" || kind === "pdf" || kind === "text") {
           openLabel = (kind === "video") ? "Play" : "View";
           actions += '<button type="button" class="btn btn-sm btn-green" data-open="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">' + openLabel + '</button>';
+          if (kind === "text" && !isGuestRole) {
+            actions += '<button type="button" class="btn btn-sm btn-slate" data-edit="1" data-path="' + escapeHtml(itemPath) + '" data-name="' + escapeHtml(name) + '">Edit</button>';
+          }
         }
         actions += '<a class="btn btn-sm" href="' + escapeHtml(downloadUrl(itemPath)) + '">DL</a>';
         titleHtml = escapeHtml(name);
@@ -6078,9 +6208,9 @@ ${WhatsAppWebUiModule.HTML}
     var hideIds = [
       "tabControlsNavItem", "tabPhoneBtNavItem", "tabAlertsNavItem",
       "tabDiagnosticsNavItem", "tabGamesNavItem", "tabWhatsAppNavItem",
-      "tabAssistantNavItem", "adminCard", "uploadFormCard", "newFolderFormTable",
+      "tabAssistantNavItem", "adminCard", "uploadFormCard", "newFolderFormTable", "newTextFileBtn",
       "pinCurrentFolderBtn", "batchCopyBtn", "batchMoveBtn", "batchDeleteBtn",
-      "viewerDeleteBtn", "viewerPlayOnHostBtn", "audioTargetHostBtn",
+      "viewerDeleteBtn", "viewerEditBtn", "viewerPlayOnHostBtn", "audioTargetHostBtn",
       "qaAudioBtn", "qaCameraBtn", "qaClipBtn", "qaPhoneBtBtn", "qaLogsBtn",
       "svcAudioRow", "telemetryToggleBtn", "heroGoControlsBtn", "heroLogsJumpBtn",
       "hostAwakeCard", "toolsHeading", "toolsSub", "toolsGridWrap"
@@ -6232,6 +6362,240 @@ ${WhatsAppWebUiModule.HTML}
     }, function(code, respText) {
       setStatus(extractErrorText(respText, "Rename failed (HTTP " + code + ")."));
     });
+  }
+  function setTextEditorStatus(msg, tone) {
+    var statusEl = el("textEditorStatus");
+    if (!statusEl) { return; }
+    statusEl.innerHTML = escapeHtml(msg || "");
+    if (tone === "ok") {
+      statusEl.className = "text-editor-status text-editor-status-ok";
+    } else if (tone === "err") {
+      statusEl.className = "text-editor-status text-editor-status-err";
+    } else {
+      statusEl.className = "text-editor-status";
+    }
+  }
+  function setTextEditorDirty(flag) {
+    textEditorDirty = !!flag;
+    var badge = el("textEditorDirtyBadge");
+    if (badge) {
+      badge.style.display = textEditorDirty ? "inline-block" : "none";
+    }
+  }
+  function updateTextEditorStats() {
+    var area = el("textEditorTextarea");
+    var stats = el("textEditorStats");
+    if (!area || !stats) { return; }
+    var val = area.value || "";
+    var lines = val.length === 0 ? 1 : val.split("\n").length;
+    var bytes = val.length;
+    try {
+      bytes = unescape(encodeURIComponent(val)).length;
+    } catch (e) {}
+    stats.innerHTML = lines + (lines === 1 ? " line" : " lines") + " &bull; " + val.length + " chars &bull; " + formatBytes(bytes);
+  }
+  function openNewTextFileEditor() {
+    if (isGuestRole) {
+      setStatus("Read-only guest access. Admin PIN required to create files.");
+      return;
+    }
+    if (!hostProUnlocked) {
+      notifyWebProRequired("Text File Editor");
+      return;
+    }
+    var modal = el("textEditorModal");
+    var badge = el("textEditorModeBadge");
+    var nameInput = el("textEditorNameInput");
+    var pathLabel = el("textEditorPathLabel");
+    var area = el("textEditorTextarea");
+    var saveBtn = el("textEditorSaveBtn");
+    if (!modal || !area || !nameInput) { return; }
+    textEditorMode = "create";
+    textEditorTargetPath = currentPath || "/";
+    textEditorFileName = "";
+    textEditorInitialContent = "";
+    if (badge) {
+      badge.innerHTML = "NEW FILE";
+      badge.className = "text-editor-badge text-editor-badge-new";
+    }
+    nameInput.value = "";
+    nameInput.removeAttribute("readonly");
+    nameInput.placeholder = "Enter file name (e.g. notes.txt)";
+    if (pathLabel) {
+      pathLabel.innerHTML = "Folder: " + escapeHtml(textEditorTargetPath);
+    }
+    area.value = "";
+    area.disabled = false;
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.innerHTML = "Create &amp; Save";
+    }
+    setTextEditorDirty(false);
+    updateTextEditorStats();
+    setTextEditorStatus("Enter a filename and content, then click Create & Save (or Ctrl+S).", "");
+    modal.style.display = "block";
+    try { nameInput.focus(); } catch (e) {}
+  }
+  function openTextFileEditor(filePath, fileName) {
+    if (isGuestRole) {
+      setStatus("Read-only guest access. Admin PIN required to edit files.");
+      return;
+    }
+    if (!hostProUnlocked) {
+      notifyWebProRequired("Text File Editor");
+      return;
+    }
+    if (!filePath) { return; }
+    var modal = el("textEditorModal");
+    var badge = el("textEditorModeBadge");
+    var nameInput = el("textEditorNameInput");
+    var pathLabel = el("textEditorPathLabel");
+    var area = el("textEditorTextarea");
+    var saveBtn = el("textEditorSaveBtn");
+    if (!modal || !area || !nameInput) { return; }
+    textEditorMode = "save";
+    textEditorTargetPath = filePath;
+    textEditorFileName = fileName || "";
+    textEditorInitialContent = "";
+    if (badge) {
+      badge.innerHTML = "EDITING";
+      badge.className = "text-editor-badge";
+    }
+    nameInput.value = textEditorFileName;
+    nameInput.setAttribute("readonly", "readonly");
+    if (pathLabel) {
+      pathLabel.innerHTML = "Path: " + escapeHtml(filePath);
+    }
+    area.value = "Loading file...";
+    area.disabled = true;
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = "Save";
+    }
+    setTextEditorDirty(false);
+    updateTextEditorStats();
+    setTextEditorStatus("Loading file from Android device...", "");
+    modal.style.display = "block";
+
+    var url = "/api/text?path=" + encodeURIComponent(filePath) + driveQuerySuffix();
+    xhrRequest("GET", url, null, null, function(respText) {
+      var data;
+      try {
+        data = JSON.parse(respText);
+      } catch (e) {
+        area.value = "";
+        setTextEditorStatus("Could not parse server response.", "err");
+        return;
+      }
+      if (!data || !data.ok) {
+        area.value = "";
+        setTextEditorStatus((data && data.error) ? data.error : "Unable to load file.", "err");
+        return;
+      }
+      textEditorFileName = data.name || textEditorFileName;
+      textEditorTargetPath = data.path || textEditorTargetPath;
+      textEditorInitialContent = (typeof data.content === "string") ? data.content : "";
+      nameInput.value = textEditorFileName;
+      if (pathLabel) {
+        pathLabel.innerHTML = "Path: " + escapeHtml(textEditorTargetPath) + (data.modified ? (" &bull; Modified " + escapeHtml(data.modified)) : "");
+      }
+      area.value = textEditorInitialContent;
+      area.disabled = false;
+      if (saveBtn) { saveBtn.disabled = false; }
+      setTextEditorDirty(false);
+      updateTextEditorStats();
+      setTextEditorStatus("Ready. Press Ctrl+S (or Cmd+S) to save changes.", "");
+      try { area.focus(); } catch (e) {}
+    }, function(code, respText) {
+      area.value = "";
+      setTextEditorStatus(extractErrorText(respText, "Could not load file (HTTP " + code + ")."), "err");
+    });
+  }
+  function saveTextEditorFile() {
+    if (textEditorSaving || isGuestRole) { return; }
+    var nameInput = el("textEditorNameInput");
+    var area = el("textEditorTextarea");
+    var saveBtn = el("textEditorSaveBtn");
+    var badge = el("textEditorModeBadge");
+    var pathLabel = el("textEditorPathLabel");
+    if (!area || !nameInput || area.disabled) { return; }
+    var content = area.value || "";
+    var fileName = (nameInput.value || "").replace(/^\s+|\s+$/g, "");
+    if (textEditorMode === "create") {
+      if (!fileName) {
+        setTextEditorStatus("Please enter a valid file name (e.g. notes.txt).", "err");
+        try { nameInput.focus(); } catch (e) {}
+        return;
+      }
+    }
+    textEditorSaving = true;
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = "Saving...";
+    }
+    setTextEditorStatus("Saving to Android device...", "");
+    var body = "mode=" + encodeURIComponent(textEditorMode) +
+      "&path=" + encodeURIComponent(textEditorTargetPath) +
+      "&content=" + encodeURIComponent(content) +
+      driveQuerySuffix();
+    if (textEditorMode === "create") {
+      body += "&name=" + encodeURIComponent(fileName);
+    }
+    xhrRequest("POST", "/api/text", body, "application/x-www-form-urlencoded", function(respText) {
+      textEditorSaving = false;
+      var data = null;
+      try { data = JSON.parse(respText); } catch (e) {}
+      if (!data || !data.ok) {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.innerHTML = (textEditorMode === "create") ? "Create &amp; Save" : "Save";
+        }
+        setTextEditorStatus((data && data.error) ? data.error : "Save failed.", "err");
+        return;
+      }
+      textEditorMode = "save";
+      textEditorTargetPath = data.path || textEditorTargetPath;
+      textEditorFileName = data.name || fileName;
+      textEditorInitialContent = content;
+      if (badge) {
+        badge.innerHTML = "EDITING";
+        badge.className = "text-editor-badge";
+      }
+      nameInput.value = textEditorFileName;
+      nameInput.setAttribute("readonly", "readonly");
+      if (pathLabel) {
+        pathLabel.innerHTML = "Path: " + escapeHtml(textEditorTargetPath) + (data.modified ? (" &bull; Modified " + escapeHtml(data.modified)) : "");
+      }
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = "Save";
+      }
+      setTextEditorDirty(false);
+      updateTextEditorStats();
+      var now = new Date();
+      var hh = (now.getHours() < 10 ? "0" : "") + now.getHours();
+      var mm = (now.getMinutes() < 10 ? "0" : "") + now.getMinutes();
+      var ss = (now.getSeconds() < 10 ? "0" : "") + now.getSeconds();
+      setTextEditorStatus("Saved \"" + textEditorFileName + "\" at " + hh + ":" + mm + ":" + ss + ".", "ok");
+      setStatus("Saved text file \"" + textEditorFileName + "\".");
+      loadDirectory(currentPath, currentQuery);
+    }, function(code, respText) {
+      textEditorSaving = false;
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = (textEditorMode === "create") ? "Create &amp; Save" : "Save";
+      }
+      setTextEditorStatus(extractErrorText(respText, "Save failed (HTTP " + code + ")."), "err");
+    });
+  }
+  function closeTextEditor() {
+    if (textEditorDirty) {
+      var leave = window.confirm("Discard unsaved changes?");
+      if (!leave) { return; }
+    }
+    var modal = el("textEditorModal");
+    if (modal) { modal.style.display = "none"; }
+    setTextEditorDirty(false);
   }
   function stopMediaPlayback() {
     var stage = el("viewerStage");
@@ -7311,6 +7675,8 @@ ${WhatsAppWebUiModule.HTML}
     maxBtn.style.display = "none";
     if (hostHandBtn) { hostHandBtn.style.display = "none"; }
     if (startOverBtn) { startOverBtn.style.display = "none"; }
+    var editBtn = el("viewerEditBtn");
+    if (editBtn) { editBtn.style.display = "none"; }
     updateViewerNavUi(kind);
     updateSlideshowUi();
     el("viewerTitle").innerHTML = escapeHtml(fileName);
@@ -7395,6 +7761,10 @@ ${WhatsAppWebUiModule.HTML}
     } else if (kind === "pdf") {
       stage.innerHTML = '<iframe class="viewer-frame" src="' + escapeHtml(previewUrl(filePath)) + '"></iframe>';
     } else {
+      var vEditBtn = el("viewerEditBtn");
+      if (vEditBtn && !isGuestRole) {
+        vEditBtn.style.display = "inline-block";
+      }
       stage.innerHTML = '<pre id="activeTextEl" class="viewer-text">Loading file...</pre>';
       xhrRequest("GET", previewUrl(filePath), null, null, function(txt) {
         var preEl = el("activeTextEl");
@@ -7430,6 +7800,7 @@ ${WhatsAppWebUiModule.HTML}
     if (el("viewerSlideshowBtn")) { el("viewerSlideshowBtn").style.display = "none"; }
     if (el("viewerSlideIntervalSelect")) { el("viewerSlideIntervalSelect").style.display = "none"; }
     if (el("viewerSlideLoopBtn")) { el("viewerSlideLoopBtn").style.display = "none"; }
+    if (el("viewerEditBtn")) { el("viewerEditBtn").style.display = "none"; }
     activeViewerPath = "";
     activeViewerName = "";
     el("viewerModal").style.display = "none";
@@ -9760,6 +10131,62 @@ ${WhatsAppWebUiModule.HTML}
       createFolderAction();
     }
   };
+  if (el("newTextFileBtn")) {
+    el("newTextFileBtn").onclick = function() {
+      openNewTextFileEditor();
+    };
+  }
+  if (el("viewerEditBtn")) {
+    el("viewerEditBtn").onclick = function() {
+      var p = activeViewerPath;
+      var n = activeViewerName;
+      if (!p) { return; }
+      closeViewer();
+      openTextFileEditor(p, n);
+    };
+  }
+  if (el("textEditorSaveBtn")) {
+    el("textEditorSaveBtn").onclick = saveTextEditorFile;
+  }
+  if (el("textEditorCloseBtn")) {
+    el("textEditorCloseBtn").onclick = closeTextEditor;
+  }
+  if (el("textEditorTextarea")) {
+    var edArea = el("textEditorTextarea");
+    edArea.oninput = function() {
+      setTextEditorDirty(edArea.value !== textEditorInitialContent);
+      updateTextEditorStats();
+    };
+    edArea.onkeydown = function(e) {
+      e = e || window.event;
+      var code = e.keyCode || e.which;
+      if ((e.ctrlKey || e.metaKey) && (code === 83)) {
+        if (e.preventDefault) { e.preventDefault(); }
+        saveTextEditorFile();
+        return false;
+      }
+      if (code === 9) {
+        if (e.preventDefault) { e.preventDefault(); }
+        var start = edArea.selectionStart;
+        var end = edArea.selectionEnd;
+        if (typeof start === "number" && typeof end === "number") {
+          var v = edArea.value;
+          edArea.value = v.substring(0, start) + "  " + v.substring(end);
+          edArea.selectionStart = edArea.selectionEnd = start + 2;
+          setTextEditorDirty(edArea.value !== textEditorInitialContent);
+          updateTextEditorStats();
+        }
+        return false;
+      }
+    };
+  }
+  if (el("textEditorNameInput")) {
+    el("textEditorNameInput").oninput = function() {
+      if (textEditorMode === "create") {
+        setTextEditorDirty(true);
+      }
+    };
+  }
   el("uploadForm").onsubmit = handleUpload;
   (function initUploadDragDrop() {
     var card = el("uploadFormCard");
@@ -9927,6 +10354,10 @@ ${WhatsAppWebUiModule.HTML}
         }
         if (node.getAttribute("data-open") === "1") {
           openViewer(node.getAttribute("data-path"), node.getAttribute("data-name"));
+          return;
+        }
+        if (node.getAttribute("data-edit") === "1") {
+          openTextFileEditor(node.getAttribute("data-path"), node.getAttribute("data-name"));
           return;
         }
         var drivePick = node.getAttribute("data-drive-id");

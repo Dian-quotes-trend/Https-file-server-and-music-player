@@ -363,6 +363,157 @@ object StorageOperations {
     }
   }
 
+  const val MAX_TEXT_EDITOR_BYTES = 2 * 1024 * 1024
+
+  /**
+   * Safely reads a UTF-8 text file inside [rootDir] for the browser text editor.
+   * Rejects directories, oversized files, and binary payloads containing NUL bytes.
+   */
+  fun readTextFile(
+    rootDir: File,
+    target: File?,
+    maxBytes: Int = MAX_TEXT_EDITOR_BYTES,
+  ): Pair<Int, String> {
+    if (target == null) {
+      return 403 to """{"ok":false,"error":"Path outside allowed root directory."}"""
+    }
+    val canonicalRoot = runCatching { rootDir.canonicalFile.path }.getOrNull()
+      ?: return 403 to """{"ok":false,"error":"Unable to resolve root directory."}"""
+    val canonicalTarget = runCatching { target.canonicalFile }.getOrNull()
+      ?: return 403 to """{"ok":false,"error":"Unable to resolve file path."}"""
+    if (canonicalTarget.path != canonicalRoot && !canonicalTarget.path.startsWith(canonicalRoot + File.separator)) {
+      return 403 to """{"ok":false,"error":"Path outside allowed root directory."}"""
+    }
+    if (!canonicalTarget.exists()) {
+      return 404 to """{"ok":false,"error":"File not found."}"""
+    }
+    if (canonicalTarget.isDirectory) {
+      return 400 to """{"ok":false,"error":"Cannot open a folder in the text editor."}"""
+    }
+    val length = canonicalTarget.length()
+    if (length > maxBytes.toLong()) {
+      return 413 to """{"ok":false,"error":"File is too large for browser editing (limit is ${maxBytes / (1024 * 1024)} MB)."}"""
+    }
+    val bytes = try {
+      canonicalTarget.readBytes()
+    } catch (_: IOException) {
+      return 403 to """{"ok":false,"error":"Permission denied reading file. Grant All Files Access."}"""
+    }
+    val sampleLen = minOf(bytes.size, 8192)
+    for (i in 0 until sampleLen) {
+      if (bytes[i].toInt() == 0) {
+        return 415 to """{"ok":false,"error":"This looks like a binary file and cannot be edited as text."}"""
+      }
+    }
+    val content = String(bytes, StandardCharsets.UTF_8)
+    val webPath = toRelativeWebPath(rootDir, canonicalTarget)
+    val modified = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(canonicalTarget.lastModified()))
+    return 200 to (
+      """{"ok":true,"name":"${escapeJson(canonicalTarget.name)}","path":"${escapeJson(webPath)}",""" +
+        """"size":${bytes.size},"modified":"${escapeJson(modified)}","content":"${escapeJson(content)}"}"""
+      )
+  }
+
+  /**
+   * Safely creates a new UTF-8 text file or updates an existing one inside [rootDir].
+   * Enforces filename sanitization, canonical boundary containment, size limit, and atomic temp-file replacement.
+   */
+  fun writeTextFile(
+    rootDir: File,
+    parentDir: File?,
+    fileName: String,
+    content: String,
+    createOnly: Boolean,
+    maxBytes: Int = MAX_TEXT_EDITOR_BYTES,
+  ): Pair<Int, String> {
+    if (parentDir == null) {
+      return 403 to """{"ok":false,"error":"Path outside allowed root directory."}"""
+    }
+    val cleanName = sanitizeEntryName(fileName)
+    if (cleanName.isEmpty()) {
+      return 400 to """{"ok":false,"error":"Enter a valid file name without slashes."}"""
+    }
+    val bytes = content.toByteArray(StandardCharsets.UTF_8)
+    if (bytes.size > maxBytes) {
+      return 413 to """{"ok":false,"error":"File content exceeds the ${maxBytes / (1024 * 1024)} MB browser editor limit."}"""
+    }
+    val canonicalRoot = runCatching { rootDir.canonicalFile.path }.getOrNull()
+      ?: return 403 to """{"ok":false,"error":"Unable to resolve root directory."}"""
+    val canonicalParent = runCatching { parentDir.canonicalFile }.getOrNull()
+      ?: return 403 to """{"ok":false,"error":"Unable to resolve target folder."}"""
+    if (canonicalParent.path != canonicalRoot && !canonicalParent.path.startsWith(canonicalRoot + File.separator)) {
+      return 403 to """{"ok":false,"error":"Path outside allowed root directory."}"""
+    }
+    if (!canonicalParent.exists() && !canonicalParent.mkdirs()) {
+      return 403 to """{"ok":false,"error":"Cannot access target folder. Grant All Files Access."}"""
+    }
+    if (!canonicalParent.isDirectory) {
+      return 400 to """{"ok":false,"error":"Target parent is not a folder."}"""
+    }
+    val dest = File(canonicalParent, cleanName)
+    val canonicalDest = runCatching { dest.canonicalFile }.getOrNull()
+      ?: return 403 to """{"ok":false,"error":"Unable to resolve destination path."}"""
+    if (!canonicalDest.path.startsWith(canonicalRoot + File.separator)) {
+      return 403 to """{"ok":false,"error":"Destination path escapes allowed root directory."}"""
+    }
+    if (dest.isDirectory) {
+      return 409 to """{"ok":false,"error":"A folder named '${escapeJson(cleanName)}' already exists."}"""
+    }
+    val existedBefore = dest.exists()
+    if (createOnly && existedBefore) {
+      return 409 to """{"ok":false,"error":"A file named '${escapeJson(cleanName)}' already exists."}"""
+    }
+    var tmpFile: File? = null
+    try {
+      tmpFile = File.createTempFile(".lfb_edit_", ".tmp", canonicalParent)
+      FileOutputStream(tmpFile).use { fos ->
+        fos.write(bytes)
+        fos.flush()
+      }
+      val moved = if (dest.exists()) {
+        val renamed = tmpFile.renameTo(dest)
+        if (!renamed) {
+          // Fallback for filesystems (e.g. FAT32/exFAT OTG) that refuse atomic rename over an existing file
+          FileOutputStream(dest, false).use { fos ->
+            fos.write(bytes)
+            fos.flush()
+          }
+          tmpFile.delete()
+          true
+        } else {
+          true
+        }
+      } else {
+        val renamed = tmpFile.renameTo(dest)
+        if (!renamed) {
+          FileOutputStream(dest, false).use { fos ->
+            fos.write(bytes)
+            fos.flush()
+          }
+          tmpFile.delete()
+          true
+        } else {
+          true
+        }
+      }
+      if (!moved) {
+        return 403 to """{"ok":false,"error":"Unable to save file. Grant All Files Access."}"""
+      }
+    } catch (_: IOException) {
+      return 403 to """{"ok":false,"error":"Permission denied saving file. Grant All Files Access."}"""
+    } finally {
+      if (tmpFile != null && tmpFile.exists()) {
+        runCatching { tmpFile.delete() }
+      }
+    }
+    val webPath = toRelativeWebPath(rootDir, dest)
+    val modified = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(dest.lastModified()))
+    return 200 to (
+      """{"ok":true,"name":"${escapeJson(cleanName)}","path":"${escapeJson(webPath)}",""" +
+        """"size":${bytes.size},"modified":"${escapeJson(modified)}","created":${!existedBefore}}"""
+      )
+  }
+
   fun moveTargets(
     sourceRootDir: File,
     destRootDir: File,

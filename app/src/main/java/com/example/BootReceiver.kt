@@ -20,6 +20,13 @@ class BootReceiver : BroadcastReceiver() {
         action == ACTION_HTC_QUICKBOOT ||
         action == Intent.ACTION_MY_PACKAGE_REPLACED
     ) {
+      if (action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+        try {
+          com.example.lanfilebox.AppUpgradeManager.onPackageReplaced(context)
+        } catch (e: Exception) {
+          Log.e(TAG, "Failed to handle post-upgrade notification", e)
+        }
+      }
       val prefs = ServerPreferences(context)
       if (prefs.isStartOnBootEnabled()) {
         try {

@@ -1125,6 +1125,55 @@ class ServerPreferences(context: Context) {
     prefs.edit().putInt(KEY_RECYCLE_BIN_RETENTION_DAYS, normalized).apply()
   }
 
+  fun getAppsLayoutMode(): com.example.lanfilebox.hub.AppsLayoutMode =
+    com.example.lanfilebox.hub.AppsLayoutMode.fromStorageKey(
+      prefs.getString(KEY_APPS_LAYOUT_MODE, null)
+    )
+
+  fun setAppsLayoutMode(mode: com.example.lanfilebox.hub.AppsLayoutMode) {
+    prefs.edit().putString(KEY_APPS_LAYOUT_MODE, mode.storageKey).apply()
+    AppsLauncherPrefsBus.update(
+      layoutMode = mode,
+      orderedAppIds = getAppsOrderIds(),
+    )
+  }
+
+  fun getAppsOrderIds(): List<String> {
+    val raw = prefs.getString(KEY_APPS_ORDER_CSV, null)
+    val parsed = com.example.lanfilebox.hub.MobileAppsCatalog.parseOrderCsv(raw)
+    return com.example.lanfilebox.hub.MobileAppsCatalog.normalizeOrder(parsed)
+  }
+
+  fun setAppsOrderIds(ids: List<String>) {
+    val normalized = com.example.lanfilebox.hub.MobileAppsCatalog.normalizeOrder(ids)
+    prefs.edit()
+      .putString(KEY_APPS_ORDER_CSV, com.example.lanfilebox.hub.MobileAppsCatalog.encodeOrderCsv(normalized))
+      .apply()
+    AppsLauncherPrefsBus.update(
+      layoutMode = getAppsLayoutMode(),
+      orderedAppIds = normalized,
+    )
+  }
+
+  fun resetAppsLauncherLayout() {
+    val defaults = com.example.lanfilebox.hub.MobileAppsCatalog.defaultOrderIds()
+    prefs.edit()
+      .putString(KEY_APPS_LAYOUT_MODE, com.example.lanfilebox.hub.AppsLayoutMode.DEFAULT.storageKey)
+      .remove(KEY_APPS_ORDER_CSV)
+      .apply()
+    AppsLauncherPrefsBus.update(
+      layoutMode = com.example.lanfilebox.hub.AppsLayoutMode.DEFAULT,
+      orderedAppIds = defaults,
+    )
+  }
+
+  fun syncAppsLauncherPrefsBus() {
+    AppsLauncherPrefsBus.update(
+      layoutMode = getAppsLayoutMode(),
+      orderedAppIds = getAppsOrderIds(),
+    )
+  }
+
   private fun ensureSessionSecretLocked(): String {
     val existing = prefs.getString(KEY_PIN_SECRET, null)
     if (!existing.isNullOrBlank()) return existing
@@ -1220,6 +1269,8 @@ class ServerPreferences(context: Context) {
     private const val KEY_AUDIO_DOWNLOAD_SOUND_ENABLED = "audio_download_sound_enabled"
     private const val KEY_AUDIO_CONNECTION_SOUND_ENABLED = "audio_connection_sound_enabled"
     private const val KEY_AUDIO_SERVER_STATUS_SOUND_ENABLED = "audio_server_status_sound_enabled"
+    private const val KEY_APPS_LAYOUT_MODE = "apps_layout_mode"
+    private const val KEY_APPS_ORDER_CSV = "apps_order_csv"
     private const val HEX_CHARS = "0123456789abcdef"
 
     const val DEFAULT_RECYCLE_BIN_RETENTION_DAYS = 14
@@ -1294,3 +1345,31 @@ class ServerPreferences(context: Context) {
     }
   }
 }
+
+/**
+ * In-memory snapshot of the user's Apps launcher layout and custom app order.
+ */
+data class AppsLauncherPrefsSnapshot(
+  val layoutMode: com.example.lanfilebox.hub.AppsLayoutMode = com.example.lanfilebox.hub.AppsLayoutMode.DEFAULT,
+  val orderedAppIds: List<String> = com.example.lanfilebox.hub.MobileAppsCatalog.defaultOrderIds(),
+)
+
+/**
+ * Process-wide observable state holder so changes from Settings immediately reflect
+ * inside the full-screen Apps launcher and vice versa.
+ */
+object AppsLauncherPrefsBus {
+  private val _state = kotlinx.coroutines.flow.MutableStateFlow(AppsLauncherPrefsSnapshot())
+  val state: kotlinx.coroutines.flow.StateFlow<AppsLauncherPrefsSnapshot> = _state
+
+  fun update(
+    layoutMode: com.example.lanfilebox.hub.AppsLayoutMode,
+    orderedAppIds: List<String>,
+  ) {
+    _state.value = AppsLauncherPrefsSnapshot(
+      layoutMode = layoutMode,
+      orderedAppIds = com.example.lanfilebox.hub.MobileAppsCatalog.normalizeOrder(orderedAppIds),
+    )
+  }
+}
+

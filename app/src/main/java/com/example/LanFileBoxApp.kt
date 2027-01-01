@@ -21,6 +21,7 @@ class LanFileBoxApp : Application() {
     com.example.lanfilebox.cloud.BillingConfigManager.init(this)
     StorageVolumeRegistry.init(this)
     com.example.lanfilebox.AudioFeedbackManager.init(this)
+    com.example.lanfilebox.AppUpgradeManager.init(this)
     TrustedWifiMonitor.syncWithPrefs(this)
     TrustedWifiSyncManager.init(this)
     registerActivityLifecycleCallbacks(

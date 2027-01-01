@@ -13,6 +13,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URLDecoder
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.SynchronousQueue
@@ -788,6 +789,7 @@ class FileServerEngine(
                   path == "/api/stats" ||
                   path == "/api/telemetry" ||
                   path == "/api/subtitles" ||
+                  path == "/api/text" ||
                   path == "/thumb" ||
                   path == "/preview" ||
                   path == "/stream" ||
@@ -1528,6 +1530,76 @@ class FileServerEngine(
             val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", msg)
             finishMetric(code, sent)
           }
+          method == "GET" && path == "/api/text" -> {
+            val driveId = queryParams["drive"]?.trim().orEmpty().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
+            val targetRel = queryParams["path"].orEmpty()
+            val activeRoot = resolveDriveRoot(driveId)
+            val (code, json) =
+              if (activeRoot == null) {
+                404 to """{"ok":false,"error":"Drive not mounted."}"""
+              } else {
+                StorageOperations.readTextFile(activeRoot, resolveSafeForRoot(activeRoot, targetRel))
+              }
+            val statusText = if (code in 200..299) "OK" else "Error"
+            val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+            finishMetric(code, sent)
+          }
+          method == "POST" && path == "/api/text" -> {
+            val maxBodyBytes = 3 * 1024 * 1024
+            if (contentLength > maxBodyBytes.toLong()) {
+              val sent = sendUtf8Response(
+                out,
+                413,
+                "Payload Too Large",
+                "application/json; charset=utf-8",
+                """{"ok":false,"error":"File content exceeds the 2 MB browser editor limit."}""",
+              )
+              finishMetric(413, sent)
+            } else {
+              val bodyBytes = readExactBytes(input, contentLength.coerceAtMost(maxBodyBytes.toLong()))
+              val bodyParams = parseBodyParams(String(bodyBytes, Charsets.UTF_8), headers["content-type"])
+              val driveId = (bodyParams["drive"] ?: queryParams["drive"]).orEmpty().trim().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
+              val targetRel = bodyParams["path"] ?: queryParams["path"] ?: "/"
+              val rawName = bodyParams["name"] ?: queryParams["name"] ?: ""
+              val content = bodyParams["content"] ?: ""
+              val mode = (bodyParams["mode"] ?: queryParams["mode"] ?: "save").trim().lowercase(Locale.ROOT)
+              val createOnly = mode == "create"
+              val activeRoot = resolveDriveRoot(driveId)
+              val (code, json) =
+                if (activeRoot == null) {
+                  404 to """{"ok":false,"error":"Drive not mounted."}"""
+                } else if (createOnly || rawName.isNotBlank()) {
+                  val parentDir = resolveSafeForRoot(activeRoot, targetRel)
+                  StorageOperations.writeTextFile(
+                    rootDir = activeRoot,
+                    parentDir = parentDir,
+                    fileName = rawName,
+                    content = content,
+                    createOnly = createOnly,
+                  )
+                } else {
+                  val targetFile = resolveSafeForRoot(activeRoot, targetRel)
+                  val parentDir = targetFile?.parentFile
+                  val fileName = targetFile?.name.orEmpty()
+                  if (targetFile == null || parentDir == null || fileName.isBlank()) {
+                    403 to """{"ok":false,"error":"Path outside allowed root directory."}"""
+                  } else if (targetFile.isDirectory) {
+                    400 to """{"ok":false,"error":"Target path is a folder, not a file."}"""
+                  } else {
+                    StorageOperations.writeTextFile(
+                      rootDir = activeRoot,
+                      parentDir = parentDir,
+                      fileName = fileName,
+                      content = content,
+                      createOnly = false,
+                    )
+                  }
+                }
+              val statusText = if (code in 200..299) "OK" else "Error"
+              val sent = sendUtf8Response(out, code, statusText, "application/json; charset=utf-8", json)
+              finishMetric(code, sent)
+            }
+          }
           method == "POST" && path == "/api/upload" -> {
             val driveId = queryParams["drive"]?.trim().orEmpty().ifBlank { StorageVolumeRegistry.INTERNAL_ID }
             val targetRel = queryParams["path"] ?: "/"
@@ -2091,6 +2163,7 @@ class FileServerEngine(
         path == "/api/batch-delete" ||
         path == "/api/mkdir" ||
         path == "/api/rename" ||
+        path == "/api/text" ||
         path == "/api/move" ||
         path == "/api/copy" ||
         path == "/api/trash" ||

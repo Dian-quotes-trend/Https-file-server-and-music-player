@@ -180,10 +180,26 @@ import com.example.lanfilebox.cloud.ProStatusSnapshot
 import com.example.ui.AccentColorPickerDialog
 import com.example.ui.AccentColorSettingsCard
 import com.example.ui.AdminConsoleDialog
+import com.example.lanfilebox.AppUpdateCheckState
+import com.example.lanfilebox.AppUpdateChecker
+import com.example.lanfilebox.AppUpgradeManager
+import com.example.ui.AppUpgradeBanner
+import com.example.ui.AppUpgradeDetailsDialog
+import com.example.ui.AppUpgradeHealthCard
+import com.example.ui.AvailableAppUpdateBanner
 import com.example.ui.TrialRetentionBanner
 import com.example.ui.theme.LanFileBoxTheme
 import com.example.lanfilebox.FeatureSpotlightCatalog
 import com.example.lanfilebox.SpotlightDestination
+import com.example.lanfilebox.hub.AndroidSettingsCategory
+import com.example.lanfilebox.hub.MobileAppAction
+import com.example.lanfilebox.hub.MobileAppItem
+import com.example.lanfilebox.hub.MobileAppsCatalog
+import com.example.ui.AndroidStyleSettingsScreen
+import com.example.ui.AppsEntryCard
+import com.example.ui.AppsLauncherLayoutCard
+import com.example.ui.MobileAppsLauncherScreen
+import com.example.ui.SettingsQuickLaunchCard
 import java.io.File
 import java.net.URLEncoder
 import kotlinx.coroutines.launch
@@ -812,6 +828,25 @@ fun LanFileBoxScreen(
   var showAccentPicker by remember { mutableStateOf(false) }
   var showAdminConsole by remember { mutableStateOf(false) }
   var showDiagnosticsViewer by remember { mutableStateOf(false) }
+  var showUpgradeDetails by remember { mutableStateOf(false) }
+  var showMobileApps by rememberSaveable { mutableStateOf(false) }
+  var startAppsInEditMode by rememberSaveable { mutableStateOf(false) }
+  var showAndroidSettings by rememberSaveable { mutableStateOf(false) }
+  val appsLauncherPrefs by AppsLauncherPrefsBus.state.collectAsStateWithLifecycle()
+  val appPrefsStore = remember(context) { ServerPreferences(context) }
+  LaunchedEffect(appPrefsStore) {
+    appPrefsStore.syncAppsLauncherPrefsBus()
+  }
+  val orderedLauncherApps = remember(appsLauncherPrefs.orderedAppIds) {
+    MobileAppsCatalog.orderedAllApps(appsLauncherPrefs.orderedAppIds)
+  }
+  var pendingCheckTargetCode by remember { mutableStateOf<Int?>(null) }
+  var pendingCheckTargetSha1 by remember { mutableStateOf<String?>(null) }
+  val upgradeStatus by AppUpgradeManager.status.collectAsStateWithLifecycle()
+  val updateCheckState by AppUpdateChecker.state.collectAsStateWithLifecycle()
+  LaunchedEffect(Unit) {
+    AppUpdateChecker.checkInBackgroundIfDue(context)
+  }
   var settingsFilterQuery by rememberSaveable { mutableStateOf("") }
   val accentHex by AccentColorBus.accentHex.collectAsStateWithLifecycle()
   val proStatusFlow = remember(context) { ProEntitlementManager.observeStatus(context) }
@@ -1021,6 +1056,39 @@ fun LanFileBoxScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
               ) {
+                (updateCheckState as? AppUpdateCheckState.UpdateAvailable)
+                  ?.takeIf { !it.dismissed }
+                  ?.let { available ->
+                    item(key = "app_update_available_banner") {
+                      AvailableAppUpdateBanner(
+                        update = available.update,
+                        onDownload = {
+                          if (!AppUpdateChecker.openDownload(context, available.update)) {
+                            showToastMessage("Unable to open the verified release link.")
+                          }
+                        },
+                        onCheckDetails = {
+                          pendingCheckTargetCode = available.update.versionCode
+                          pendingCheckTargetSha1 = available.update.signingSha1
+                          showUpgradeDetails = true
+                        },
+                        onDismiss = { AppUpdateChecker.dismissUpdate(context, available.update.tagName) },
+                      )
+                    }
+                  }
+                upgradeStatus.activeNotice?.let { upgradeNotice ->
+                  item(key = "app_upgrade_banner") {
+                    AppUpgradeBanner(
+                      notice = upgradeNotice,
+                      onViewDetails = {
+                        pendingCheckTargetCode = null
+                        pendingCheckTargetSha1 = null
+                        showUpgradeDetails = true
+                      },
+                      onDismiss = { AppUpgradeManager.dismissNotice(context) },
+                    )
+                  }
+                }
                 if (trialRetentionPrompt != null) {
                   item(key = "trial_retention_banner") {
                     TrialRetentionBanner(
@@ -1080,6 +1148,16 @@ fun LanFileBoxScreen(
                     onCopyUrl = ::copyUrl,
                     onOpenLocalBrowser = ::openLocalBrowser,
                     onToggleQr = { viewModel.toggleQrCode() },
+                  )
+                }
+                item {
+                  AppsEntryCard(
+                    onClick = { showMobileApps = true },
+                  )
+                }
+                item {
+                  AppsEntryCard(
+                    onClick = { showMobileApps = true },
                   )
                 }
                 if (uiState.runtime.activeTransfers.isNotEmpty()) {
@@ -1920,6 +1998,19 @@ fun LanFileBoxScreen(
                       }
                       SettingsSubTab.ABOUT -> {
                         item {
+                          AppUpgradeHealthCard(
+                            snapshot = upgradeStatus,
+                            updateCheckState = updateCheckState,
+                            onCheckForUpdates = { AppUpdateChecker.checkInBackgroundIfDue(context, force = true) },
+                            onOpenDetails = {
+                              pendingCheckTargetCode = null
+                              pendingCheckTargetSha1 = null
+                              showUpgradeDetails = true
+                            },
+                            onCopySha1 = { sha1 -> copyText("App SHA-1", sha1) },
+                          )
+                        }
+                        item {
                           AboutReleaseCard(
                             onReplayWalkthrough = { viewModel.openWalkthroughReplay() },
                           )
@@ -2036,6 +2127,666 @@ fun LanFileBoxScreen(
         onSendEmail = ::sendBugReportEmail,
         onSendWhatsApp = ::sendBugReportWhatsApp,
       )
+    }
+
+    fun openHubFeatureFromLauncher(featureKey: String, browserUrl: String? = null) {
+      val hubIntent = Intent(context, ServerHubActivity::class.java).apply {
+        putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_FEATURE, featureKey)
+        val safeUrl = com.example.lanfilebox.hub.AppIntentRouter.sanitizeWebUrl(browserUrl)
+        if (safeUrl != null) {
+          putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_BROWSER_URL, safeUrl)
+        }
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+      }
+      runCatching { context.startActivity(hubIntent) }.onFailure {
+        showToastMessage("Unable to open requested feature")
+      }
+    }
+
+    fun launchMobileApp(item: MobileAppItem) {
+      when (val action = item.action) {
+        is MobileAppAction.OpenHubFeature -> {
+          openHubFeatureFromLauncher(action.featureKey, action.browserUrl)
+        }
+        MobileAppAction.OpenMusicPlayer -> {
+          runCatching {
+            context.startActivity(Intent(context, MusicPlayerActivity::class.java))
+          }.onFailure {
+            showToastMessage("Unable to open Music Player")
+          }
+        }
+        MobileAppAction.OpenWebUi -> {
+          val localUrl =
+            if (uiState.runtime.status == ServerStatus.RUNNING) {
+              "${uiState.runtime.urlScheme}://127.0.0.1:${uiState.runtime.port}"
+            } else {
+              uiState.activeDisplayUrl
+            }
+          val safeUrl = com.example.lanfilebox.hub.AppIntentRouter.sanitizeWebUrl(localUrl)
+          if (safeUrl != null) {
+            openHubFeatureFromLauncher(
+              com.example.lanfilebox.hub.AppIntentRouter.FEATURE_BROWSER,
+              safeUrl,
+            )
+          } else {
+            openLocalBrowser(localUrl)
+          }
+        }
+        MobileAppAction.OpenAndroidSettings -> {
+          showAndroidSettings = true
+        }
+      }
+    }
+
+    AnimatedVisibility(
+      visible = showMobileApps,
+      enter = fadeIn(tween(200)),
+      exit = fadeOut(tween(160)),
+    ) {
+      MobileAppsLauncherScreen(
+        serverRunning = uiState.runtime.status == ServerStatus.RUNNING,
+        batteryPercent = uiState.deviceStats.batteryPercent,
+        isCharging = uiState.deviceStats.isCharging,
+        layoutMode = appsLauncherPrefs.layoutMode,
+        orderedApps = orderedLauncherApps,
+        startInEditMode = startAppsInEditMode,
+        onLayoutModeChange = { mode -> appPrefsStore.setAppsLayoutMode(mode) },
+        onOrderChange = { ids -> appPrefsStore.setAppsOrderIds(ids) },
+        onResetLayout = {
+          appPrefsStore.resetAppsLauncherLayout()
+          showToastMessage(context.getString(R.string.apps_layout_reset_toast))
+        },
+        onLaunchApp = ::launchMobileApp,
+        onSearchWeb = { safeSearchUrl ->
+          openHubFeatureFromLauncher(
+            com.example.lanfilebox.hub.AppIntentRouter.FEATURE_BROWSER,
+            safeSearchUrl,
+          )
+        },
+        onClose = {
+          startAppsInEditMode = false
+          showMobileApps = false
+        },
+      )
+    }
+
+    AnimatedVisibility(
+      visible = showAndroidSettings,
+      enter = fadeIn(tween(200)),
+      exit = fadeOut(tween(160)),
+    ) {
+      AndroidStyleSettingsScreen(
+        appVersionLabel = "v${BuildConfig.VERSION_NAME}",
+        serverRunning = uiState.runtime.status == ServerStatus.RUNNING,
+        onClose = { showAndroidSettings = false },
+      ) { category ->
+        when (category) {
+          AndroidSettingsCategory.NETWORK_SERVER -> {
+            item {
+              ServerConfigCard(
+                uiState = uiState,
+                onPortChange = { viewModel.onPortInputChanged(it) },
+                onApplyPort = {
+                  viewModel.applyPort()
+                  if (
+                    uiState.portInput.toIntOrNull() in
+                      ServerPreferences.MIN_PORT..ServerPreferences.MAX_PORT
+                  ) {
+                    showToastMessage("Port updated to ${uiState.portInput}")
+                  }
+                },
+                onSelectBindIp = { ip ->
+                  viewModel.selectBindIp(ip)
+                  showToastMessage("Bind IP set to $ip")
+                },
+                onSelectRoot = { preset ->
+                  viewModel.selectRootPath(preset.path)
+                  showToastMessage("Root set to ${preset.label}")
+                },
+                onToggleWildcardFallback = { enabled ->
+                  viewModel.setAllowWildcardBindFallback(enabled)
+                  showToastMessage(
+                    if (enabled) "Wildcard fallback allowed on boot"
+                    else "Strict interface binding enforced",
+                  )
+                },
+              )
+            }
+            item {
+              TlsSettingsCard(
+                uiState = uiState,
+                onHttpsToggle = { enabled ->
+                  viewModel.setHttpsEnabled(enabled) { msg -> showToastMessage(msg) }
+                },
+                onHttpsPortChange = viewModel::onHttpsPortInputChanged,
+                onApplyHttpsPort = {
+                  viewModel.applyHttpsPort { msg -> showToastMessage(msg) }
+                },
+                onSelectMode = { mode ->
+                  viewModel.setTlsMode(mode) { msg -> showToastMessage(msg) }
+                },
+                onSelectValidityDays = { days ->
+                  viewModel.setTlsValidityDays(days) { msg -> showToastMessage(msg) }
+                },
+                onRegenerateAutoCert = {
+                  viewModel.regenerateAutoCertificate { msg -> showToastMessage(msg) }
+                },
+                onClearAutoCert = {
+                  viewModel.clearAutoCertificate { msg -> showToastMessage(msg) }
+                },
+                onImportCertUri = { uri ->
+                  viewModel.importCustomCertificate(uri) { msg -> showToastMessage(msg) }
+                },
+                onImportKeyUri = { uri ->
+                  viewModel.importCustomPrivateKey(uri) { msg -> showToastMessage(msg) }
+                },
+                onClearCustomCerts = {
+                  viewModel.clearCustomCertificates { msg -> showToastMessage(msg) }
+                },
+                onRestartServer = {
+                  viewModel.restartServer()
+                  showToastMessage("Restarting server with updated TLS settings…")
+                },
+              )
+            }
+            item {
+              TrustedWifiCard(
+                uiState = uiState,
+                onToggleAutoStart = { enabled ->
+                  viewModel.setTrustedWifiAutoEnabled(enabled)
+                  showToastMessage(
+                    if (enabled) "Trusted Wi-Fi auto-start enabled"
+                    else "Trusted Wi-Fi auto-start disabled"
+                  )
+                },
+                onToggleAutoStop = { enabled ->
+                  viewModel.setAutoStopOnUntrustedWifi(enabled)
+                },
+                onAddSsid = { ssid ->
+                  val (_, msg) = viewModel.addTrustedWifiSsid(ssid)
+                  showToastMessage(msg)
+                },
+                onAddCurrentWifi = {
+                  showToastMessage(viewModel.addCurrentWifiToTrusted())
+                },
+                onRemoveSsid = { ssid ->
+                  viewModel.removeTrustedWifiSsid(ssid)
+                  showToastMessage("Removed '$ssid' from trusted networks")
+                },
+                onAddBackupRule = { label, src, dst ->
+                  val (rule, msg) = viewModel.addWifiBackupRule(label, src, dst)
+                  if (rule != null) showToastMessage(msg)
+                  (rule != null) to msg
+                },
+                onToggleBackupRule = { ruleId, enabled ->
+                  viewModel.toggleWifiBackupRule(ruleId, enabled)
+                },
+                onRemoveBackupRule = { ruleId ->
+                  viewModel.removeWifiBackupRule(ruleId)
+                  showToastMessage("Backup rule removed")
+                },
+                onSyncBackupsNow = {
+                  viewModel.runWifiBackupSyncNow()
+                  showToastMessage("Syncing backup folders…")
+                },
+              )
+            }
+            item {
+              BackupRestoreCard(
+                onBeforeWhatsAppRestore = { resolvedWaVm.stopEngine() },
+                onRestoreComplete = { result ->
+                  viewModel.refreshEnvironment()
+                  if (result.summary.authFileCount > 0 || result.summary.storeFileCount > 0) {
+                    resolvedWaVm.refreshRuntimeInfo()
+                  }
+                },
+                onToast = { msg -> showToastMessage(msg) },
+              )
+            }
+          }
+          AndroidSettingsCategory.CONNECTED_DEVICES -> {
+            item {
+              StorageDrivesStatusCard(
+                volumes = uiState.storageVolumes,
+                onRefresh = {
+                  viewModel.refreshStorageVolumes()
+                  showToastMessage("Storage drives refreshed")
+                },
+                allFilesGranted = uiState.storagePermissionGranted,
+                activeRootDir = File(uiState.settings.rootPath),
+                onGrantAllFilesAccess = { requestStorageAccess() },
+                onGrantSafDrive = ::openSafDrivePicker,
+                onRevokeSafDrive = { vol ->
+                  SafDriveManager.revokeGrant(context, vol.id)
+                  viewModel.refreshStorageVolumes()
+                  showToastMessage(context.getString(R.string.saf_revoke_success_format, vol.label))
+                },
+              )
+            }
+            item {
+              val shareCandidates = remember(uiState.settings.rootPath) {
+                viewModel.listShareBrowseCandidates()
+              }
+              GuestModeAndSharesCard(
+                uiState = uiState,
+                baseUrl = uiState.activeDisplayUrl,
+                browseCandidates = shareCandidates,
+                onTogglePublicGuestReadOnly = { enabled ->
+                  viewModel.setPublicGuestReadOnly(enabled)
+                  showToastMessage(
+                    if (enabled) "Public read-only guest access enabled"
+                    else "Public guest access disabled"
+                  )
+                },
+                onToggleGuestPinMode = { enabled ->
+                  if (!viewModel.setGuestModeEnabled(enabled)) {
+                    showToastMessage("Save a 4–12 character Guest PIN first.")
+                  } else {
+                    showToastMessage(
+                      if (enabled) "Read-only Guest PIN enabled"
+                      else "Read-only Guest PIN disabled"
+                    )
+                  }
+                },
+                onSaveGuestPin = { pin ->
+                  val (_, msg) = viewModel.saveGuestPinCode(pin)
+                  showToastMessage(msg)
+                },
+                onClearGuestPin = {
+                  viewModel.clearGuestPinCode()
+                  showToastMessage("Guest PIN cleared")
+                },
+                onCreateShare = { relPath, isDir, ttlMinutes, maxUses ->
+                  val (entry, msg) = viewModel.createShareLink(relPath, isDir, ttlMinutes, maxUses)
+                  if (entry != null) {
+                    val fullUrl = "${uiState.activeDisplayUrl.trimEnd('/')}/s/${entry.token}"
+                    copyUrl(fullUrl)
+                  } else {
+                    showToastMessage(msg)
+                  }
+                },
+                onRevokeShare = { token ->
+                  viewModel.revokeShareLink(token)
+                  showToastMessage("Share link revoked")
+                },
+                onClearInactiveShares = {
+                  val count = viewModel.clearInactiveShares()
+                  showToastMessage("Cleared $count inactive share link(s)")
+                },
+                onCopyShareUrl = ::copyUrl,
+              )
+            }
+            item {
+              HostBluetoothCard(
+                bt = uiState.hostBluetooth,
+                onRequestBtPermissions = ::requestBtPermissions,
+                onEnableBt = { viewModel.enableBluetooth() },
+                onToggleScan = { start -> viewModel.toggleBluetoothScan(start) },
+                onConnectDevice = { addr -> viewModel.connectBluetoothDevice(addr) },
+                onOpenBtSettings = { viewModel.openBluetoothSettings() },
+              )
+            }
+          }
+          AndroidSettingsCategory.AUDIO_SOUND -> {
+            item {
+              AudioFeedbackSettingsCard(
+                onShowMessage = ::showToastMessage,
+              )
+            }
+            item {
+              val musicAllowed = proStatus.hasFeature(ProFeature.MUSIC_PLAYER)
+              val promptMusicPro: () -> Unit = {
+                highlightedProFeature = ProFeature.MUSIC_PLAYER
+                showProUpgrade = true
+              }
+              HostAudioPlayerCard(
+                audio = uiState.hostAudio,
+                onPlayToggle = { if (musicAllowed) viewModel.playOrToggleAudio() else promptMusicPro() },
+                onPrev = { if (musicAllowed) viewModel.prevAudio() else promptMusicPro() },
+                onBack15 = { if (musicAllowed) viewModel.backAudio15s() else promptMusicPro() },
+                onForward15 = { if (musicAllowed) viewModel.forwardAudio15s() else promptMusicPro() },
+                onNext = { if (musicAllowed) viewModel.nextAudio() else promptMusicPro() },
+                onStop = { viewModel.stopAudio() },
+                onToggleShuffle = { if (musicAllowed) viewModel.toggleShuffle() else promptMusicPro() },
+                onCycleRepeat = { if (musicAllowed) viewModel.cycleRepeat() else promptMusicPro() },
+              )
+            }
+          }
+          AndroidSettingsCategory.DISPLAY_THEME -> {
+            item {
+              AppsLauncherLayoutCard(
+                currentMode = appsLauncherPrefs.layoutMode,
+                onSelectMode = { mode -> appPrefsStore.setAppsLayoutMode(mode) },
+                onOpenArrangeMode = {
+                  startAppsInEditMode = true
+                  showAndroidSettings = false
+                  showMobileApps = true
+                },
+                onResetDefaults = {
+                  appPrefsStore.resetAppsLauncherLayout()
+                  showToastMessage(context.getString(R.string.apps_layout_reset_toast))
+                },
+              )
+            }
+            item {
+              AccentColorSettingsCard(
+                currentAccentHex = accentHex,
+                onOpenPicker = { showAccentPicker = true },
+                onQuickSelect = { hex ->
+                  ServerPreferences(context).setAccentColorHex(hex)
+                  showToastMessage("Accent color synced to Android app & Web UI")
+                },
+                onReset = {
+                  ServerPreferences(context).setAccentColorHex(null)
+                  showToastMessage("Accent reset to default")
+                },
+              )
+            }
+            item {
+              FloatingHubAndDialerCard(
+                onOpenOverlaySettings = { FsiScheduler.openOverlaySettings(context) },
+                onOpenAccessibilitySettings = ::openAccessibilitySettings,
+                onShowMessage = ::showToastMessage,
+              )
+            }
+          }
+          AndroidSettingsCategory.APPS_SHORTCUTS -> {
+            item {
+              AppsLauncherLayoutCard(
+                currentMode = appsLauncherPrefs.layoutMode,
+                onSelectMode = { mode -> appPrefsStore.setAppsLayoutMode(mode) },
+                onOpenArrangeMode = {
+                  startAppsInEditMode = true
+                  showAndroidSettings = false
+                  showMobileApps = true
+                },
+                onResetDefaults = {
+                  appPrefsStore.resetAppsLauncherLayout()
+                  showToastMessage(context.getString(R.string.apps_layout_reset_toast))
+                },
+              )
+            }
+            item {
+              SettingsQuickLaunchCard(
+                onOpenApp = ::launchMobileApp,
+                onOpenLauncher = {
+                  startAppsInEditMode = false
+                  showAndroidSettings = false
+                  showMobileApps = true
+                },
+              )
+            }
+            item {
+              val firebaseDiag = remember(uiState.settings.geminiEnabled, uiState.runtime.status) {
+                getFirebaseInitDiagnostic(context)
+              }
+              OptionalGeminiAssistantCard(
+                geminiEnabled = uiState.settings.geminiEnabled,
+                onToggleGemini = { enabled ->
+                  if (enabled && !proStatus.hasFeature(ProFeature.GEMINI_ASSISTANT)) {
+                    highlightedProFeature = ProFeature.GEMINI_ASSISTANT
+                    showProUpgrade = true
+                    showToastMessage("Gemini AI Assistant requires LAN FileBox Pro")
+                  } else {
+                    viewModel.setGeminiEnabled(enabled)
+                    showToastMessage(
+                      if (enabled) "Gemini AI Assistant enabled (Chat & Actions visible)"
+                      else "Gemini AI Assistant disabled (100% local mode)"
+                    )
+                  }
+                },
+                firebaseDiag = firebaseDiag,
+              )
+            }
+          }
+          AndroidSettingsCategory.SECURITY_PRIVACY -> {
+            item {
+              androidx.compose.material3.ElevatedCard(
+                onClick = { showPrivacyCenter = true },
+                modifier = Modifier.fillMaxWidth().testTag("android_settings_privacy_center_card"),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.elevatedCardColors(
+                  containerColor = MaterialTheme.colorScheme.surface,
+                ),
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(16.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                      text = "Privacy & Permissions Center",
+                      style = MaterialTheme.typography.titleMedium,
+                      fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                      text = "Review permissions, active LAN sessions, capability switches & audit log",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                  Icon(
+                    imageVector = Icons.Outlined.Security,
+                    contentDescription = stringResource(R.string.android_settings_open_privacy_center),
+                    tint = MaterialTheme.colorScheme.primary,
+                  )
+                }
+              }
+            }
+            item {
+              LanSecurityAndBatteryCard(
+                uiState = uiState,
+                onPinLockToggle = { enabled ->
+                  if (!viewModel.setPinLockEnabled(enabled)) {
+                    showToastMessage("Enter a 4–12 character PIN and tap Save PIN first.")
+                  } else {
+                    showToastMessage(
+                      if (enabled) "LAN PIN lock enabled" else "LAN PIN lock disabled"
+                    )
+                  }
+                },
+                onSavePin = { pin ->
+                  val (_, msg) = viewModel.savePinCode(pin)
+                  showToastMessage(msg)
+                },
+                onClearPin = {
+                  viewModel.clearPinCode()
+                  showToastMessage("Saved PIN cleared; LAN access unlocked")
+                },
+                onSelectBatteryThreshold = { pct ->
+                  viewModel.setLowBatteryThreshold(pct)
+                  showToastMessage(
+                    if (pct == 0) "Low-battery auto-stop turned off"
+                    else "Low-battery safeguard set to $pct%"
+                  )
+                },
+                onSelectBatteryAction = { action ->
+                  viewModel.setLowBatteryAction(action)
+                },
+                onToggleBiometricUnlock = { enabled ->
+                  viewModel.setBiometricUnlockEnabled(enabled)
+                  showToastMessage(
+                    if (enabled) "Biometric Hub unlock enabled"
+                    else "Biometric Hub unlock disabled"
+                  )
+                },
+                blockedClientIps = uiState.blockedClientIps,
+                onBlockIp = { rawIp -> viewModel.blockClientIp(rawIp) },
+                onUnblockIp = { rawIp -> viewModel.unblockClientIp(rawIp) },
+                onToast = ::showToastMessage,
+                rememberedDeviceCount = trustedDevices.count { !it.isLoopback },
+                onManageTrustedDevices = { showTrustedDevicesDialog = true },
+              )
+            }
+            item {
+              UsageDiagnosticsConsentCard(
+                snapshot = uiState.telemetry,
+                isSyncing = uiState.isTelemetrySyncing,
+                onToggleOptIn = { viewModel.setTelemetryOptIn(it) },
+                onSyncNow = { viewModel.syncTelemetryNow() },
+                onResetId = {
+                  viewModel.resetTelemetryInstallId()
+                  showToastMessage("Generated a new anonymous install ID.")
+                },
+                onOpenBugReport = { includeCrash ->
+                  viewModel.openBugReport(includeCrash)
+                },
+              )
+            }
+          }
+          AndroidSettingsCategory.SYSTEM_POWER -> {
+            item {
+              ReliabilityTogglesCard(
+                uiState = uiState,
+                onBootToggle = { viewModel.setStartOnBoot(it) },
+                onAnnounceServerAddressToggle = { viewModel.setAnnounceServerAddress(it) },
+                onHubPrimaryLaunchToggle = { enabled ->
+                  viewModel.setHubPrimaryLaunch(enabled)
+                  showToastMessage(
+                    if (enabled) "Server Hub set as primary launch screen"
+                    else "Main console set as primary launch screen"
+                  )
+                },
+                onWakeLockToggle = { viewModel.setKeepCpuAwake(it) },
+                onWifiLockToggle = { viewModel.setKeepWifiHighPerf(it) },
+                onScreenAwakeToggle = { viewModel.setKeepScreenAwake(it) },
+                onShakeToOpenToggle = { viewModel.setShakeToOpenHub(it) },
+                onShakeSensitivityChange = { value ->
+                  viewModel.setShakeSensitivity(value)
+                  showToastMessage("Shake sensitivity set to $value%")
+                },
+                onWakeHubOnScreenOnToggle = { viewModel.setWakeHubOnScreenOn(it) },
+                onTestHubLaunch = {
+                  val outcome = FsiScheduler.testTriggerHub(context)
+                  showToastMessage(outcome)
+                },
+                onRequestNotifications = ::requestNotificationAccess,
+                onOpenOverlaySettings = { FsiScheduler.openOverlaySettings(context) },
+                onOpenFullScreenIntentSettings = { FsiScheduler.openFullScreenIntentSettings(context) },
+                onOpenExactAlarmSettings = { FsiScheduler.openExactAlarmSettings(context) },
+                onOpenBatterySettings = ::openBatteryOptimizationSettings,
+              )
+            }
+            item {
+              BootDiagnosticsCard(
+                uiState = uiState,
+                onOpenBatterySettings = ::openBatteryOptimizationSettings,
+                onRequestStorage = ::requestStorageAccess,
+              )
+            }
+            item {
+              PermissionsAndBatteryCard(
+                uiState = uiState,
+                onRequestStorage = ::requestStorageAccess,
+                onRequestNotifications = ::requestNotificationAccess,
+                onRequestCamera = ::requestCameraAccess,
+                onOpenBatterySettings = ::openBatteryOptimizationSettings,
+                onOpenDndSettings = ::openDndPolicySettings,
+                onOpenNotificationListenerSettings = ::openNotificationListenerSettings,
+                onRequestSms = ::requestSmsPermissions,
+                onRequestLocation = ::requestLocationPermissions,
+                onOpenWriteSettings = ::openWriteSettings,
+                onOpenAccessibilitySettings = ::openAccessibilitySettings,
+                onOpenOverlaySettings = { FsiScheduler.openOverlaySettings(context) },
+                onOpenFullScreenIntentSettings = { FsiScheduler.openFullScreenIntentSettings(context) },
+                onOpenExactAlarmSettings = { FsiScheduler.openExactAlarmSettings(context) },
+              )
+            }
+          }
+          AndroidSettingsCategory.ACCOUNT_PRO -> {
+            item {
+              SettingsCloudAccountCard(
+                onSettingsRestored = { viewModel.refreshEnvironment() },
+                onOpenBugReport = {
+                  viewModel.openBugReport(uiState.telemetry.hasPendingCrash)
+                },
+                onOpenProPlans = {
+                  highlightedProFeature = null
+                  showProUpgrade = true
+                },
+                onToast = ::showToastMessage,
+              )
+            }
+            if (proStatus.isAdmin) {
+              item {
+                OutlinedCard(
+                  shape = RoundedCornerShape(18.dp),
+                  colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surface),
+                  border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                  modifier = Modifier.fillMaxWidth().testTag("android_settings_admin_card"),
+                ) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.AdminPanelSettings,
+                      contentDescription = "Admin console",
+                      tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = "Admin Console",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                      )
+                      Text(
+                        text = "Active devices, plans & Mobile Money proofs",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      )
+                    }
+                    Button(
+                      onClick = { showAdminConsole = true },
+                      modifier = Modifier.heightIn(min = 48.dp).testTag("android_settings_open_admin_btn"),
+                    ) {
+                      Text("Open")
+                    }
+                  }
+                }
+              }
+            }
+          }
+          AndroidSettingsCategory.ABOUT_UPDATES -> {
+            item {
+              AppUpgradeHealthCard(
+                snapshot = upgradeStatus,
+                updateCheckState = updateCheckState,
+                onCheckForUpdates = { AppUpdateChecker.checkInBackgroundIfDue(context, force = true) },
+                onOpenDetails = {
+                  pendingCheckTargetCode = null
+                  pendingCheckTargetSha1 = null
+                  showUpgradeDetails = true
+                },
+                onCopySha1 = { sha1 -> copyText("App SHA-1", sha1) },
+              )
+            }
+            item {
+              AboutReleaseCard(
+                onReplayWalkthrough = {
+                  showAndroidSettings = false
+                  viewModel.openWalkthroughReplay()
+                },
+              )
+            }
+            item {
+              DeveloperContactCard(
+                onOpenUrl = ::openExternalUrl,
+                onCopyText = ::copyText,
+              )
+            }
+            item {
+              SetupInstructionsCard(
+                expanded = uiState.showSetupGuide,
+                activeUrl = uiState.activeDisplayUrl,
+                onToggle = { viewModel.toggleSetupGuide() },
+              )
+            }
+          }
+        }
+      }
     }
 
     if (uiState.showLaunchSplash) {
@@ -2201,6 +2952,21 @@ fun LanFileBoxScreen(
         onCopyDiagnostics = { summary -> copyText("Redacted Diagnostics", summary) },
         onOpenBugReport = { includeCrash -> viewModel.openBugReport(includeCrash) },
         onDismiss = { showDiagnosticsViewer = false },
+      )
+    }
+
+    if (showUpgradeDetails) {
+      AppUpgradeDetailsDialog(
+        snapshot = upgradeStatus,
+        initialTargetCode = pendingCheckTargetCode,
+        initialTargetSha1 = pendingCheckTargetSha1,
+        onCopyText = ::copyText,
+        onOpenAppInfo = { AppUpgradeManager.openAppInfoSettings(context) },
+        onDismiss = {
+          showUpgradeDetails = false
+          pendingCheckTargetCode = null
+          pendingCheckTargetSha1 = null
+        },
       )
     }
   }
