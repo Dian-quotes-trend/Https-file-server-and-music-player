@@ -39,7 +39,7 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ inputs.run_id }}
 
-      - name: Validate APK and identify build commit
+      - name: Validate APK and identify build metadata
         id: metadata
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -52,36 +52,72 @@ jobs:
             find downloaded-apk -maxdepth 3 -type f -print
             exit 1
           fi
+
           RUN_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}")
           HEAD_SHA=$(printf '%s' "$RUN_JSON" | jq -r '.head_sha')
           CONCLUSION=$(printf '%s' "$RUN_JSON" | jq -r '.conclusion')
+          BUILD_DATE=$(printf '%s' "$RUN_JSON" | jq -r '.created_at')
           if [ "$CONCLUSION" != "success" ] || ! [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Selected workflow run is not successful or has no valid commit SHA."
             exit 1
           fi
+
+          AAPT=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -type f -name aapt 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$AAPT" ]; then
+            echo "::error::Android aapt was not found; cannot verify the APK version metadata."
+            exit 1
+          fi
+          BADGING=$("$AAPT" dump badging "$APK")
+          VERSION_NAME=$(printf '%s\n' "$BADGING" | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p" | head -n 1)
+          VERSION_CODE=$(printf '%s\n' "$BADGING" | sed -n "s/^package:.*versionCode='\([^']*\)'.*/\1/p" | head -n 1)
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "::error::Could not read versionName/versionCode from APK manifest."
+            exit 1
+          fi
+
+          RELEASE_DATE=$(date -u -d "$BUILD_DATE" '+%Y-%m-%d %H:%M UTC')
           echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "build_date=$RELEASE_DATE" >> "$GITHUB_OUTPUT"
           echo "apk_sha256=$(sha256sum "$APK" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
           echo "apk_size=$(stat -c%s "$APK")" >> "$GITHUB_OUTPUT"
-          echo "APK validated: $(stat -c%s "$APK") bytes"
+          echo "APK validated: version $VERSION_NAME (code $VERSION_CODE), $RELEASE_DATE"
 
       - name: Create or update GitHub Release and upload APK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           HEAD_SHA: ${{ steps.metadata.outputs.head_sha }}
+          VERSION_NAME: ${{ steps.metadata.outputs.version_name }}
+          VERSION_CODE: ${{ steps.metadata.outputs.version_code }}
+          BUILD_DATE: ${{ steps.metadata.outputs.build_date }}
           APK_SHA256: ${{ steps.metadata.outputs.apk_sha256 }}
           APK_SIZE: ${{ steps.metadata.outputs.apk_size }}
         run: |
           set -euo pipefail
-          TITLE="LAN FileBox Android APK"
+          TITLE="LAN FileBox v$VERSION_NAME Android APK"
+          RELEASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/tag/$RELEASE_TAG"
           NOTES=$(cat <<EOF
-          Signed LAN FileBox Android APK built from commit `$HEAD_SHA`.
+          ## LAN FileBox v$VERSION_NAME
 
-          - File: `LAN-FileBox.apk`
-          - Size: $APK_SIZE bytes
-          - SHA-256: `$APK_SHA256`
+          **Android application release**
 
-          Install on a compatible Android device. Android may require allowing installation from the app used to open the downloaded APK.
+          - **App version:** $VERSION_NAME
+          - **Version code:** $VERSION_CODE
+          - **Build date:** $BUILD_DATE
+          - **Availability:** Public GitHub Release download (while this release remains published and the repository is public).
+          - **Release status:** Published APK asset; download link is available in the Assets section below.
+          - **APK file:** `LAN-FileBox.apk`
+          - **APK size:** $APK_SIZE bytes
+          - **SHA-256:** `$APK_SHA256`
+          - **Source commit:** `$HEAD_SHA`
+
+          ### Installation
+          Download `LAN-FileBox.apk` from **Assets** below and install it on a compatible Android device. Android may ask you to allow installation from the app used to open the downloaded APK. Availability of individual app features may depend on device compatibility, permissions, and local network/configuration.
+
+          ### Update information
+          This release contains the APK from the successful build run selected by the publishing workflow. Check this Releases page for newer versions. Installing an update over an existing installation depends on Android package-signing compatibility.
           EOF
           )
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
@@ -90,4 +126,4 @@ jobs:
             gh release create "$RELEASE_TAG" --target "$HEAD_SHA" --title "$TITLE" --notes "$NOTES"
           fi
           gh release upload "$RELEASE_TAG" downloaded-apk/app-release.apk#LAN-FileBox.apk --clobber
-          echo "Published release: https://github.com/${GITHUB_REPOSITORY}/releases/tag/$RELEASE_TAG"
+          echo "Published release: $RELEASE_URL"
