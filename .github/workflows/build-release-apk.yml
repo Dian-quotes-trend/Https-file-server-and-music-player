@@ -67,6 +67,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends binutils file unzip jq
 
+      - name: Restore app/google-services.json from my assets
+        run: |
+          SRC="my assets/firebase-android-config.txt"
+          DEST="app/google-services.json"
+          if [ ! -s "$SRC" ]; then
+            echo "::error::Missing or empty Firebase config text file at '$SRC'."
+            exit 1
+          fi
+          mkdir -p "$(dirname "$DEST")"
+          cp -f "$SRC" "$DEST"
+          if ! jq -e '.project_info.project_id and (.client | length > 0) and (.client[0].client_info.mobilesdk_app_id | length > 0) and (.client[0].api_key[0].current_key | length > 0)' "$DEST" >/dev/null; then
+            echo "::error::$DEST copied from $SRC is not valid google-services.json."
+            exit 1
+          fi
+          echo "Restored $DEST from $SRC ($(stat -c%s "$DEST") bytes, project_id=$(jq -r '.project_info.project_id' "$DEST"))"
+
       - name: Fetch & verify packaged arm64-v8a WhatsApp runtime from GitHub Releases
         id: runtime
         env:

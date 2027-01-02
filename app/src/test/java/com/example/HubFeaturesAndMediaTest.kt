@@ -132,10 +132,11 @@ class HubFeaturesAndMediaTest {
     val scriptBlocks = Regex("<script>([\\s\\S]*?)</script>").findAll(html).map { it.groupValues[1] }.toList()
     assertTrue(scriptBlocks.isNotEmpty())
     scriptBlocks.forEach { script ->
-      assertFalse("Must not use const in ES5 script", Regex("\\bconst\\b").containsMatchIn(script))
-      assertFalse("Must not use let in ES5 script", Regex("\\blet\\b").containsMatchIn(script))
-      assertFalse("Must not use arrow functions in ES5 script", script.contains("=>"))
-      assertFalse("Must not use fetch() in ES5 script", script.contains("fetch("))
+      val codeOnly = stripJsStringLiterals(script)
+      assertFalse("Must not use const in ES5 script", Regex("\\bconst\\b").containsMatchIn(codeOnly))
+      assertFalse("Must not use let in ES5 script", Regex("\\blet\\b").containsMatchIn(codeOnly))
+      assertFalse("Must not use arrow functions in ES5 script", codeOnly.contains("=>"))
+      assertFalse("Must not use fetch() in ES5 script", codeOnly.contains("fetch("))
     }
 
     // With PIN lock enabled, /whatsapp serves HTTP 401 + PIN gate HTML that preserves path + query + hash
@@ -283,4 +284,39 @@ class MusicPlayerActivityUiTest {
     composeTestRule.onNodeWithTag("music_sleep_chip_15").performClick()
     composeTestRule.waitForIdle()
   }
+}
+
+private fun stripJsStringLiterals(source: String): String {
+  val out = StringBuilder(source.length)
+  var i = 0
+  val n = source.length
+  while (i < n) {
+    val ch = source[i]
+    if (ch == '"' || ch == '\'') {
+      val quote = ch
+      out.append(quote).append(quote)
+      i++
+      while (i < n) {
+        val c = source[i]
+        if (c == '\\') {
+          i += 2
+          continue
+        }
+        if (c == quote) {
+          i++
+          break
+        }
+        if (c == '\n') {
+          out.append('\n')
+          i++
+          break
+        }
+        i++
+      }
+      continue
+    }
+    out.append(ch)
+    i++
+  }
+  return out.toString()
 }

@@ -263,12 +263,12 @@ class MonetizationAndAccentTest {
     )
 
     val devices = listOf(
-      AdminDeviceMetricDoc(id = "d1", installId = "d1", countryName = "Uganda", opensLast7Days = 10, serverStarts = 3, signedIn = true, linkedUserId = "u1", linkedEmail = "alice@ug.com", planTier = "monthly"),
-      AdminDeviceMetricDoc(id = "d2", installId = "d2", countryName = "Uganda", opensLast7Days = 5, serverStarts = 2, signedIn = true, linkedUserId = "u2", linkedEmail = "bob@ug.com", planTier = "trial"),
-      AdminDeviceMetricDoc(id = "d3", installId = "d3", countryName = "Kenya", opensLast7Days = 0, serverStarts = 1, signedIn = true, linkedUserId = "u3", linkedEmail = "carol@ug.com", planTier = "trial"),
-      AdminDeviceMetricDoc(id = "d4", installId = "d4", countryName = "Uganda", opensLast7Days = 12, serverStarts = 4, signedIn = true, linkedUserId = "u4", linkedEmail = "dan@ug.com", planTier = "lifetime"),
-      AdminDeviceMetricDoc(id = "d5", installId = "d5", countryName = "Uganda", opensLast7Days = 2, serverStarts = 0, signedIn = true, linkedUserId = "u5", linkedEmail = "eve@ug.com", planTier = "free"),
-      AdminDeviceMetricDoc(id = "d6", installId = "d6", countryName = "Uganda", opensLast7Days = 1, serverStarts = 0, signedIn = false, linkedUserId = null, planTier = "free"),
+      AdminDeviceMetricDoc(id = "d1", installId = "d1", deviceManufacturer = "samsung", deviceModel = "SM-A546E", deviceName = "Samsung SM-A546E", countryName = "Uganda", opensLast7Days = 10, serverStarts = 3, signedIn = true, linkedUserId = "u1", linkedEmail = "alice@ug.com", planTier = "monthly"),
+      AdminDeviceMetricDoc(id = "d2", installId = "d2", deviceManufacturer = "TECNO", deviceModel = "TECNO KJ5", deviceName = "TECNO KJ5", countryName = "Uganda", opensLast7Days = 5, serverStarts = 2, signedIn = true, linkedUserId = "u2", linkedEmail = "bob@ug.com", planTier = "trial"),
+      AdminDeviceMetricDoc(id = "d3", installId = "d3", deviceManufacturer = "Infinix", deviceModel = "X6833B", deviceName = "Infinix X6833B", countryName = "Kenya", opensLast7Days = 0, serverStarts = 1, signedIn = true, linkedUserId = "u3", linkedEmail = "carol@ug.com", planTier = "trial"),
+      AdminDeviceMetricDoc(id = "d4", installId = "d4", deviceManufacturer = "samsung", deviceModel = "SM-S928B", deviceName = "Samsung SM-S928B", countryName = "Uganda", opensLast7Days = 12, serverStarts = 4, signedIn = true, linkedUserId = "u4", linkedEmail = "dan@ug.com", planTier = "lifetime"),
+      AdminDeviceMetricDoc(id = "d5", installId = "d5", deviceManufacturer = "Xiaomi", deviceModel = "23129RAA4G", deviceName = "Xiaomi 23129RAA4G", countryName = "Uganda", opensLast7Days = 2, serverStarts = 0, signedIn = true, linkedUserId = "u5", linkedEmail = "eve@ug.com", planTier = "free"),
+      AdminDeviceMetricDoc(id = "d6", installId = "d6", deviceManufacturer = "Google", deviceModel = "Pixel 8", deviceName = "Google Pixel 8", countryName = "Uganda", opensLast7Days = 1, serverStarts = 0, signedIn = false, linkedUserId = null, planTier = "free"),
     )
 
     val entitlements = listOf(
