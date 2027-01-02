@@ -10,7 +10,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class MobileAppsCatalogTest {
 
   @Test
@@ -33,6 +38,12 @@ class MobileAppsCatalogTest {
     assertEquals("Core app IDs must be unique", actualIds.size, actualIds.toSet().size)
     assertEquals(expectedIds, actualIds.toSet())
     assertTrue(MobileAppsCatalog.coreApps.all { it.category == MobileAppCategory.CORE })
+
+    val byId = MobileAppsCatalog.coreApps.associateBy { it.id }
+    val messagesAction = byId["messages"]?.action as? MobileAppAction.OpenHubFeature
+    assertEquals(AppIntentRouter.FEATURE_MESSAGES, messagesAction?.featureKey)
+    val touchAction = byId["touch"]?.action as? MobileAppAction.OpenHubFeature
+    assertEquals(AppIntentRouter.FEATURE_TOUCH, touchAction?.featureKey)
   }
 
   @Test
@@ -188,6 +199,54 @@ class MobileAppsCatalogTest {
     val matches = MobileAppsCatalog.filterSettingsCategories("3x3")
     assertTrue(matches.contains(AndroidSettingsCategory.DISPLAY_THEME))
     assertTrue(matches.contains(AndroidSettingsCategory.APPS_SHORTCUTS))
+  }
+
+  @Test
+  fun customWebApps_validateHttpsEncodeDecodeAndMergeOrder() {
+    val custom = MobileAppsCatalog.buildCustomWebApp(
+      id = "custom_1",
+      label = "My NAS",
+      url = "nas.local:8443/home",
+      colorStart = 0xFF10B981,
+      colorEnd = 0xFF059669,
+    )
+    assertNotNull(custom)
+    assertTrue(custom!!.isCustom)
+    assertEquals(com.example.lanfilebox.hub.MobileAppIconKey.CUSTOM_WEB, custom.iconKey)
+    val customAction = custom.action as MobileAppAction.OpenHubFeature
+    assertEquals("https://nas.local:8443/home", customAction.browserUrl)
+
+    // Unsafe schemes must be rejected
+    assertEquals(null, MobileAppsCatalog.buildCustomWebApp("bad_1", "Bad", "http://insecure.local"))
+    assertEquals(null, MobileAppsCatalog.buildCustomWebApp("bad_2", "BadJS", "javascript:alert(1)"))
+
+    val encoded = MobileAppsCatalog.encodeCustomWebAppsJson(listOf(custom))
+    val decoded = MobileAppsCatalog.decodeCustomWebAppsJson(encoded)
+    assertEquals(1, decoded.size)
+    assertEquals("custom_1", decoded.first().id)
+    assertEquals("My NAS", decoded.first().label)
+    assertTrue(decoded.first().isCustom)
+
+    val ordered = MobileAppsCatalog.orderedAllApps(listOf("custom_1", "files"), decoded)
+    assertEquals("custom_1", ordered.first().id)
+    assertEquals("files", ordered[1].id)
+    assertEquals(29, ordered.size)
+  }
+
+  @Test
+  fun dockResolution_capsAtFiveAppsAndFallsBackWhenEmpty() {
+    val custom = MobileAppsCatalog.buildCustomWebApp("custom_dock", "Notion", "https://notion.so")!!
+    val catalog = MobileAppsCatalog.combinedCatalog(listOf(custom))
+
+    val resolved = MobileAppsCatalog.resolvedDockApps(
+      listOf("files", "custom_dock", "files", "music", "browser", "whatsapp", "settings"),
+      catalog,
+    )
+    assertEquals(MobileAppsCatalog.MAX_DOCK_APPS, resolved.size)
+    assertEquals(listOf("files", "custom_dock", "music", "browser", "whatsapp"), resolved.map { it.id })
+
+    val fallback = MobileAppsCatalog.resolvedDockApps(listOf("unknown_only"), catalog)
+    assertEquals(MobileAppsCatalog.DEFAULT_DOCK_IDS, fallback.map { it.id })
   }
 }
 

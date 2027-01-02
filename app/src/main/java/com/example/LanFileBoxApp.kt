@@ -2,17 +2,36 @@ package com.example
 
 import android.app.Activity
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Bundle
 import com.example.lanfilebox.StorageVolumeRegistry
 import com.example.lanfilebox.ThumbnailManager
 import com.example.lanfilebox.TrustedWifiSyncManager
+import com.example.lanfilebox.hub.HubSessionLockManager
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 class LanFileBoxApp : Application() {
+
+  private val screenLockReceiver =
+    object : BroadcastReceiver() {
+      override fun onReceive(context: Context?, intent: Intent?) {
+        val ctx = context?.applicationContext ?: this@LanFileBoxApp
+        when (intent?.action) {
+          Intent.ACTION_SCREEN_OFF -> HubSessionLockManager.onScreenOff(ctx)
+          Intent.ACTION_SCREEN_ON -> {
+            val epoch = runCatching { ServerPreferences(ctx).getAuthEpoch() }.getOrDefault(1L)
+            HubSessionLockManager.onScreenOn(ctx, epoch)
+          }
+        }
+      }
+    }
 
   override fun onCreate() {
     super.onCreate()
@@ -24,6 +43,14 @@ class LanFileBoxApp : Application() {
     com.example.lanfilebox.AppUpgradeManager.init(this)
     TrustedWifiMonitor.syncWithPrefs(this)
     TrustedWifiSyncManager.init(this)
+    runCatching {
+      val filter =
+        IntentFilter().apply {
+          addAction(Intent.ACTION_SCREEN_OFF)
+          addAction(Intent.ACTION_SCREEN_ON)
+        }
+      registerReceiver(screenLockReceiver, filter)
+    }
     registerActivityLifecycleCallbacks(
       object : ActivityLifecycleCallbacks {
         override fun onActivityStarted(activity: Activity) {

@@ -70,6 +70,7 @@ enum class MobileAppIconKey {
   NEWS,
   SPOTIFY,
   GEMINI,
+  CUSTOM_WEB,
 }
 
 /**
@@ -102,6 +103,7 @@ data class MobileAppItem(
   val badgeColorEnd: Long,
   val inDock: Boolean = false,
   val keywords: List<String> = emptyList(),
+  val isCustom: Boolean = false,
 )
 
 /**
@@ -210,14 +212,14 @@ object MobileAppsCatalog {
     MobileAppItem(
       id = "messages",
       label = "Messages",
-      subtitle = "Alerts, replies & clipboard",
+      subtitle = "SMS inbox & conversations",
       category = MobileAppCategory.CORE,
-      action = MobileAppAction.OpenHubFeature(AppIntentRouter.FEATURE_ALERTS),
+      action = MobileAppAction.OpenHubFeature(AppIntentRouter.FEATURE_MESSAGES),
       iconKey = MobileAppIconKey.MESSAGES,
       badgeColorStart = 0xFF3B82F6,
       badgeColorEnd = 0xFF1D4ED8,
       inDock = true,
-      keywords = listOf("sms", "alerts", "notifications", "clipboard", "inbox"),
+      keywords = listOf("sms", "messages", "text", "conversations", "inbox"),
     ),
     MobileAppItem(
       id = "files",
@@ -301,13 +303,13 @@ object MobileAppsCatalog {
     MobileAppItem(
       id = "touch",
       label = "Touch",
-      subtitle = "Quick controls & toggles",
+      subtitle = "Touchpad, gestures & torch",
       category = MobileAppCategory.CORE,
-      action = MobileAppAction.OpenHubFeature(AppIntentRouter.FEATURE_QUICK_CONTROLS),
+      action = MobileAppAction.OpenHubFeature(AppIntentRouter.FEATURE_TOUCH),
       iconKey = MobileAppIconKey.TOUCH,
       badgeColorStart = 0xFF8B5CF6,
       badgeColorEnd = 0xFF6D28D9,
-      keywords = listOf("touchpad", "remote", "quick controls", "torch", "wifi", "hotspot"),
+      keywords = listOf("touchpad", "touch", "gestures", "remote", "torch", "navigation"),
     ),
     MobileAppItem(
       id = "settings",
@@ -342,15 +344,29 @@ object MobileAppsCatalog {
     webApp("gemini", "Gemini", "Google Gemini web", "https://gemini.google.com", MobileAppIconKey.GEMINI, 0xFF6366F1, 0xFF8B5CF6, listOf("ai", "google", "assistant")),
   )
 
+  val DEFAULT_DOCK_IDS: List<String> = listOf("phone", "messages", "browser", "music", "settings")
+  const val MAX_DOCK_APPS = 5
+
+  val CUSTOM_ACCENT_SWATCHES: List<Pair<Long, Long>> = listOf(
+    0xFF2563EB to 0xFF1D4ED8,
+    0xFF10B981 to 0xFF059669,
+    0xFF8B5CF6 to 0xFF6D28D9,
+    0xFFF43F5E to 0xFFBE185D,
+    0xFFF59E0B to 0xFFD97706,
+    0xFF06B6D4 to 0xFF0E7490,
+  )
+
   val dockApps: List<MobileAppItem>
-    get() = listOf("phone", "messages", "browser", "music", "settings").mapNotNull { id ->
-      coreApps.firstOrNull { it.id == id }
-    }
+    get() = resolvedDockApps(DEFAULT_DOCK_IDS, allApps)
 
   val allApps: List<MobileAppItem>
     get() = coreApps + webApps
 
-  fun defaultOrderIds(): List<String> = allApps.map { it.id }
+  fun combinedCatalog(customApps: List<MobileAppItem>): List<MobileAppItem> =
+    coreApps + webApps + customApps
+
+  fun defaultOrderIds(customApps: List<MobileAppItem> = emptyList()): List<String> =
+    combinedCatalog(customApps).map { it.id }
 
   /**
    * Reconciles a saved list of app IDs against the current catalog:
@@ -377,9 +393,113 @@ object MobileAppsCatalog {
   /**
    * Returns all catalog apps (core + web merged) sorted according to [savedIds].
    */
-  fun orderedAllApps(savedIds: List<String>): List<MobileAppItem> {
-    val byId = allApps.associateBy { it.id }
-    return normalizeOrder(savedIds).mapNotNull { byId[it] }
+  fun orderedAllApps(
+    savedIds: List<String>,
+    customApps: List<MobileAppItem> = emptyList(),
+  ): List<MobileAppItem> {
+    val catalog = combinedCatalog(customApps)
+    val byId = catalog.associateBy { it.id }
+    return normalizeOrder(savedIds, catalog).mapNotNull { byId[it] }
+  }
+
+  fun normalizeDockIds(
+    savedDockIds: List<String>,
+    validIds: Set<String> = allApps.map { it.id }.toSet(),
+  ): List<String> {
+    val clean = LinkedHashSet<String>()
+    savedDockIds.forEach { raw ->
+      val id = raw.trim()
+      if (id in validIds && clean.size < MAX_DOCK_APPS) {
+        clean.add(id)
+      }
+    }
+    if (clean.isEmpty()) {
+      DEFAULT_DOCK_IDS.filter { it in validIds }.forEach {
+        if (clean.size < MAX_DOCK_APPS) clean.add(it)
+      }
+    }
+    return clean.toList()
+  }
+
+  fun resolvedDockApps(
+    savedDockIds: List<String>,
+    allCatalog: List<MobileAppItem> = allApps,
+  ): List<MobileAppItem> {
+    val byId = allCatalog.associateBy { it.id }
+    val normalized = normalizeDockIds(savedDockIds, byId.keys)
+    return normalized.mapNotNull { byId[it] }
+  }
+
+  fun normalizeUserHttpsUrl(rawInput: String): String? {
+    val trimmed = rawInput.trim()
+    if (trimmed.isEmpty()) return null
+    val withScheme =
+      if (trimmed.contains("://")) trimmed
+      else "https://$trimmed"
+    return if (isSafeHttpsUrl(withScheme)) AppIntentRouter.sanitizeWebUrl(withScheme) else null
+  }
+
+  fun buildCustomWebApp(
+    id: String,
+    label: String,
+    url: String,
+    colorStart: Long = 0xFF2563EB,
+    colorEnd: Long = 0xFF1D4ED8,
+  ): MobileAppItem? {
+    val cleanLabel = label.trim().take(28)
+    val safeUrl = normalizeUserHttpsUrl(url) ?: return null
+    val cleanId = id.trim().takeIf { it.isNotEmpty() } ?: return null
+    val hostLabel = runCatching { java.net.URI(safeUrl).host.orEmpty().removePrefix("www.") }.getOrDefault("")
+    val finalLabel = cleanLabel.ifBlank { hostLabel.substringBefore('.').replaceFirstChar { it.uppercase() }.ifBlank { "Web App" } }
+    return MobileAppItem(
+      id = cleanId,
+      label = finalLabel,
+      subtitle = hostLabel.ifBlank { "Custom web app" },
+      category = MobileAppCategory.WEB,
+      action = MobileAppAction.OpenHubFeature(AppIntentRouter.FEATURE_BROWSER, browserUrl = safeUrl),
+      iconKey = MobileAppIconKey.CUSTOM_WEB,
+      badgeColorStart = colorStart,
+      badgeColorEnd = colorEnd,
+      inDock = false,
+      keywords = listOf("custom", "web", hostLabel, finalLabel.lowercase(Locale.ROOT)),
+      isCustom = true,
+    )
+  }
+
+  fun encodeCustomWebAppsJson(customApps: List<MobileAppItem>): String {
+    val arr = org.json.JSONArray()
+    customApps.filter { it.isCustom }.forEach { item ->
+      val url = (item.action as? MobileAppAction.OpenHubFeature)?.browserUrl ?: return@forEach
+      val obj = org.json.JSONObject().apply {
+        put("id", item.id)
+        put("label", item.label)
+        put("url", url)
+        put("colorStart", item.badgeColorStart)
+        put("colorEnd", item.badgeColorEnd)
+      }
+      arr.put(obj)
+    }
+    return arr.toString()
+  }
+
+  fun decodeCustomWebAppsJson(raw: String?): List<MobileAppItem> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching {
+      val arr = org.json.JSONArray(raw)
+      buildList {
+        val seenIds = HashSet<String>()
+        for (i in 0 until arr.length()) {
+          val obj = arr.optJSONObject(i) ?: continue
+          val id = obj.optString("id", "").trim()
+          if (id.isEmpty() || !seenIds.add(id)) continue
+          val label = obj.optString("label", "")
+          val url = obj.optString("url", "")
+          val cStart = obj.optLong("colorStart", 0xFF2563EB)
+          val cEnd = obj.optLong("colorEnd", 0xFF1D4ED8)
+          buildCustomWebApp(id, label, url, cStart, cEnd)?.let { add(it) }
+        }
+      }
+    }.getOrDefault(emptyList())
   }
 
   /**

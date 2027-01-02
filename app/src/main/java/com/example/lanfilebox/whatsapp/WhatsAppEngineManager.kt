@@ -29,8 +29,11 @@ import org.json.JSONObject
  * downloaded .so packages are verified honestly and report an actionable notice when W^X applies.
  */
 object WhatsAppEngineManager {
+  const val PINNED_RUNTIME_TAG = "wa-runtime-1.1.0"
   const val DEFAULT_MANIFEST_URL =
-    "https://github.com/${WhatsAppArchiveVerifier.REPO_SLUG}/releases/latest/download/runtime-manifest.json"
+    "https://github.com/${WhatsAppArchiveVerifier.REPO_SLUG}/releases/download/$PINNED_RUNTIME_TAG/runtime-manifest.json"
+  const val DEFAULT_RELEASES_API_URL =
+    "https://api.github.com/repos/${WhatsAppArchiveVerifier.REPO_SLUG}/releases?per_page=30"
   private const val STATE_FILE_NAME = "state.json"
   private const val EXTRA_STORAGE_BUFFER_BYTES = 32L * 1024L * 1024L
   private const val MAX_REDIRECTS = 5
@@ -46,6 +49,7 @@ object WhatsAppEngineManager {
 
   // Injectable overrides strictly for unit testing without live GitHub/WhatsApp servers.
   @Volatile internal var testManifestUrlOverride: String? = null
+  @Volatile internal var testReleasesApiUrlOverride: String? = null
   @Volatile internal var testAllowInsecureLoopback: Boolean = false
   @Volatile internal var testSupportedAbisOverride: Array<String>? = null
   @Volatile internal var testFreeBytesOverride: Long? = null
@@ -54,6 +58,10 @@ object WhatsAppEngineManager {
   @Volatile internal var testStatusFetchOverride: ((Context) -> Pair<Int, String>)? = null
   @Volatile internal var testStartEngineOverride: ((Context) -> Unit)? = null
   @Volatile internal var testStopEngineOverride: ((Context) -> Unit)? = null
+  @Volatile var lastResolvedRuntimeTag: String = PINNED_RUNTIME_TAG
+    private set
+  @Volatile var lastUsedFallbackRuntime: Boolean = false
+    private set
 
   fun resetForTest() {
     cancelRequested.set(true)
@@ -62,6 +70,7 @@ object WhatsAppEngineManager {
     installingLock.set(false)
     cancelRequested.set(false)
     testManifestUrlOverride = null
+    testReleasesApiUrlOverride = null
     testAllowInsecureLoopback = false
     testSupportedAbisOverride = null
     testFreeBytesOverride = null
@@ -70,6 +79,8 @@ object WhatsAppEngineManager {
     testStatusFetchOverride = null
     testStartEngineOverride = null
     testStopEngineOverride = null
+    lastResolvedRuntimeTag = PINNED_RUNTIME_TAG
+    lastUsedFallbackRuntime = false
     _snapshot.value = EngineManagerSnapshot()
   }
 
@@ -169,6 +180,57 @@ object WhatsAppEngineManager {
   }
 
   fun manifestUrl(): String = testManifestUrlOverride?.takeIf { it.isNotBlank() } ?: DEFAULT_MANIFEST_URL
+
+  fun releasesApiUrl(): String = testReleasesApiUrlOverride?.takeIf { it.isNotBlank() } ?: DEFAULT_RELEASES_API_URL
+
+  /**
+   * Scans the GitHub Releases JSON array, ignores drafts, prereleases, and non-runtime releases
+   * (such as APK releases), requires a `runtime-manifest.json` asset on a trusted HTTPS release URL,
+   * and returns the highest semver `(tagName, manifestUrl)` pair.
+   */
+  internal fun resolveLatestRuntimeManifestUrlFromReleasesJson(
+    jsonBody: String,
+    allowLoopbackForTest: Boolean = false,
+  ): Pair<String, String>? {
+    val array = runCatching { org.json.JSONArray(jsonBody) }.getOrNull() ?: return null
+    var bestTag: String? = null
+    var bestVersion: String? = null
+    var bestUrl: String? = null
+
+    for (i in 0 until array.length()) {
+      val obj = array.optJSONObject(i) ?: continue
+      if (obj.optBoolean("draft", false) || obj.optBoolean("prerelease", false)) continue
+      val tag = obj.optString("tag_name", "").trim()
+      if (!tag.lowercase(java.util.Locale.US).startsWith("wa-runtime-")) continue
+      val version = tag.substring(11).trim()
+      if (version.isEmpty()) continue
+
+      val assets = obj.optJSONArray("assets") ?: continue
+      var manifestAssetUrl: String? = null
+      for (j in 0 until assets.length()) {
+        val asset = assets.optJSONObject(j) ?: continue
+        val name = asset.optString("name", "").trim()
+        if (name.equals("runtime-manifest.json", ignoreCase = true)) {
+          val candidateUrl = asset.optString("browser_download_url", "").trim()
+          if (candidateUrl.isNotEmpty() &&
+            WhatsAppArchiveVerifier.isTrustedReleaseUrl(candidateUrl, allowLoopbackForTest)
+          ) {
+            manifestAssetUrl = candidateUrl
+            break
+          }
+        }
+      }
+      if (manifestAssetUrl == null) continue
+
+      if (bestVersion == null || WhatsAppArchiveVerifier.compareVersions(bestVersion, version) < 0) {
+        bestTag = tag
+        bestVersion = version
+        bestUrl = manifestAssetUrl
+      }
+    }
+
+    return if (bestTag != null && bestUrl != null) bestTag to bestUrl else null
+  }
 
   fun startInstallOrRepair(
     context: Context,
@@ -1119,11 +1181,45 @@ object WhatsAppEngineManager {
   }
 
   private fun fetchAndValidateManifest(): Result<RuntimeManifest> {
-    val urlStr = manifestUrl()
+    val explicitOverride = testManifestUrlOverride?.takeIf { it.isNotBlank() }
+    val releasesOverride = testReleasesApiUrlOverride?.takeIf { it.isNotBlank() }
+
+    if (explicitOverride != null && releasesOverride == null) {
+      lastResolvedRuntimeTag = PINNED_RUNTIME_TAG
+      lastUsedFallbackRuntime = false
+      return fetchAndValidateManifestAt(explicitOverride, PINNED_RUNTIME_TAG)
+    }
+
+    // Step 1: Try discovering the newest non-APK wa-runtime-* release from GitHub Releases API.
+    val apiUrl = releasesApiUrl()
+    if (WhatsAppArchiveVerifier.isTrustedReleaseUrl(apiUrl, testAllowInsecureLoopback)) {
+      val listRes = httpGetTextWithRedirects(apiUrl, acceptHeader = "application/vnd.github+json")
+      val discovered = listRes.getOrNull()?.let {
+        resolveLatestRuntimeManifestUrlFromReleasesJson(it, testAllowInsecureLoopback)
+      }
+      if (discovered != null) {
+        val (discoveredTag, discoveredManifestUrl) = discovered
+        val candidateRes = fetchAndValidateManifestAt(discoveredManifestUrl, discoveredTag)
+        if (candidateRes.isSuccess) {
+          lastResolvedRuntimeTag = discoveredTag
+          lastUsedFallbackRuntime = false
+          return candidateRes
+        }
+      }
+    }
+
+    // Step 2: Gracefully fall back to the pinned wa-runtime-1.1.0 release manifest.
+    val fallbackUrl = explicitOverride ?: DEFAULT_MANIFEST_URL
+    lastResolvedRuntimeTag = PINNED_RUNTIME_TAG
+    lastUsedFallbackRuntime = true
+    return fetchAndValidateManifestAt(fallbackUrl, PINNED_RUNTIME_TAG)
+  }
+
+  private fun fetchAndValidateManifestAt(urlStr: String, tagLabel: String): Result<RuntimeManifest> {
     if (!WhatsAppArchiveVerifier.isTrustedReleaseUrl(urlStr, testAllowInsecureLoopback)) {
       return Result.failure(SecurityException("Manifest URL is not a trusted GitHub Releases HTTPS URL."))
     }
-    val textRes = httpGetTextWithRedirects(urlStr)
+    val textRes = httpGetTextWithRedirects(urlStr, tagLabel = tagLabel)
     val body = textRes.getOrElse { return Result.failure(it) }
     val manifestRes = RuntimeManifest.parseAndValidate(body)
     val manifest = manifestRes.getOrElse { return Result.failure(it) }
@@ -1138,7 +1234,11 @@ object WhatsAppEngineManager {
     return Result.success(manifest)
   }
 
-  private fun httpGetTextWithRedirects(urlStr: String): Result<String> {
+  private fun httpGetTextWithRedirects(
+    urlStr: String,
+    acceptHeader: String = "application/json",
+    tagLabel: String = PINNED_RUNTIME_TAG,
+  ): Result<String> {
     var currentUrl = urlStr
     repeat(MAX_REDIRECTS) {
       if (!WhatsAppArchiveVerifier.isTrustedReleaseUrl(currentUrl, testAllowInsecureLoopback)) {
@@ -1151,7 +1251,7 @@ object WhatsAppEngineManager {
           requestMethod = "GET"
           connectTimeout = CONNECT_TIMEOUT_MS
           readTimeout = READ_TIMEOUT_MS
-          setRequestProperty("Accept", "application/json")
+          setRequestProperty("Accept", acceptHeader)
         }
         val code = conn.responseCode
         if (code in 300..399) {
@@ -1162,7 +1262,7 @@ object WhatsAppEngineManager {
           val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
           return Result.success(body)
         } else {
-          return Result.failure(IllegalStateException("Runtime manifest unavailable (HTTP $code). Publish a runtime release first."))
+          return Result.failure(IllegalStateException("Runtime manifest unavailable (HTTP $code) for $tagLabel. Publish a runtime release first."))
         }
       } catch (e: Exception) {
         return Result.failure(IllegalStateException("Failed to fetch manifest: ${e.message ?: "network error"}"))

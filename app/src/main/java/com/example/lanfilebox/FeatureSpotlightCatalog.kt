@@ -150,12 +150,28 @@ object FeatureSpotlightCatalog {
         destination = SpotlightDestination.HubFeature(AppIntentRouter.FEATURE_QUICK_CONTROLS),
       ),
       SpotlightEntry(
+        id = "hub_touch",
+        title = "Touchpad & Remote Gestures",
+        subtitle = "Interactive touch surface, host navigation & torch",
+        category = SpotlightCategory.HUB_TOOLS,
+        keywords = listOf("touch", "touchpad", "gestures", "remote", "navigation", "torch"),
+        destination = SpotlightDestination.HubFeature(AppIntentRouter.FEATURE_TOUCH),
+      ),
+      SpotlightEntry(
         id = "hub_phone",
         title = "Remote Phone Dialer & SMS",
         subtitle = "Dialer, call logs, contacts & SMS inbox",
         category = SpotlightCategory.HUB_TOOLS,
         keywords = listOf("phone", "dial", "call", "contacts", "sms", "text"),
         destination = SpotlightDestination.HubFeature(AppIntentRouter.FEATURE_PHONE),
+      ),
+      SpotlightEntry(
+        id = "hub_messages",
+        title = "Messages & SMS Inbox",
+        subtitle = "Conversations, threaded SMS chat & composer",
+        category = SpotlightCategory.HUB_TOOLS,
+        keywords = listOf("messages", "sms", "inbox", "text", "conversations"),
+        destination = SpotlightDestination.HubFeature(AppIntentRouter.FEATURE_MESSAGES),
       ),
       SpotlightEntry(
         id = "hub_whatsapp",

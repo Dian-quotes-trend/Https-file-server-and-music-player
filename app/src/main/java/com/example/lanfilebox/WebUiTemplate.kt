@@ -2218,25 +2218,133 @@ $accentStyle
     font-size: 12px;
     color: #93acc6;
   }
-  .text-editor-textarea {
+  .text-editor-lang-badge {
+    display: inline-block;
+    padding: 3px 8px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: bold;
+    letter-spacing: 0.4px;
+    color: #38bdf8;
+    background-color: #12263c;
+    border: 1px solid #26486c;
+  }
+  .text-editor-findbar {
+    display: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background-color: #101925;
+    border: 1px solid #283c54;
+  }
+  .text-editor-find-input {
+    flex: 1;
+    min-width: 120px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid #334863;
+    background-color: #0b1118;
+    color: #f8fafc;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 12px;
+  }
+  .text-editor-find-status {
+    font-size: 11px;
+    color: #93acc6;
+  }
+  .text-editor-shell {
+    display: flex;
+    align-items: stretch;
     width: 100%;
-    min-height: 54vh;
+    height: 56vh;
+    min-height: 280px;
     max-height: 68vh;
-    padding: 12px;
     border-radius: 8px;
     border: 1px solid #2b3c52;
     background-color: #0b1118;
-    color: #f1f5f9;
+    overflow: hidden;
+  }
+  .text-editor-shell:focus-within {
+    border-color: #38bdf8;
+  }
+  .text-editor-gutter {
+    width: 44px;
+    flex-shrink: 0;
+    padding: 12px 6px 12px 4px;
+    border-right: 1px solid #1e2c3d;
+    background-color: #0e1621;
+    color: #64748b;
     font-family: "Courier New", Courier, monospace;
     font-size: 13px;
     line-height: 1.5;
-    resize: vertical;
+    text-align: right;
+    white-space: pre;
+    overflow: hidden;
+    user-select: none;
     box-sizing: border-box;
+  }
+  .text-editor-stage {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    overflow: hidden;
+  }
+  .text-editor-highlight,
+  .text-editor-textarea {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 12px;
+    border: none;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    tab-size: 2;
+    box-sizing: border-box;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    overflow: auto;
+  }
+  .text-editor-highlight {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    color: #f1f5f9;
+    background-color: transparent;
+    pointer-events: none;
+    z-index: 1;
+  }
+  .text-editor-textarea {
+    position: relative;
+    z-index: 2;
+    background-color: transparent;
+    color: #f1f5f9;
+    resize: none;
     outline: none;
   }
-  .text-editor-textarea:focus {
-    border-color: #38bdf8;
+  .text-editor-textarea.hl-active {
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    caret-color: #38bdf8;
   }
+  .text-editor-textarea.nowrap,
+  .text-editor-highlight.nowrap {
+    white-space: pre;
+    word-wrap: normal;
+  }
+  .tok-kw { color: #c084fc; font-weight: bold; }
+  .tok-str { color: #86efac; }
+  .tok-num { color: #fdba74; }
+  .tok-cmt { color: #64748b; font-style: italic; }
+  .tok-key { color: #7dd3fc; }
+  .tok-tag { color: #f472b6; }
+  .tok-bool { color: #fbbf24; }
   .text-editor-status {
     margin-top: 8px;
     font-size: 12px;
@@ -3899,8 +4007,10 @@ $accentStyle
         </div>
         <div class="batch-bar" id="batchActionBar">
           <button type="button" class="btn btn-sm btn-slate" id="batchSelectAllBtn">Select All</button>
+          <button type="button" class="btn btn-sm btn-slate" id="batchSelectFilesBtn">Files Only</button>
           <button type="button" class="btn btn-sm btn-slate" id="batchClearBtn">Clear</button>
           <span class="batch-count-pill" id="batchCountLabel">0 selected</span>
+          <button type="button" class="btn btn-sm btn-slate disabled-btn" id="batchShareBtn" disabled="disabled">Share</button>
           <button type="button" class="btn btn-sm btn-slate disabled-btn" id="batchCopyBtn" disabled="disabled">Copy Selected</button>
           <button type="button" class="btn btn-sm btn-slate disabled-btn" id="batchMoveBtn" disabled="disabled">Move Selected</button>
           <button type="button" class="btn btn-sm disabled-btn" id="batchZipBtn" disabled="disabled">Download Selected ZIP</button>
@@ -4643,8 +4753,12 @@ ${ChessWebUiModule.PROMO_MODAL_HTML}
     <div class="text-editor-panel">
       <div class="text-editor-head">
         <span class="text-editor-badge" id="textEditorModeBadge">EDITING</span>
+        <span class="text-editor-lang-badge" id="textEditorLangBadge">TXT</span>
         <input type="text" id="textEditorNameInput" class="text-editor-name-input" placeholder="e.g. notes.txt">
         <span class="text-editor-dirty" id="textEditorDirtyBadge">&bull; Unsaved</span>
+        <button type="button" class="btn btn-sm btn-active" id="textEditorHlToggleBtn" style="margin:0;">Syntax</button>
+        <button type="button" class="btn btn-sm btn-active" id="textEditorWrapToggleBtn" style="margin:0;">Wrap</button>
+        <button type="button" class="btn btn-sm btn-slate" id="textEditorFindToggleBtn" style="margin:0;">Find</button>
         <button type="button" class="btn btn-sm btn-green" id="textEditorSaveBtn" style="margin:0;">Save</button>
         <button type="button" class="btn btn-sm btn-slate" id="textEditorCloseBtn" style="margin:0;">Close</button>
       </div>
@@ -4652,8 +4766,22 @@ ${ChessWebUiModule.PROMO_MODAL_HTML}
         <span id="textEditorPathLabel">/</span>
         <span id="textEditorStats">1 line &bull; 0 chars &bull; 0 B</span>
       </div>
-      <textarea id="textEditorTextarea" class="text-editor-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Write or edit text here..."></textarea>
-      <div class="text-editor-status" id="textEditorStatus">Tip: Press Ctrl+S (or Cmd+S) to save changes directly to the Android device.</div>
+      <div class="text-editor-findbar" id="textEditorFindBar">
+        <input type="text" id="textEditorFindInput" class="text-editor-find-input" placeholder="Find...">
+        <input type="text" id="textEditorReplaceInput" class="text-editor-find-input" placeholder="Replace with...">
+        <button type="button" class="btn btn-sm btn-slate" id="textEditorFindNextBtn" style="margin:0;">Next</button>
+        <button type="button" class="btn btn-sm btn-slate" id="textEditorReplaceOneBtn" style="margin:0;">Replace</button>
+        <button type="button" class="btn btn-sm btn-slate" id="textEditorReplaceAllBtn" style="margin:0;">All</button>
+        <span class="text-editor-find-status" id="textEditorFindStatus"></span>
+      </div>
+      <div class="text-editor-shell">
+        <div class="text-editor-gutter" id="textEditorGutter" aria-hidden="true">1</div>
+        <div class="text-editor-stage">
+          <pre class="text-editor-highlight" id="textEditorHighlight" aria-hidden="true"></pre>
+          <textarea id="textEditorTextarea" class="text-editor-textarea hl-active" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Write or edit text here..."></textarea>
+        </div>
+      </div>
+      <div class="text-editor-status" id="textEditorStatus">Tip: Press Ctrl+S to save or Ctrl+F to find and replace.</div>
     </div>
   </div>
 
@@ -4806,6 +4934,10 @@ ${WhatsAppWebUiModule.HTML}
   var textEditorInitialContent = "";
   var textEditorDirty = false;
   var textEditorSaving = false;
+  var textEditorHighlightOn = true;
+  var textEditorWrapOn = true;
+  var textEditorFindOpen = false;
+  var textEditorLastFindPos = 0;
   var queueDrawerOpen = false;
   var lastRenderedTrackPath = "";
   var snapFlashOn = false;
@@ -5447,17 +5579,36 @@ ${WhatsAppWebUiModule.HTML}
     }
     return list;
   }
+  function computeSelectedBatchBytes() {
+    var total = 0;
+    var i, item, p;
+    for (i = 0; i < currentItemsCache.length; i++) {
+      item = currentItemsCache[i];
+      p = item.path || ((currentPath === "/" ? "" : currentPath) + "/" + (item.name || ""));
+      if (p && selectedPathsMap[p] && !item.isDir && typeof item.size === "number" && item.size > 0) {
+        total += item.size;
+      }
+    }
+    return total;
+  }
   function updateBatchUi() {
     var sel = getSelectedBatchPaths();
     var count = sel.length;
+    var totalBytes = computeSelectedBatchBytes();
     var lbl = el("batchCountLabel");
+    var shareBtn = el("batchShareBtn");
     var copyBtn = el("batchCopyBtn");
     var moveBtn = el("batchMoveBtn");
     var zipBtn = el("batchZipBtn");
     var delBtn = el("batchDeleteBtn");
     var hdrChk = el("batchHeaderChk");
     if (lbl) {
-      lbl.innerHTML = count + " selected";
+      lbl.innerHTML = count + " selected" + (totalBytes > 0 ? (" &bull; " + formatBytes(totalBytes)) : "");
+    }
+    if (shareBtn) {
+      var canShareOne = (count === 1 && !isGuestRole);
+      shareBtn.disabled = !canShareOne;
+      shareBtn.className = canShareOne ? "btn btn-sm btn-slate" : "btn btn-sm btn-slate disabled-btn";
     }
     if (copyBtn) {
       copyBtn.disabled = (count === 0);
@@ -5499,6 +5650,37 @@ ${WhatsAppWebUiModule.HTML}
       }
     }
     renderRows(currentItemsCache);
+  }
+  function selectFilesOnlyBatchItems() {
+    selectedPathsMap = {};
+    var i, item, p, picked = 0;
+    for (i = 0; i < currentItemsCache.length; i++) {
+      item = currentItemsCache[i];
+      if (item.isDir) { continue; }
+      p = item.path || ((currentPath === "/" ? "" : currentPath) + "/" + (item.name || ""));
+      if (p) {
+        selectedPathsMap[p] = true;
+        picked++;
+      }
+    }
+    renderRows(currentItemsCache);
+    if (picked === 0) {
+      setStatus("No files in this folder to select.");
+    }
+  }
+  function shareSelectedBatchItem() {
+    var sel = getSelectedBatchPaths();
+    if (sel.length !== 1) {
+      setStatus("Select exactly one file or folder to share.");
+      return;
+    }
+    var targetPath = sel[0];
+    var targetName = targetPath;
+    var slashIdx = targetPath.lastIndexOf("/");
+    if (slashIdx >= 0 && slashIdx < targetPath.length - 1) {
+      targetName = targetPath.substring(slashIdx + 1);
+    }
+    openShareModal(targetPath, targetName);
   }
   function clearBatchSelection() {
     selectedPathsMap = {};
@@ -6382,6 +6564,191 @@ ${WhatsAppWebUiModule.HTML}
       badge.style.display = textEditorDirty ? "inline-block" : "none";
     }
   }
+  function detectEditorLanguage(fileName) {
+    var lower = (fileName || "").toLowerCase();
+    var dot = lower.lastIndexOf(".");
+    var ext = dot >= 0 ? lower.substring(dot + 1) : "";
+    if (ext === "json" || ext === "jsonl") { return "JSON"; }
+    if (ext === "js" || ext === "mjs" || ext === "cjs" || ext === "ts") { return "JS"; }
+    if (ext === "kt" || ext === "kts") { return "KT"; }
+    if (ext === "java") { return "JAVA"; }
+    if (ext === "html" || ext === "htm" || ext === "svg") { return "HTML"; }
+    if (ext === "xml" || ext === "gradle") { return "XML"; }
+    if (ext === "css" || ext === "scss") { return "CSS"; }
+    if (ext === "py") { return "PY"; }
+    if (ext === "sh" || ext === "bash" || ext === "zsh") { return "SH"; }
+    if (ext === "md" || ext === "markdown") { return "MD"; }
+    if (ext === "yml" || ext === "yaml" || ext === "toml" || ext === "properties" || ext === "ini") { return "CFG"; }
+    return "TXT";
+  }
+  var CODE_KW_MAP = {
+    "fun":1,"val":1,"var":1,"if":1,"else":1,"when":1,"for":1,"while":1,"return":1,
+    "class":1,"object":1,"interface":1,"data":1,"sealed":1,"private":1,"public":1,
+    "import":1,"package":1,"function":1,"switch":1,"case":1,"break":1,"continue":1,
+    "try":1,"catch":1,"finally":1,"throw":1,"new":1,"def":1,"from":1,"as":1,
+    "const":1,"let":1,"async":1,"await":1,"extends":1,"implements":1,"void":1,
+    "in":1,"is":1,"typeof":1,"export":1,"default":1,"do":1,"elif":1,"pass":1,"with":1
+  };
+  var CODE_BOOL_MAP = {
+    "true":1,"false":1,"null":1,"undefined":1,"none":1,"nil":1,"this":1,"super":1,"self":1
+  };
+  function tokenizeCodeToHtml(rawText, lang) {
+    var src = rawText || "";
+    if (src.length === 0) { return " "; }
+    if (lang === "TXT" || src.length > 120000) {
+      return escapeHtml(src) + "\n";
+    }
+    var out = [];
+    var i = 0;
+    var n = src.length;
+    var ch, nxt, j, word, lowerWord;
+    while (i < n) {
+      ch = src.charAt(i);
+      nxt = (i + 1 < n) ? src.charAt(i + 1) : "";
+      if ((lang !== "PY" && lang !== "SH" && lang !== "CFG") && ch === "/" && nxt === "/") {
+        j = src.indexOf("\n", i);
+        if (j < 0) { j = n; }
+        out.push('<span class="tok-cmt">' + escapeHtml(src.substring(i, j)) + '</span>');
+        i = j;
+        continue;
+      }
+      if ((lang !== "PY" && lang !== "SH") && ch === "/" && nxt === "*") {
+        j = src.indexOf("*/", i + 2);
+        j = (j < 0) ? n : (j + 2);
+        out.push('<span class="tok-cmt">' + escapeHtml(src.substring(i, j)) + '</span>');
+        i = j;
+        continue;
+      }
+      if ((lang === "PY" || lang === "SH" || lang === "CFG" || lang === "MD") && ch === "#") {
+        j = src.indexOf("\n", i);
+        if (j < 0) { j = n; }
+        var clsHash = (lang === "MD") ? "tok-kw" : "tok-cmt";
+        out.push('<span class="' + clsHash + '">' + escapeHtml(src.substring(i, j)) + '</span>');
+        i = j;
+        continue;
+      }
+      if (lang === "HTML" || lang === "XML") {
+        if (src.substring(i, i + 4) === "<!--") {
+          j = src.indexOf("-->", i + 4);
+          j = (j < 0) ? n : (j + 3);
+          out.push('<span class="tok-cmt">' + escapeHtml(src.substring(i, j)) + '</span>');
+          i = j;
+          continue;
+        }
+        if (ch === "<") {
+          j = i + 1;
+          while (j < n && src.charAt(j) !== ">" && !/[\s>]/.test(src.charAt(j))) { j++; }
+          out.push('<span class="tok-tag">' + escapeHtml(src.substring(i, j)) + '</span>');
+          i = j;
+          continue;
+        }
+      }
+      if (ch === '"' || ch === "'") {
+        var quote = ch;
+        j = i + 1;
+        while (j < n) {
+          var c2 = src.charAt(j);
+          if (c2 === "\\") { j += 2; continue; }
+          if (c2 === quote || c2 === "\n") {
+            if (c2 === quote) { j++; }
+            break;
+          }
+          j++;
+        }
+        var strTok = src.substring(i, j);
+        var k = j;
+        while (k < n && (src.charAt(k) === " " || src.charAt(k) === "\t")) { k++; }
+        var strCls = (lang === "JSON" && k < n && src.charAt(k) === ":") ? "tok-key" : "tok-str";
+        out.push('<span class="' + strCls + '">' + escapeHtml(strTok) + '</span>');
+        i = j;
+        continue;
+      }
+      if (/[0-9]/.test(ch)) {
+        j = i + 1;
+        while (j < n && /[0-9a-fA-FxX._]/.test(src.charAt(j))) { j++; }
+        out.push('<span class="tok-num">' + escapeHtml(src.substring(i, j)) + '</span>');
+        i = j;
+        continue;
+      }
+      if (/[A-Za-z_$]/.test(ch)) {
+        j = i + 1;
+        while (j < n && /[A-Za-z0-9_$-]/.test(src.charAt(j))) { j++; }
+        word = src.substring(i, j);
+        lowerWord = word.toLowerCase();
+        if (CODE_KW_MAP[lowerWord]) {
+          out.push('<span class="tok-kw">' + escapeHtml(word) + '</span>');
+        } else if (CODE_BOOL_MAP[lowerWord]) {
+          out.push('<span class="tok-bool">' + escapeHtml(word) + '</span>');
+        } else {
+          out.push(escapeHtml(word));
+        }
+        i = j;
+        continue;
+      }
+      j = i + 1;
+      while (j < n && !/[A-Za-z0-9_$"'\<\>#\/]/.test(src.charAt(j))) { j++; }
+      out.push(escapeHtml(src.substring(i, j)));
+      i = j;
+    }
+    return out.join("") + "\n";
+  }
+  function syncTextEditorScroll() {
+    var area = el("textEditorTextarea");
+    var hl = el("textEditorHighlight");
+    var gutter = el("textEditorGutter");
+    if (!area) { return; }
+    if (hl) {
+      hl.scrollTop = area.scrollTop;
+      hl.scrollLeft = area.scrollLeft;
+    }
+    if (gutter) {
+      gutter.scrollTop = area.scrollTop;
+    }
+  }
+  function renderTextEditorVisuals() {
+    var area = el("textEditorTextarea");
+    var hl = el("textEditorHighlight");
+    var gutter = el("textEditorGutter");
+    var langBadge = el("textEditorLangBadge");
+    var nameInput = el("textEditorNameInput");
+    var hlBtn = el("textEditorHlToggleBtn");
+    var wrapBtn = el("textEditorWrapToggleBtn");
+    if (!area) { return; }
+    var fileName = (nameInput && nameInput.value) ? nameInput.value : textEditorFileName;
+    var lang = detectEditorLanguage(fileName);
+    if (langBadge) {
+      langBadge.innerHTML = escapeHtml(lang);
+    }
+    var val = area.value || "";
+    var lineCount = val.length === 0 ? 1 : val.split("\n").length;
+    if (gutter) {
+      var nums = [];
+      var ln;
+      var cappedLines = lineCount > 5000 ? 5000 : lineCount;
+      for (ln = 1; ln <= cappedLines; ln++) {
+        nums.push(String(ln));
+      }
+      if (lineCount > 5000) { nums.push("..."); }
+      gutter.innerHTML = nums.join("\n");
+    }
+    var useHighlight = textEditorHighlightOn && !area.disabled && val.length <= 120000;
+    if (hl) {
+      hl.style.display = useHighlight ? "block" : "none";
+      hl.innerHTML = useHighlight ? tokenizeCodeToHtml(val, lang) : "";
+      hl.className = textEditorWrapOn ? "text-editor-highlight" : "text-editor-highlight nowrap";
+    }
+    var cls = "text-editor-textarea";
+    if (useHighlight) { cls += " hl-active"; }
+    if (!textEditorWrapOn) { cls += " nowrap"; }
+    area.className = cls;
+    if (hlBtn) {
+      hlBtn.className = textEditorHighlightOn ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+    }
+    if (wrapBtn) {
+      wrapBtn.className = textEditorWrapOn ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+    }
+    syncTextEditorScroll();
+  }
   function updateTextEditorStats() {
     var area = el("textEditorTextarea");
     var stats = el("textEditorStats");
@@ -6393,6 +6760,91 @@ ${WhatsAppWebUiModule.HTML}
       bytes = unescape(encodeURIComponent(val)).length;
     } catch (e) {}
     stats.innerHTML = lines + (lines === 1 ? " line" : " lines") + " &bull; " + val.length + " chars &bull; " + formatBytes(bytes);
+    renderTextEditorVisuals();
+  }
+  function toggleTextEditorFind(forceOpen) {
+    textEditorFindOpen = (typeof forceOpen === "boolean") ? forceOpen : !textEditorFindOpen;
+    var bar = el("textEditorFindBar");
+    var btn = el("textEditorFindToggleBtn");
+    if (bar) {
+      bar.style.display = textEditorFindOpen ? "flex" : "none";
+    }
+    if (btn) {
+      btn.className = textEditorFindOpen ? "btn btn-sm btn-active" : "btn btn-sm btn-slate";
+    }
+    if (textEditorFindOpen && el("textEditorFindInput")) {
+      try { el("textEditorFindInput").focus(); } catch (e) {}
+    }
+  }
+  function findNextInTextEditor() {
+    var area = el("textEditorTextarea");
+    var findInput = el("textEditorFindInput");
+    var status = el("textEditorFindStatus");
+    if (!area || !findInput) { return false; }
+    var needle = findInput.value || "";
+    if (!needle) {
+      if (status) { status.innerHTML = "Enter search text"; }
+      return false;
+    }
+    var hay = area.value || "";
+    var startAt = (typeof area.selectionEnd === "number") ? area.selectionEnd : textEditorLastFindPos;
+    var idx = hay.indexOf(needle, startAt);
+    if (idx < 0 && startAt > 0) {
+      idx = hay.indexOf(needle, 0);
+    }
+    if (idx < 0) {
+      if (status) { status.innerHTML = "No match"; }
+      return false;
+    }
+    textEditorLastFindPos = idx + needle.length;
+    try {
+      area.focus();
+      area.selectionStart = idx;
+      area.selectionEnd = idx + needle.length;
+    } catch (e) {}
+    if (status) { status.innerHTML = "Found at char " + (idx + 1); }
+    return true;
+  }
+  function replaceNextInTextEditor() {
+    var area = el("textEditorTextarea");
+    var findInput = el("textEditorFindInput");
+    var repInput = el("textEditorReplaceInput");
+    var status = el("textEditorFindStatus");
+    if (!area || !findInput || area.disabled) { return; }
+    var needle = findInput.value || "";
+    if (!needle) { return; }
+    var replacement = repInput ? (repInput.value || "") : "";
+    var s = area.selectionStart;
+    var e = area.selectionEnd;
+    if (typeof s === "number" && typeof e === "number" && area.value.substring(s, e) === needle) {
+      area.value = area.value.substring(0, s) + replacement + area.value.substring(e);
+      area.selectionStart = s;
+      area.selectionEnd = s + replacement.length;
+      setTextEditorDirty(area.value !== textEditorInitialContent);
+      updateTextEditorStats();
+      if (status) { status.innerHTML = "Replaced 1 match"; }
+    }
+    findNextInTextEditor();
+  }
+  function replaceAllInTextEditor() {
+    var area = el("textEditorTextarea");
+    var findInput = el("textEditorFindInput");
+    var repInput = el("textEditorReplaceInput");
+    var status = el("textEditorFindStatus");
+    if (!area || !findInput || area.disabled) { return; }
+    var needle = findInput.value || "";
+    if (!needle) { return; }
+    var replacement = repInput ? (repInput.value || "") : "";
+    var parts = (area.value || "").split(needle);
+    var hits = parts.length - 1;
+    if (hits <= 0) {
+      if (status) { status.innerHTML = "0 matches"; }
+      return;
+    }
+    area.value = parts.join(replacement);
+    setTextEditorDirty(area.value !== textEditorInitialContent);
+    updateTextEditorStats();
+    if (status) { status.innerHTML = "Replaced " + hits + (hits === 1 ? " match" : " matches"); }
   }
   function openNewTextFileEditor() {
     if (isGuestRole) {
@@ -10023,6 +10475,12 @@ ${WhatsAppWebUiModule.HTML}
   if (el("batchSelectAllBtn")) {
     el("batchSelectAllBtn").onclick = selectAllBatchItems;
   }
+  if (el("batchSelectFilesBtn")) {
+    el("batchSelectFilesBtn").onclick = selectFilesOnlyBatchItems;
+  }
+  if (el("batchShareBtn")) {
+    el("batchShareBtn").onclick = shareSelectedBatchItem;
+  }
   if (el("batchClearBtn")) {
     el("batchClearBtn").onclick = clearBatchSelection;
   }
@@ -10151,8 +10609,35 @@ ${WhatsAppWebUiModule.HTML}
   if (el("textEditorCloseBtn")) {
     el("textEditorCloseBtn").onclick = closeTextEditor;
   }
+  if (el("textEditorHlToggleBtn")) {
+    el("textEditorHlToggleBtn").onclick = function() {
+      textEditorHighlightOn = !textEditorHighlightOn;
+      renderTextEditorVisuals();
+    };
+  }
+  if (el("textEditorWrapToggleBtn")) {
+    el("textEditorWrapToggleBtn").onclick = function() {
+      textEditorWrapOn = !textEditorWrapOn;
+      renderTextEditorVisuals();
+    };
+  }
+  if (el("textEditorFindToggleBtn")) {
+    el("textEditorFindToggleBtn").onclick = function() {
+      toggleTextEditorFind();
+    };
+  }
+  if (el("textEditorFindNextBtn")) {
+    el("textEditorFindNextBtn").onclick = findNextInTextEditor;
+  }
+  if (el("textEditorReplaceOneBtn")) {
+    el("textEditorReplaceOneBtn").onclick = replaceNextInTextEditor;
+  }
+  if (el("textEditorReplaceAllBtn")) {
+    el("textEditorReplaceAllBtn").onclick = replaceAllInTextEditor;
+  }
   if (el("textEditorTextarea")) {
     var edArea = el("textEditorTextarea");
+    edArea.onscroll = syncTextEditorScroll;
     edArea.oninput = function() {
       setTextEditorDirty(edArea.value !== textEditorInitialContent);
       updateTextEditorStats();
@@ -10163,6 +10648,11 @@ ${WhatsAppWebUiModule.HTML}
       if ((e.ctrlKey || e.metaKey) && (code === 83)) {
         if (e.preventDefault) { e.preventDefault(); }
         saveTextEditorFile();
+        return false;
+      }
+      if ((e.ctrlKey || e.metaKey) && (code === 70)) {
+        if (e.preventDefault) { e.preventDefault(); }
+        toggleTextEditorFind(true);
         return false;
       }
       if (code === 9) {
@@ -10185,6 +10675,7 @@ ${WhatsAppWebUiModule.HTML}
       if (textEditorMode === "create") {
         setTextEditorDirty(true);
       }
+      renderTextEditorVisuals();
     };
   }
   el("uploadForm").onsubmit = handleUpload;

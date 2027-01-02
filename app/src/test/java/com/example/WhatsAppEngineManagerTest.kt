@@ -159,6 +159,13 @@ class WhatsAppEngineManagerTest {
 
   @Test
   fun trustedUrlValidator_onlyAllowsGitHubRepoReleasesHttps() {
+    assertEquals("wa-runtime-1.1.0", WhatsAppEngineManager.PINNED_RUNTIME_TAG)
+    assertEquals(
+      "https://github.com/Dian-quotes-trend/Https-file-server-and-music-player/releases/download/wa-runtime-1.1.0/runtime-manifest.json",
+      WhatsAppEngineManager.DEFAULT_MANIFEST_URL,
+    )
+    assertFalse(WhatsAppEngineManager.DEFAULT_MANIFEST_URL.contains("/releases/latest/"))
+    assertTrue(WhatsAppArchiveVerifier.isTrustedReleaseUrl(WhatsAppEngineManager.DEFAULT_MANIFEST_URL))
     assertTrue(
       WhatsAppArchiveVerifier.isTrustedReleaseUrl(
         "https://github.com/Dian-quotes-trend/Https-file-server-and-music-player/releases/latest/download/runtime-manifest.json"
@@ -171,7 +178,7 @@ class WhatsAppEngineManagerTest {
     )
     assertFalse(
       WhatsAppArchiveVerifier.isTrustedReleaseUrl(
-        "http://github.com/Dian-quotes-trend/Https-file-server-and-music-player/releases/latest/download/runtime-manifest.json"
+        "http://github.com/Dian-quotes-trend/Https-file-server-and-music-player/releases/download/wa-runtime-1.1.0/runtime-manifest.json"
       )
     )
     assertFalse(
@@ -414,6 +421,114 @@ class WhatsAppEngineManagerTest {
     assertFalse("ES6 backtick found", js.contains("`"))
     assertFalse("CSS flex found", Regex("display\\s*:\\s*flex", RegexOption.IGNORE_CASE).containsMatchIn(css))
     assertFalse("CSS grid found", Regex("display\\s*:\\s*grid", RegexOption.IGNORE_CASE).containsMatchIn(css))
+  }
+
+  @Test
+  fun runtimeDiscovery_picksNewestRuntimeRelease_andIgnoresApkDraftPrerelease() {
+    val repo = WhatsAppArchiveVerifier.REPO_SLUG
+    val releasesJson = """
+      [
+        {
+          "tag_name": "lan-filebox-build-41",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {"name": "LAN-FileBox.zip", "browser_download_url": "https://github.com/$repo/releases/download/lan-filebox-build-41/LAN-FileBox.zip"}
+          ]
+        },
+        {
+          "tag_name": "wa-runtime-9.9.9",
+          "draft": true,
+          "prerelease": false,
+          "assets": [
+            {"name": "runtime-manifest.json", "browser_download_url": "https://github.com/$repo/releases/download/wa-runtime-9.9.9/runtime-manifest.json"}
+          ]
+        },
+        {
+          "tag_name": "wa-runtime-2.0.0-beta.1",
+          "draft": false,
+          "prerelease": true,
+          "assets": [
+            {"name": "runtime-manifest.json", "browser_download_url": "https://github.com/$repo/releases/download/wa-runtime-2.0.0-beta.1/runtime-manifest.json"}
+          ]
+        },
+        {
+          "tag_name": "wa-runtime-1.1.0",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {"name": "runtime-manifest.json", "browser_download_url": "https://github.com/$repo/releases/download/wa-runtime-1.1.0/runtime-manifest.json"}
+          ]
+        },
+        {
+          "tag_name": "wa-runtime-1.2.0",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {"name": "runtime-manifest.json", "browser_download_url": "https://github.com/$repo/releases/download/wa-runtime-1.2.0/runtime-manifest.json"}
+          ]
+        }
+      ]
+    """.trimIndent()
+
+    val resolved = WhatsAppEngineManager.resolveLatestRuntimeManifestUrlFromReleasesJson(releasesJson)
+    assertNotNull(resolved)
+    assertEquals("wa-runtime-1.2.0", resolved!!.first)
+    assertEquals(
+      "https://github.com/$repo/releases/download/wa-runtime-1.2.0/runtime-manifest.json",
+      resolved.second,
+    )
+
+    // Returns null if only APK releases exist
+    val onlyApkJson = """[{"tag_name":"lan-filebox-build-41","draft":false,"prerelease":false,"assets":[]}]"""
+    assertNull(WhatsAppEngineManager.resolveLatestRuntimeManifestUrlFromReleasesJson(onlyApkJson))
+  }
+
+  @Test
+  fun runtimeDiscovery_fallsBackToPinned110_whenReleasesApiHasNoRuntime() {
+    val rtZip = createZipBytes(mapOf("lib/arm64-v8a/libnode.so" to "fake-node".toByteArray()))
+    val srv = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    srv.createContext("/releases") { ex ->
+      val body = """[{"tag_name":"lan-filebox-build-99","draft":false,"prerelease":false,"assets":[]}]"""
+        .toByteArray(StandardCharsets.UTF_8)
+      ex.sendResponseHeaders(200, body.size.toLong())
+      ex.responseBody.use { it.write(body) }
+    }
+    srv.createContext("/runtime-manifest.json") { ex ->
+      val body = JSONObject()
+        .put("runtimeVersion", "1.1.0")
+        .put("abi", "arm64-v8a")
+        .put("nodeVersion", "22.14.0")
+        .put("toolkitVersion", "1.0.0")
+        .put("downloadUrl", "http://127.0.0.1:${srv.address.port}/runtime.zip")
+        .put("archiveSizeBytes", rtZip.size)
+        .put("sha256", sha256Of(rtZip))
+        .put("minAndroidSdk", 24)
+        .toString()
+        .toByteArray(StandardCharsets.UTF_8)
+      ex.sendResponseHeaders(200, body.size.toLong())
+      ex.responseBody.use { it.write(body) }
+    }
+    srv.createContext("/runtime.zip") { ex ->
+      ex.sendResponseHeaders(200, rtZip.size.toLong())
+      ex.responseBody.use { it.write(rtZip) }
+    }
+    srv.start()
+    server = srv
+
+    val base = "http://127.0.0.1:${srv.address.port}"
+    WhatsAppEngineManager.testAllowInsecureLoopback = true
+    WhatsAppEngineManager.testReleasesApiUrlOverride = "$base/releases"
+    WhatsAppEngineManager.testManifestUrlOverride = "$base/runtime-manifest.json"
+    WhatsAppEngineManager.testSupportedAbisOverride = arrayOf("arm64-v8a")
+    WhatsAppEngineManager.testHasInternetOverride = true
+    WhatsAppEngineManager.testFreeBytesOverride = 200L * 1024L * 1024L
+
+    val res = WhatsAppEngineManager.checkForUpdates(context)
+    assertTrue(res.isSuccess)
+    assertEquals("1.1.0", res.getOrNull()?.runtimeVersion)
+    assertEquals(WhatsAppEngineManager.PINNED_RUNTIME_TAG, WhatsAppEngineManager.lastResolvedRuntimeTag)
+    assertTrue(WhatsAppEngineManager.lastUsedFallbackRuntime)
   }
 
   companion object {

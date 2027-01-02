@@ -31,6 +31,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
@@ -54,11 +55,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.lanfilebox.AppUpdateCheckState
+import com.example.lanfilebox.AppUpdateDownloadState
 import com.example.lanfilebox.AppUpgradeManager
 import com.example.lanfilebox.AppUpgradeNotice
 import com.example.lanfilebox.AppUpgradeStatusSnapshot
 import com.example.lanfilebox.AvailableAppUpdate
 import com.example.lanfilebox.UpgradeCompatibilityStatus
+import com.example.lanfilebox.whatsapp.WhatsAppArchiveVerifier
 import com.example.ui.theme.AmberAccent
 import com.example.ui.theme.EmeraldOnline
 import com.example.ui.theme.RoseError
@@ -71,16 +74,34 @@ fun AvailableAppUpdateBanner(
   onCheckDetails: () -> Unit,
   onDismiss: () -> Unit,
   modifier: Modifier = Modifier,
+  downloadState: AppUpdateDownloadState = AppUpdateDownloadState.Idle,
+  onCancelDownload: () -> Unit = {},
+  onOpenInstallPermission: () -> Unit = {},
+  onInstallReadyApk: () -> Unit = {},
 ) {
   val hasSignatureConflict = update.compatibility?.requiresUninstall == true
-  val accent = if (hasSignatureConflict) AmberAccent else MaterialTheme.colorScheme.primary
+  val isVerifiedReady = downloadState is AppUpdateDownloadState.ReadyToInstall && downloadState.tagName == update.tagName
+  val needsPerm = downloadState is AppUpdateDownloadState.NeedsInstallPermission && downloadState.tagName == update.tagName
+  val isDownloading = downloadState is AppUpdateDownloadState.Downloading && downloadState.tagName == update.tagName
+  val isVerifying = downloadState is AppUpdateDownloadState.Verifying && downloadState.tagName == update.tagName
+  val dlError = (downloadState as? AppUpdateDownloadState.Error)?.takeIf { it.tagName == update.tagName }
+
+  val accent = when {
+    dlError != null -> RoseError
+    hasSignatureConflict -> AmberAccent
+    isVerifiedReady -> EmeraldOnline
+    needsPerm -> AmberAccent
+    else -> MaterialTheme.colorScheme.primary
+  }
   val sizeLabel =
     update.apkSizeBytes?.let { bytes ->
       String.format(Locale.US, " • %.1f MB", bytes.toFloat() / (1024f * 1024f))
     }.orEmpty()
   val badgeText =
     when {
+      isVerifiedReady -> "SHA-256 Verified"
       hasSignatureConflict -> stringResource(R.string.update_badge_key_check)
+      update.isZipBundle && update.versionCode != null -> "ZIP • code ${update.versionCode}"
       update.versionCode != null -> "code ${update.versionCode}"
       else -> "New"
     }
@@ -113,7 +134,12 @@ fun AvailableAppUpdateBanner(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
         Icon(
-          imageVector = if (hasSignatureConflict) Icons.Outlined.WarningAmber else Icons.Outlined.SystemUpdate,
+          imageVector =
+            when {
+              isVerifiedReady -> Icons.Outlined.CheckCircle
+              hasSignatureConflict || needsPerm || dlError != null -> Icons.Outlined.WarningAmber
+              else -> Icons.Outlined.SystemUpdate
+            },
           contentDescription = null,
           tint = accent,
           modifier = Modifier.size(20.dp),
@@ -149,7 +175,85 @@ fun AvailableAppUpdateBanner(
         maxLines = 3,
         overflow = TextOverflow.Ellipsis,
       )
-      if (hasSignatureConflict) {
+      if (!update.apkSha256.isNullOrBlank() && !isDownloading && !isVerifying) {
+        Text(
+          text = "APK SHA-256: ${update.apkSha256.take(16)}…${update.apkSha256.takeLast(8)}",
+          style = MaterialTheme.typography.labelSmall,
+          fontFamily = FontFamily.Monospace,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+
+      if (isDownloading) {
+        val dl = downloadState as AppUpdateDownloadState.Downloading
+        val progress =
+          if (dl.totalBytes > 0L) (dl.bytesRead.toFloat() / dl.totalBytes.toFloat()).coerceIn(0f, 1f)
+          else null
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text(
+            text = buildString {
+              append(dl.phaseLabel)
+              append(" ")
+              append(WhatsAppArchiveVerifier.formatBytes(dl.bytesRead))
+              if (dl.totalBytes > 0L) {
+                append(" / ")
+                append(WhatsAppArchiveVerifier.formatBytes(dl.totalBytes))
+              }
+            },
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = accent,
+          )
+          if (progress != null) {
+            LinearProgressIndicator(
+              progress = { progress },
+              color = accent,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          } else {
+            LinearProgressIndicator(
+              color = accent,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+        }
+      } else if (isVerifying) {
+        val ver = downloadState as AppUpdateDownloadState.Verifying
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text(
+            text = ver.phaseLabel,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = accent,
+          )
+          LinearProgressIndicator(
+            color = accent,
+            modifier = Modifier.fillMaxWidth(),
+          )
+        }
+      } else if (isVerifiedReady) {
+        val ready = downloadState as AppUpdateDownloadState.ReadyToInstall
+        Text(
+          text = "SHA-256 verified (${ready.apkSha256.take(12)}…) • Ready to install over v${AppUpgradeManager.status.value.versionName}",
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = EmeraldOnline,
+        )
+      } else if (needsPerm) {
+        Text(
+          text = stringResource(R.string.update_status_needs_permission),
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = AmberAccent,
+        )
+      } else if (dlError != null) {
+        Text(
+          text = dlError.message,
+          style = MaterialTheme.typography.labelSmall,
+          fontWeight = FontWeight.Medium,
+          color = RoseError,
+        )
+      } else if (hasSignatureConflict) {
         Text(
           text = stringResource(R.string.update_conflict_hint),
           style = MaterialTheme.typography.labelSmall,
@@ -157,22 +261,67 @@ fun AvailableAppUpdateBanner(
           color = AmberAccent,
         )
       }
+
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Button(
-          onClick = onDownload,
-          colors = ButtonDefaults.buttonColors(containerColor = accent),
-          modifier = Modifier.heightIn(min = 48.dp).testTag("app_update_download_btn"),
-        ) {
-          Icon(Icons.Outlined.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(6.dp))
-          Text(
-            text = if (update.isDirectApk) stringResource(R.string.update_action_download_apk) else stringResource(R.string.update_action_open_release),
-            fontWeight = FontWeight.Bold,
-          )
+        when {
+          isDownloading || isVerifying -> {
+            OutlinedButton(
+              onClick = onCancelDownload,
+              modifier = Modifier.heightIn(min = 48.dp).testTag("app_update_cancel_btn"),
+            ) {
+              Text(stringResource(R.string.update_action_cancel))
+            }
+          }
+          needsPerm -> {
+            Button(
+              onClick = onOpenInstallPermission,
+              colors = ButtonDefaults.buttonColors(containerColor = AmberAccent),
+              modifier = Modifier.heightIn(min = 48.dp).testTag("app_update_allow_install_btn"),
+            ) {
+              Icon(Icons.Outlined.Security, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(stringResource(R.string.update_action_allow_install), fontWeight = FontWeight.Bold)
+            }
+            OutlinedButton(
+              onClick = onInstallReadyApk,
+              modifier = Modifier.heightIn(min = 48.dp).testTag("app_update_install_ready_btn"),
+            ) {
+              Text(stringResource(R.string.update_action_install_ready))
+            }
+          }
+          isVerifiedReady -> {
+            Button(
+              onClick = onInstallReadyApk,
+              colors = ButtonDefaults.buttonColors(containerColor = EmeraldOnline),
+              modifier = Modifier.heightIn(min = 48.dp).testTag("app_update_install_ready_btn"),
+            ) {
+              Icon(Icons.Outlined.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(stringResource(R.string.update_action_install_ready), fontWeight = FontWeight.Bold)
+            }
+          }
+          else -> {
+            Button(
+              onClick = onDownload,
+              colors = ButtonDefaults.buttonColors(containerColor = accent),
+              modifier = Modifier.heightIn(min = 48.dp).testTag("app_update_download_btn"),
+            ) {
+              Icon(Icons.Outlined.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(
+                text = when {
+                  dlError != null -> stringResource(R.string.update_action_retry)
+                  update.isDirectApk -> stringResource(R.string.update_action_download_install)
+                  else -> stringResource(R.string.update_action_open_release)
+                },
+                fontWeight = FontWeight.Bold,
+              )
+            }
+          }
         }
         OutlinedButton(
           onClick = onCheckDetails,
@@ -291,6 +440,8 @@ fun AppUpgradeHealthCard(
   onOpenDetails: () -> Unit,
   onCopySha1: (String) -> Unit,
   modifier: Modifier = Modifier,
+  downloadState: AppUpdateDownloadState = AppUpdateDownloadState.Idle,
+  onDownloadAvailableUpdate: ((AvailableAppUpdate) -> Unit)? = null,
 ) {
   val accent = if (snapshot.lastMigrationOk) EmeraldOnline else AmberAccent
   val checkStatusText =
@@ -355,6 +506,29 @@ fun AppUpgradeHealthCard(
           color = statusColor,
           modifier = Modifier.testTag("upgrade_health_status_label"),
         )
+      }
+      if (updateCheckState is AppUpdateCheckState.UpdateAvailable && onDownloadAvailableUpdate != null) {
+        val avail = updateCheckState.update
+        val isBusy = downloadState is AppUpdateDownloadState.Downloading || downloadState is AppUpdateDownloadState.Verifying
+        Button(
+          onClick = { onDownloadAvailableUpdate(avail) },
+          enabled = !isBusy,
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+          modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("upgrade_health_install_update_btn"),
+        ) {
+          Icon(Icons.Outlined.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text(
+            text = when (downloadState) {
+              is AppUpdateDownloadState.Downloading -> "${downloadState.phaseLabel}"
+              is AppUpdateDownloadState.Verifying -> downloadState.phaseLabel
+              is AppUpdateDownloadState.ReadyToInstall -> "Install v${avail.versionName} (SHA-256 Verified)"
+              is AppUpdateDownloadState.NeedsInstallPermission -> "Install v${avail.versionName}"
+              else -> if (avail.isDirectApk) "Download & Install v${avail.versionName}" else "Open v${avail.versionName} Release"
+            },
+            fontWeight = FontWeight.Bold,
+          )
+        }
       }
       if (snapshot.signingSha1.isNotBlank()) {
         Text(

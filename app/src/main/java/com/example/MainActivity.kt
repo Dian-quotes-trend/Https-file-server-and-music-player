@@ -182,6 +182,7 @@ import com.example.ui.AccentColorSettingsCard
 import com.example.ui.AdminConsoleDialog
 import com.example.lanfilebox.AppUpdateCheckState
 import com.example.lanfilebox.AppUpdateChecker
+import com.example.lanfilebox.AppUpdateDownloadState
 import com.example.lanfilebox.AppUpgradeManager
 import com.example.ui.AppUpgradeBanner
 import com.example.ui.AppUpgradeDetailsDialog
@@ -445,6 +446,7 @@ fun LanFileBoxScreen(
         Lifecycle.Event.ON_RESUME -> {
           viewModel.refreshEnvironment()
           viewModel.syncClipboardFromForeground()
+          AppUpdateChecker.refreshInstallPermissionIfPending(context)
         }
         else -> Unit
       }
@@ -840,15 +842,23 @@ fun LanFileBoxScreen(
   LaunchedEffect(appPrefsStore) {
     appPrefsStore.syncAppsLauncherPrefsBus()
   }
-  val orderedLauncherApps = remember(appsLauncherPrefs.orderedAppIds) {
-    MobileAppsCatalog.orderedAllApps(appsLauncherPrefs.orderedAppIds)
+  val orderedLauncherApps = remember(appsLauncherPrefs.orderedAppIds, appsLauncherPrefs.customApps) {
+    MobileAppsCatalog.orderedAllApps(appsLauncherPrefs.orderedAppIds, appsLauncherPrefs.customApps)
+  }
+  val dockLauncherApps = remember(appsLauncherPrefs.dockAppIds, appsLauncherPrefs.customApps) {
+    MobileAppsCatalog.resolvedDockApps(
+      appsLauncherPrefs.dockAppIds,
+      MobileAppsCatalog.combinedCatalog(appsLauncherPrefs.customApps),
+    )
   }
   var pendingCheckTargetCode by remember { mutableStateOf<Int?>(null) }
   var pendingCheckTargetSha1 by remember { mutableStateOf<String?>(null) }
   val upgradeStatus by AppUpgradeManager.status.collectAsStateWithLifecycle()
   val updateCheckState by AppUpdateChecker.state.collectAsStateWithLifecycle()
+  val updateDownloadState by AppUpdateChecker.downloadState.collectAsStateWithLifecycle()
   LaunchedEffect(Unit) {
     AppUpdateChecker.checkInBackgroundIfDue(context)
+    AppUpdateChecker.refreshInstallPermissionIfPending(context)
   }
   var settingsFilterQuery by rememberSaveable { mutableStateOf("") }
   val accentHex by AccentColorBus.accentHex.collectAsStateWithLifecycle()
@@ -1065,9 +1075,25 @@ fun LanFileBoxScreen(
                     item(key = "app_update_available_banner") {
                       AvailableAppUpdateBanner(
                         update = available.update,
+                        downloadState = updateDownloadState,
                         onDownload = {
-                          if (!AppUpdateChecker.openDownload(context, available.update)) {
-                            showToastMessage("Unable to open the verified release link.")
+                          AppUpdateChecker.startOneTapUpdate(context, available.update)
+                        },
+                        onCancelDownload = { AppUpdateChecker.cancelDownload() },
+                        onOpenInstallPermission = {
+                          if (!AppUpdateChecker.openInstallUnknownAppsSettings(context)) {
+                            showToastMessage("Open Android Settings -> Install unknown apps to allow installation.")
+                          }
+                        },
+                        onInstallReadyApk = {
+                          val dl = updateDownloadState
+                          val path = when (dl) {
+                            is AppUpdateDownloadState.ReadyToInstall -> dl.apkPath
+                            is AppUpdateDownloadState.NeedsInstallPermission -> dl.apkPath
+                            else -> null
+                          }
+                          if (path == null || !AppUpdateChecker.installDownloadedApk(context, java.io.File(path))) {
+                            AppUpdateChecker.startOneTapUpdate(context, available.update)
                           }
                         },
                         onCheckDetails = {
@@ -2004,6 +2030,8 @@ fun LanFileBoxScreen(
                           AppUpgradeHealthCard(
                             snapshot = upgradeStatus,
                             updateCheckState = updateCheckState,
+                            downloadState = updateDownloadState,
+                            onDownloadAvailableUpdate = { avail -> AppUpdateChecker.startOneTapUpdate(context, avail) },
                             onCheckForUpdates = { AppUpdateChecker.checkInBackgroundIfDue(context, force = true) },
                             onOpenDetails = {
                               pendingCheckTargetCode = null
@@ -2147,6 +2175,7 @@ fun LanFileBoxScreen(
     }
 
     fun launchMobileApp(item: MobileAppItem) {
+      appPrefsStore.recordRecentApp(item.id)
       if (item.category == com.example.lanfilebox.hub.MobileAppCategory.WEB) {
         val safeUrl =
           when (val action = item.action) {
@@ -2161,6 +2190,7 @@ fun LanFileBoxScreen(
               com.example.lanfilebox.hub.AppIntentRouter.FEATURE_WEB_APP,
             )
             putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_BROWSER_URL, safeUrl)
+            putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_ID, item.id)
             putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_TITLE, item.label)
             putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_ACCENT, item.badgeColorStart)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -2223,6 +2253,26 @@ fun LanFileBoxScreen(
           showToastMessage(context.getString(R.string.apps_layout_reset_toast))
         },
         onLaunchApp = ::launchMobileApp,
+        dockApps = dockLauncherApps,
+        onAddCustomWebApp = { label, url, colorStart, colorEnd ->
+          val created = appPrefsStore.addCustomWebApp(label, url, colorStart, colorEnd)
+          if (created != null) {
+            showToastMessage(context.getString(R.string.apps_custom_added_toast, created.label))
+          } else {
+            showToastMessage(context.getString(R.string.apps_custom_invalid_url))
+          }
+        },
+        onRemoveCustomApp = { appId ->
+          appPrefsStore.removeCustomWebApp(appId)
+        },
+        onToggleDockPin = { appId ->
+          val pinnedNow = appPrefsStore.toggleDockPin(appId)
+          showToastMessage(
+            context.getString(
+              if (pinnedNow) R.string.apps_dock_pinned_toast else R.string.apps_dock_unpinned_toast,
+            ),
+          )
+        },
         onSearchWeb = { safeSearchUrl ->
           val hubIntent = Intent(context, ServerHubActivity::class.java).apply {
             putExtra(
@@ -2230,6 +2280,7 @@ fun LanFileBoxScreen(
               com.example.lanfilebox.hub.AppIntentRouter.FEATURE_WEB_APP,
             )
             putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_BROWSER_URL, safeSearchUrl)
+            putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_ID, "search_web")
             putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_TITLE, "Search")
             putExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_ACCENT, 0xFF4285F4L)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -2802,6 +2853,8 @@ fun LanFileBoxScreen(
               AppUpgradeHealthCard(
                 snapshot = upgradeStatus,
                 updateCheckState = updateCheckState,
+                downloadState = updateDownloadState,
+                onDownloadAvailableUpdate = { avail -> AppUpdateChecker.startOneTapUpdate(context, avail) },
                 onCheckForUpdates = { AppUpdateChecker.checkInBackgroundIfDue(context, force = true) },
                 onOpenDetails = {
                   pendingCheckTargetCode = null

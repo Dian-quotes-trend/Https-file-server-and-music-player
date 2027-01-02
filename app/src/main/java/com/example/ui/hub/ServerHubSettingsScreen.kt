@@ -118,6 +118,7 @@ fun ServerHubSettingsScreen(
   val appsLauncherPrefs by AppsLauncherPrefsBus.state.collectAsStateWithLifecycle()
   val upgradeSnapshot by AppUpgradeManager.status.collectAsStateWithLifecycle()
   val updateCheckState by AppUpdateChecker.state.collectAsStateWithLifecycle()
+  val updateDownloadState by AppUpdateChecker.downloadState.collectAsStateWithLifecycle()
 
   val isRunning = runtime.status == ServerStatus.RUNNING
   var refreshTick by remember { mutableIntStateOf(0) }
@@ -184,7 +185,10 @@ fun ServerHubSettingsScreen(
 
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_RESUME) syncFromPrefs()
+      if (event == Lifecycle.Event.ON_RESUME) {
+        syncFromPrefs()
+        AppUpdateChecker.refreshInstallPermissionIfPending(context)
+      }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -797,6 +801,8 @@ fun ServerHubSettingsScreen(
           AppUpgradeHealthCard(
             snapshot = upgradeSnapshot,
             updateCheckState = updateCheckState,
+            downloadState = updateDownloadState,
+            onDownloadAvailableUpdate = { avail -> AppUpdateChecker.startOneTapUpdate(context, avail) },
             onCheckForUpdates = {
               AppUpdateChecker.checkNow(context, force = true)
               showMessage("Checking for updates…")

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Nightlight
 import androidx.compose.material.icons.outlined.QrCode2
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -73,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -93,8 +96,12 @@ import com.example.QrCodeGenerator
 import com.example.R
 import com.example.ServerPreferences
 import com.example.ServerRuntimeBus
+import com.example.TrustedWifiMonitor
+import com.example.lanfilebox.ShareAccessManager
+import com.example.lanfilebox.ShareLinkEntry
 import com.example.lanfilebox.TrustedDeviceManager
 import com.example.lanfilebox.TrustedDeviceRecord
+import com.example.lanfilebox.hub.WifiDirectProtocol
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -105,18 +112,54 @@ fun HubQrCodeDialog(
   copied: Boolean,
   onCopy: () -> Unit,
   onDismiss: () -> Unit,
+  activeWifiSsid: String = "",
+  initialWifiPassphrase: String = "",
+  onSaveWifiPassphrase: (ssid: String, passphrase: String) -> Unit = { _, _ -> },
+  onCopyText: (label: String, value: String) -> Unit = { _, _ -> },
 ) {
+  val context = LocalContext.current
+  var selectedTab by remember { mutableIntStateOf(0) } // 0 = Server & Guest, 1 = Wi-Fi Connect
+  var guestShare by remember {
+    mutableStateOf<ShareLinkEntry?>(
+      ShareAccessManager.listShares(context).firstOrNull {
+        it.isActive() && it.label == "Quick Hub Guest"
+      },
+    )
+  }
+  var showGuestQrInstead by remember { mutableStateOf(false) }
+
+  val detectedSsid = remember(activeWifiSsid) {
+    activeWifiSsid.trim().ifBlank { TrustedWifiMonitor.readCurrentWifiSsid(context).orEmpty() }
+  }
+  var wifiSsid by remember(detectedSsid) { mutableStateOf(detectedSsid) }
+  var wifiPassphrase by remember(initialWifiPassphrase) { mutableStateOf(initialWifiPassphrase) }
+  var showWifiPassword by remember { mutableStateOf(false) }
+  var localCopiedTag by remember { mutableStateOf<String?>(null) }
+
+  val baseLanUrl = url.trimEnd('/')
+  val activeGuestUrl = guestShare?.let { "$baseLanUrl/s/${it.token}" }
+  val activeServerQrText = if (showGuestQrInstead && activeGuestUrl != null) activeGuestUrl else url
+  val wifiQrPayload = remember(wifiSsid, wifiPassphrase) {
+    if (wifiSsid.isBlank()) ""
+    else WifiDirectProtocol.buildWifiQrPayload(wifiSsid, wifiPassphrase)
+  }
+  val activeQrPayload = if (selectedTab == 0) activeServerQrText else wifiQrPayload
+
   val qrBitmap by
-    produceState<Bitmap?>(initialValue = null, key1 = url) {
+    produceState<Bitmap?>(initialValue = null, key1 = activeQrPayload) {
       value =
-        withContext(Dispatchers.Default) {
-          runCatching {
-            QrCodeGenerator.renderBitmap(
-              text = url,
-              targetPixelSize = 640,
-              quietZoneModules = QrCodeGenerator.DEFAULT_QUIET_ZONE_MODULES,
-            )
-          }.getOrNull()
+        if (activeQrPayload.isBlank()) {
+          null
+        } else {
+          withContext(Dispatchers.Default) {
+            runCatching {
+              QrCodeGenerator.renderBitmap(
+                text = activeQrPayload,
+                targetPixelSize = 640,
+                quietZoneModules = QrCodeGenerator.DEFAULT_QUIET_ZONE_MODULES,
+              )
+            }.getOrNull()
+          }
         }
     }
 
@@ -139,7 +182,7 @@ fun HubQrCodeDialog(
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -174,13 +217,37 @@ fun HubQrCodeDialog(
           }
         }
 
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          FilterChip(
+            selected = selectedTab == 0,
+            onClick = { selectedTab = 0 },
+            label = { Text(stringResource(R.string.qr_tab_server_guest), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            leadingIcon = {
+              Icon(imageVector = Icons.Outlined.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+            },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_qr_tab_server"),
+          )
+          FilterChip(
+            selected = selectedTab == 1,
+            onClick = { selectedTab = 1 },
+            label = { Text(stringResource(R.string.qr_tab_wifi_connect), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            leadingIcon = {
+              Icon(imageVector = Icons.Outlined.Wifi, contentDescription = null, modifier = Modifier.size(16.dp))
+            },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_qr_tab_wifi"),
+          )
+        }
+
         // Pure-white quiet zone container ensures reliable camera scanning in dark mode.
         Surface(
           shape = RoundedCornerShape(16.dp),
           color = Color.White,
           border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
           modifier =
-            Modifier.fillMaxWidth(0.78f)
+            Modifier.fillMaxWidth(0.76f)
               .aspectRatio(1f)
               .testTag("hub_qr_image_container"),
         ) {
@@ -189,90 +256,303 @@ fun HubQrCodeDialog(
             modifier = Modifier.padding(12.dp),
           ) {
             val bmp = qrBitmap
-            if (bmp != null) {
-              Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = "QR code for $url",
-                contentScale = ContentScale.Fit,
-                filterQuality = FilterQuality.None,
-                modifier = Modifier.fillMaxWidth().aspectRatio(1f),
-              )
-            } else {
-              CircularProgressIndicator(
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(32.dp),
-              )
+            when {
+              activeQrPayload.isBlank() -> {
+                Text(
+                  text = "Enter your Wi-Fi network name below to generate a scannable join QR.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = Color(0xFF475569),
+                  textAlign = TextAlign.Center,
+                )
+              }
+              bmp != null -> {
+                Image(
+                  bitmap = bmp.asImageBitmap(),
+                  contentDescription = "QR code",
+                  contentScale = ContentScale.Fit,
+                  filterQuality = FilterQuality.None,
+                  modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                )
+              }
+              else -> {
+                CircularProgressIndicator(
+                  color = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(32.dp),
+                )
+              }
             }
           }
         }
 
-        Text(
-          text = url,
-          style = MaterialTheme.typography.bodyMedium,
-          fontFamily = FontFamily.Monospace,
-          fontWeight = FontWeight.SemiBold,
-          color = MaterialTheme.colorScheme.primary,
-          textAlign = TextAlign.Center,
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
-          modifier = Modifier.testTag("hub_qr_url_text"),
-        )
+        if (selectedTab == 0) {
+          Text(
+            text = activeServerQrText,
+            style = MaterialTheme.typography.bodyMedium,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("hub_qr_url_text"),
+          )
 
-        if (isHttps) {
+          // 1-Tap Temporary Guest Link (30m)
           Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth(),
           ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Column(
+              modifier = Modifier.padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              val currentGuest = guestShare?.takeIf { it.isActive() }
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text(
+                  text = "1-Tap Guest Pass",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (currentGuest != null) {
+                  val minsLeft = ((currentGuest.expiresAtMs - System.currentTimeMillis()) / 60_000L)
+                    .coerceAtLeast(1L)
+                  Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                  ) {
+                    Text(
+                      text = "Code ${currentGuest.token.take(6).uppercase()} • ${minsLeft}m left",
+                      style = MaterialTheme.typography.labelSmall,
+                      fontWeight = FontWeight.SemiBold,
+                      color = MaterialTheme.colorScheme.primary,
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                  }
+                }
+              }
+
+              if (currentGuest == null) {
+                Text(
+                  text = "Create a temporary read-only link (30 min, up to 15 opens) without sharing your Admin PIN.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(
+                  onClick = {
+                    val created = ShareAccessManager.createShare(
+                      context = context,
+                      driveId = "internal",
+                      relPath = "/",
+                      isDirectory = true,
+                      label = "Quick Hub Guest",
+                      expiresInMinutes = 30,
+                      maxUses = 15,
+                    )
+                    guestShare = created
+                    showGuestQrInstead = true
+                  },
+                  modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("hub_qr_generate_guest_button"),
+                  shape = RoundedCornerShape(12.dp),
+                ) {
+                  Icon(imageVector = Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text("Create 30-Min Guest Code")
+                }
+              } else {
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  FilterChip(
+                    selected = !showGuestQrInstead,
+                    onClick = { showGuestQrInstead = false },
+                    label = { Text("Server QR", maxLines = 1) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                  )
+                  FilterChip(
+                    selected = showGuestQrInstead,
+                    onClick = { showGuestQrInstead = true },
+                    label = { Text("Guest QR", maxLines = 1) },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                  )
+                }
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  OutlinedButton(
+                    onClick = {
+                      onCopyText("Guest Link", "$baseLanUrl/s/${currentGuest.token}")
+                      localCopiedTag = "guest"
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(10.dp),
+                  ) {
+                    Text(if (localCopiedTag == "guest") "Copied Link" else "Copy Guest")
+                  }
+                  OutlinedButton(
+                    onClick = {
+                      ShareAccessManager.revokeShare(context, currentGuest.token)
+                      guestShare = null
+                      showGuestQrInstead = false
+                    },
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(10.dp),
+                  ) {
+                    Text("Revoke", color = MaterialTheme.colorScheme.error)
+                  }
+                }
+              }
+            }
+          }
+
+          if (isHttps) {
+            Surface(
+              shape = RoundedCornerShape(12.dp),
+              color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f),
+              border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.4f)),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Security,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.tertiary,
+                  modifier = Modifier.size(18.dp),
+                )
+                Text(
+                  text = "HTTPS is active with a local certificate. Accept the browser trust warning on the client device to open files.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+              }
+            }
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            OutlinedButton(
+              onClick = onDismiss,
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+              shape = RoundedCornerShape(12.dp),
+            ) {
+              Text("Close")
+            }
+            Button(
+              onClick = {
+                if (showGuestQrInstead && activeGuestUrl != null) {
+                  onCopyText("Guest Link", activeGuestUrl)
+                  localCopiedTag = "guest"
+                } else {
+                  onCopy()
+                }
+              },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_qr_copy_button"),
+              shape = RoundedCornerShape(12.dp),
+              colors =
+                ButtonDefaults.buttonColors(
+                  containerColor = MaterialTheme.colorScheme.primary,
+                  contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
             ) {
               Icon(
-                imageVector = Icons.Outlined.Security,
+                imageVector = if (copied || localCopiedTag == "guest") Icons.Outlined.Check else Icons.Outlined.ContentCopy,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.tertiary,
                 modifier = Modifier.size(18.dp),
               )
+              Spacer(modifier = Modifier.width(6.dp))
               Text(
-                text = "HTTPS is active with a local certificate. Accept the browser trust warning on the client device to open files.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                when {
+                  showGuestQrInstead && localCopiedTag == "guest" -> "Copied"
+                  showGuestQrInstead -> "Copy Guest"
+                  copied -> "Copied"
+                  else -> "Copy URL"
+                },
               )
             }
           }
-        }
-
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          OutlinedButton(
-            onClick = onDismiss,
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            shape = RoundedCornerShape(12.dp),
+        } else {
+          OutlinedTextField(
+            value = wifiSsid,
+            onValueChange = { wifiSsid = it },
+            label = { Text("Wi-Fi Network (SSID)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("hub_qr_wifi_ssid_input"),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+          )
+          OutlinedTextField(
+            value = wifiPassphrase,
+            onValueChange = {
+              wifiPassphrase = it
+              if (wifiSsid.isNotBlank()) {
+                onSaveWifiPassphrase(wifiSsid, it)
+              }
+            },
+            label = { Text("Wi-Fi Password (optional if open)") },
+            singleLine = true,
+            visualTransformation =
+              if (showWifiPassword) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+              IconButton(onClick = { showWifiPassword = !showWifiPassword }) {
+                Icon(
+                  imageVector =
+                    if (showWifiPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                  contentDescription = if (showWifiPassword) "Hide password" else "Show password",
+                )
+              }
+            },
+            modifier = Modifier.fillMaxWidth().testTag("hub_qr_wifi_pass_input"),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+          )
+          Text(
+            text = "Scan with another phone’s Camera app to join the Wi-Fi network before opening the LAN URL.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            Text("Close")
-          }
-          Button(
-            onClick = onCopy,
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_qr_copy_button"),
-            shape = RoundedCornerShape(12.dp),
-            colors =
-              ButtonDefaults.buttonColors(
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-              ),
-          ) {
-            Icon(
-              imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-              contentDescription = null,
-              modifier = Modifier.size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(if (copied) "Copied" else "Copy URL")
+            OutlinedButton(
+              onClick = onDismiss,
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+              shape = RoundedCornerShape(12.dp),
+            ) {
+              Text("Close")
+            }
+            Button(
+              enabled = wifiSsid.isNotBlank(),
+              onClick = {
+                onSaveWifiPassphrase(wifiSsid, wifiPassphrase)
+                val summary = if (wifiPassphrase.isBlank()) "SSID: $wifiSsid" else "SSID: $wifiSsid\nPassword: $wifiPassphrase"
+                onCopyText("Wi-Fi Credentials", summary)
+                localCopiedTag = "wifi"
+              },
+              modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("hub_qr_wifi_copy_button"),
+              shape = RoundedCornerShape(12.dp),
+            ) {
+              Icon(
+                imageVector = if (localCopiedTag == "wifi") Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(if (localCopiedTag == "wifi") "Copied" else "Copy Wi-Fi")
+            }
           }
         }
       }

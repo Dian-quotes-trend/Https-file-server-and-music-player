@@ -22,11 +22,13 @@ class AppIntentRouterTest {
     assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_LUDO), AppIntentRouter.parseUriString("lanfilebox://games/ludo"))
     assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_CHESS), AppIntentRouter.parseUriString("lanfilebox://games/chess"))
     assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_WHATSAPP), AppIntentRouter.parseUriString("lanfilebox://whatsapp"))
+    assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_MESSAGES), AppIntentRouter.parseUriString("lanfilebox://messages"))
     assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_ALERTS), AppIntentRouter.parseUriString("lanfilebox://alerts"))
     assertEquals(
       AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_QUICK_CONTROLS),
       AppIntentRouter.parseUriString("lanfilebox://quick_controls"),
     )
+    assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_TOUCH), AppIntentRouter.parseUriString("lanfilebox://touch"))
     assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_PHONE), AppIntentRouter.parseUriString("lanfilebox://phone"))
     assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_ASSISTANT), AppIntentRouter.parseUriString("lanfilebox://assistant"))
     assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_WIFI_DIRECT), AppIntentRouter.parseUriString("lanfilebox://wifi_direct"))
@@ -48,6 +50,8 @@ class AppIntentRouterTest {
     assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_HUB), AppIntentRouter.parseFeatureString("Full Screen Hub"))
     assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_LUDO), AppIntentRouter.parseFeatureString("Play Ludo!"))
     assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_CHESS), AppIntentRouter.parseFeatureString("play-chess"))
+    assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_MESSAGES), AppIntentRouter.parseFeatureString("Messages"))
+    assertEquals(AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_TOUCH), AppIntentRouter.parseFeatureString("Touchpad"))
     assertEquals(AppIntentCommand.OpenMusicPlayer, AppIntentRouter.parseFeatureString("Music Player"))
     assertEquals(
       AppIntentCommand.OpenHubFeature(AppIntentRouter.FEATURE_BROWSER, browserUrl = "http://192.168.1.5:8080"),

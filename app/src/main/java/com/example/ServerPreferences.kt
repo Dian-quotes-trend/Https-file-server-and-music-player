@@ -1125,6 +1125,146 @@ class ServerPreferences(context: Context) {
     prefs.edit().putInt(KEY_RECYCLE_BIN_RETENTION_DAYS, normalized).apply()
   }
 
+  fun getCustomWebApps(): List<com.example.lanfilebox.hub.MobileAppItem> {
+    return com.example.lanfilebox.hub.MobileAppsCatalog.decodeCustomWebAppsJson(
+      prefs.getString(KEY_APPS_CUSTOM_JSON, null),
+    )
+  }
+
+  fun addCustomWebApp(
+    label: String,
+    rawUrl: String,
+    colorStart: Long,
+    colorEnd: Long,
+  ): com.example.lanfilebox.hub.MobileAppItem? {
+    val id = "custom_${java.util.UUID.randomUUID().toString().take(8)}"
+    val created =
+      com.example.lanfilebox.hub.MobileAppsCatalog.buildCustomWebApp(
+        id = id,
+        label = label,
+        url = rawUrl,
+        colorStart = colorStart,
+        colorEnd = colorEnd,
+      ) ?: return null
+    val updatedCustom = getCustomWebApps() + created
+    val updatedOrder =
+      com.example.lanfilebox.hub.MobileAppsCatalog.normalizeOrder(
+        getAppsOrderIds() + created.id,
+        com.example.lanfilebox.hub.MobileAppsCatalog.combinedCatalog(updatedCustom),
+      )
+    prefs.edit()
+      .putString(KEY_APPS_CUSTOM_JSON, com.example.lanfilebox.hub.MobileAppsCatalog.encodeCustomWebAppsJson(updatedCustom))
+      .putString(KEY_APPS_ORDER_CSV, com.example.lanfilebox.hub.MobileAppsCatalog.encodeOrderCsv(updatedOrder))
+      .apply()
+    syncAppsLauncherPrefsBus()
+    return created
+  }
+
+  fun removeCustomWebApp(appId: String) {
+    val updatedCustom = getCustomWebApps().filterNot { it.id == appId }
+    val catalog = com.example.lanfilebox.hub.MobileAppsCatalog.combinedCatalog(updatedCustom)
+    val updatedOrder = com.example.lanfilebox.hub.MobileAppsCatalog.normalizeOrder(getAppsOrderIds().filterNot { it == appId }, catalog)
+    val updatedDock = com.example.lanfilebox.hub.MobileAppsCatalog.normalizeDockIds(
+      getDockAppIds(catalog).filterNot { it == appId },
+      catalog.map { it.id }.toSet(),
+    )
+    prefs.edit()
+      .putString(KEY_APPS_CUSTOM_JSON, com.example.lanfilebox.hub.MobileAppsCatalog.encodeCustomWebAppsJson(updatedCustom))
+      .putString(KEY_APPS_ORDER_CSV, com.example.lanfilebox.hub.MobileAppsCatalog.encodeOrderCsv(updatedOrder))
+      .putString(KEY_APPS_DOCK_IDS_CSV, com.example.lanfilebox.hub.MobileAppsCatalog.encodeOrderCsv(updatedDock))
+      .remove("$KEY_WEB_APP_LAST_URL_PREFIX$appId")
+      .apply()
+    syncAppsLauncherPrefsBus()
+  }
+
+  fun getDockAppIds(
+    catalog: List<com.example.lanfilebox.hub.MobileAppItem> =
+      com.example.lanfilebox.hub.MobileAppsCatalog.combinedCatalog(getCustomWebApps()),
+  ): List<String> {
+    val raw = prefs.getString(KEY_APPS_DOCK_IDS_CSV, null)
+    val parsed = com.example.lanfilebox.hub.MobileAppsCatalog.parseOrderCsv(raw)
+    return com.example.lanfilebox.hub.MobileAppsCatalog.normalizeDockIds(
+      savedDockIds = parsed,
+      validIds = catalog.map { it.id }.toSet(),
+    )
+  }
+
+  fun toggleDockPin(appId: String): Boolean {
+    val catalog = com.example.lanfilebox.hub.MobileAppsCatalog.combinedCatalog(getCustomWebApps())
+    val validIds = catalog.map { it.id }.toSet()
+    if (appId !in validIds) return false
+    val current = getDockAppIds(catalog).toMutableList()
+    val pinnedNow: Boolean
+    if (appId in current) {
+      if (current.size <= 1) return true
+      current.remove(appId)
+      pinnedNow = false
+    } else {
+      if (current.size >= com.example.lanfilebox.hub.MobileAppsCatalog.MAX_DOCK_APPS) {
+        val dropIdx = current.indexOfFirst { it != "settings" }.let { if (it >= 0) it else 0 }
+        current.removeAt(dropIdx)
+      }
+      current.add(appId)
+      pinnedNow = true
+    }
+    prefs.edit()
+      .putString(KEY_APPS_DOCK_IDS_CSV, com.example.lanfilebox.hub.MobileAppsCatalog.encodeOrderCsv(current))
+      .apply()
+    syncAppsLauncherPrefsBus()
+    return pinnedNow
+  }
+
+  fun getRecentAppIds(): List<String> {
+    val raw = prefs.getString(KEY_APPS_RECENT_IDS_CSV, null)
+    return com.example.lanfilebox.hub.MobileAppsCatalog.parseOrderCsv(raw).take(6)
+  }
+
+  fun recordRecentApp(appId: String) {
+    val clean = appId.trim()
+    if (clean.isEmpty()) return
+    val next = (listOf(clean) + getRecentAppIds().filterNot { it == clean }).take(6)
+    prefs.edit()
+      .putString(KEY_APPS_RECENT_IDS_CSV, com.example.lanfilebox.hub.MobileAppsCatalog.encodeOrderCsv(next))
+      .apply()
+    syncAppsLauncherPrefsBus()
+  }
+
+  fun getLastWebAppUrl(appId: String): String? {
+    val cleanId = appId.trim()
+    if (cleanId.isEmpty()) return null
+    val raw = prefs.getString("$KEY_WEB_APP_LAST_URL_PREFIX$cleanId", null) ?: return null
+    return if (com.example.lanfilebox.hub.MobileAppsCatalog.isSafeHttpsUrl(raw)) raw else null
+  }
+
+  fun saveLastWebAppUrl(appId: String, url: String) {
+    val cleanId = appId.trim()
+    if (cleanId.isEmpty()) return
+    val safeUrl = com.example.lanfilebox.hub.AppIntentRouter.sanitizeWebUrl(url) ?: return
+    if (!com.example.lanfilebox.hub.MobileAppsCatalog.isSafeHttpsUrl(safeUrl)) return
+    prefs.edit().putString("$KEY_WEB_APP_LAST_URL_PREFIX$cleanId", safeUrl).apply()
+  }
+
+  fun clearLastWebAppUrl(appId: String) {
+    val cleanId = appId.trim()
+    if (cleanId.isEmpty()) return
+    prefs.edit().remove("$KEY_WEB_APP_LAST_URL_PREFIX$cleanId").apply()
+  }
+
+  fun getSavedWifiQrPassphrase(ssid: String): String {
+    val clean = ssid.trim()
+    if (clean.isEmpty()) return ""
+    return prefs.getString("$KEY_WIFI_QR_PASS_PREFIX${sha256Hex(clean).take(16)}", "").orEmpty()
+  }
+
+  fun saveWifiQrPassphrase(ssid: String, passphrase: String) {
+    val clean = ssid.trim()
+    if (clean.isEmpty()) return
+    val key = "$KEY_WIFI_QR_PASS_PREFIX${sha256Hex(clean).take(16)}"
+    prefs.edit().apply {
+      if (passphrase.isEmpty()) remove(key) else putString(key, passphrase)
+    }.apply()
+  }
+
   fun getAppsLayoutMode(): com.example.lanfilebox.hub.AppsLayoutMode =
     com.example.lanfilebox.hub.AppsLayoutMode.fromStorageKey(
       prefs.getString(KEY_APPS_LAYOUT_MODE, null)
@@ -1132,45 +1272,51 @@ class ServerPreferences(context: Context) {
 
   fun setAppsLayoutMode(mode: com.example.lanfilebox.hub.AppsLayoutMode) {
     prefs.edit().putString(KEY_APPS_LAYOUT_MODE, mode.storageKey).apply()
-    AppsLauncherPrefsBus.update(
-      layoutMode = mode,
-      orderedAppIds = getAppsOrderIds(),
-    )
+    syncAppsLauncherPrefsBus()
   }
 
   fun getAppsOrderIds(): List<String> {
+    val catalog = com.example.lanfilebox.hub.MobileAppsCatalog.combinedCatalog(getCustomWebApps())
     val raw = prefs.getString(KEY_APPS_ORDER_CSV, null)
     val parsed = com.example.lanfilebox.hub.MobileAppsCatalog.parseOrderCsv(raw)
-    return com.example.lanfilebox.hub.MobileAppsCatalog.normalizeOrder(parsed)
+    return com.example.lanfilebox.hub.MobileAppsCatalog.normalizeOrder(parsed, catalog)
   }
 
   fun setAppsOrderIds(ids: List<String>) {
-    val normalized = com.example.lanfilebox.hub.MobileAppsCatalog.normalizeOrder(ids)
+    val catalog = com.example.lanfilebox.hub.MobileAppsCatalog.combinedCatalog(getCustomWebApps())
+    val normalized = com.example.lanfilebox.hub.MobileAppsCatalog.normalizeOrder(ids, catalog)
     prefs.edit()
       .putString(KEY_APPS_ORDER_CSV, com.example.lanfilebox.hub.MobileAppsCatalog.encodeOrderCsv(normalized))
       .apply()
-    AppsLauncherPrefsBus.update(
-      layoutMode = getAppsLayoutMode(),
-      orderedAppIds = normalized,
-    )
+    syncAppsLauncherPrefsBus()
   }
 
   fun resetAppsLauncherLayout() {
-    val defaults = com.example.lanfilebox.hub.MobileAppsCatalog.defaultOrderIds()
+    val customApps = getCustomWebApps()
+    val defaults = com.example.lanfilebox.hub.MobileAppsCatalog.defaultOrderIds(customApps)
     prefs.edit()
       .putString(KEY_APPS_LAYOUT_MODE, com.example.lanfilebox.hub.AppsLayoutMode.DEFAULT.storageKey)
       .remove(KEY_APPS_ORDER_CSV)
+      .remove(KEY_APPS_DOCK_IDS_CSV)
       .apply()
     AppsLauncherPrefsBus.update(
       layoutMode = com.example.lanfilebox.hub.AppsLayoutMode.DEFAULT,
       orderedAppIds = defaults,
+      customApps = customApps,
+      dockAppIds = com.example.lanfilebox.hub.MobileAppsCatalog.DEFAULT_DOCK_IDS,
+      recentAppIds = getRecentAppIds(),
     )
   }
 
   fun syncAppsLauncherPrefsBus() {
+    val customApps = getCustomWebApps()
+    val catalog = com.example.lanfilebox.hub.MobileAppsCatalog.combinedCatalog(customApps)
     AppsLauncherPrefsBus.update(
       layoutMode = getAppsLayoutMode(),
       orderedAppIds = getAppsOrderIds(),
+      customApps = customApps,
+      dockAppIds = getDockAppIds(catalog),
+      recentAppIds = getRecentAppIds(),
     )
   }
 
@@ -1271,6 +1417,11 @@ class ServerPreferences(context: Context) {
     private const val KEY_AUDIO_SERVER_STATUS_SOUND_ENABLED = "audio_server_status_sound_enabled"
     private const val KEY_APPS_LAYOUT_MODE = "apps_layout_mode"
     private const val KEY_APPS_ORDER_CSV = "apps_order_csv"
+    private const val KEY_APPS_CUSTOM_JSON = "apps_custom_web_json"
+    private const val KEY_APPS_DOCK_IDS_CSV = "apps_dock_ids_csv"
+    private const val KEY_APPS_RECENT_IDS_CSV = "apps_recent_ids_csv"
+    private const val KEY_WEB_APP_LAST_URL_PREFIX = "webapp_last_url_"
+    private const val KEY_WIFI_QR_PASS_PREFIX = "wifi_qr_pass_"
     private const val HEX_CHARS = "0123456789abcdef"
 
     const val DEFAULT_RECYCLE_BIN_RETENTION_DAYS = 14
@@ -1352,6 +1503,9 @@ class ServerPreferences(context: Context) {
 data class AppsLauncherPrefsSnapshot(
   val layoutMode: com.example.lanfilebox.hub.AppsLayoutMode = com.example.lanfilebox.hub.AppsLayoutMode.DEFAULT,
   val orderedAppIds: List<String> = com.example.lanfilebox.hub.MobileAppsCatalog.defaultOrderIds(),
+  val customApps: List<com.example.lanfilebox.hub.MobileAppItem> = emptyList(),
+  val dockAppIds: List<String> = com.example.lanfilebox.hub.MobileAppsCatalog.DEFAULT_DOCK_IDS,
+  val recentAppIds: List<String> = emptyList(),
 )
 
 /**
@@ -1365,10 +1519,17 @@ object AppsLauncherPrefsBus {
   fun update(
     layoutMode: com.example.lanfilebox.hub.AppsLayoutMode,
     orderedAppIds: List<String>,
+    customApps: List<com.example.lanfilebox.hub.MobileAppItem> = _state.value.customApps,
+    dockAppIds: List<String> = _state.value.dockAppIds,
+    recentAppIds: List<String> = _state.value.recentAppIds,
   ) {
+    val catalog = com.example.lanfilebox.hub.MobileAppsCatalog.combinedCatalog(customApps)
     _state.value = AppsLauncherPrefsSnapshot(
       layoutMode = layoutMode,
-      orderedAppIds = com.example.lanfilebox.hub.MobileAppsCatalog.normalizeOrder(orderedAppIds),
+      orderedAppIds = com.example.lanfilebox.hub.MobileAppsCatalog.normalizeOrder(orderedAppIds, catalog),
+      customApps = customApps,
+      dockAppIds = com.example.lanfilebox.hub.MobileAppsCatalog.normalizeDockIds(dockAppIds, catalog.map { it.id }.toSet()),
+      recentAppIds = recentAppIds.distinct().take(6),
     )
   }
 }

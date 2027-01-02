@@ -77,6 +77,7 @@ import com.example.lanfilebox.cloud.AdminConfig
 import com.example.lanfilebox.cloud.AdminDeviceMetricDoc
 import com.example.lanfilebox.cloud.BillingConfig
 import com.example.lanfilebox.cloud.BillingConfigManager
+import com.example.lanfilebox.cloud.DeviceEnvironmentFilter
 import com.example.lanfilebox.cloud.PaymentSubmissionDoc
 import com.example.lanfilebox.cloud.ProEntitlementManager
 import com.example.lanfilebox.cloud.PublicBugReportDoc
@@ -107,6 +108,7 @@ fun AdminConsoleDialog(
   var selectedTab by remember { mutableIntStateOf(0) } // 0=Analytics, 1=Devices, 2=Proofs, 3=Bugs, 4=Billing
   var searchQuery by remember { mutableStateOf("") }
   var deviceFilter by remember { mutableStateOf("all") } // all | active7d | signed_in | pro
+  var showEmulatorDevices by remember { mutableStateOf(false) }
   var devices by remember { mutableStateOf<List<AdminDeviceMetricDoc>>(emptyList()) }
   var users by remember { mutableStateOf<List<UserProfileDoc>>(emptyList()) }
   var entitlements by remember { mutableStateOf<List<AdminAccountEntitlement>>(emptyList()) }
@@ -171,7 +173,7 @@ fun AdminConsoleDialog(
     }
   }
 
-  val analytics = remember(devices, users, entitlements, trialClaims, submissions, liveBilling) {
+  val analytics = remember(devices, users, entitlements, trialClaims, submissions, liveBilling, showEmulatorDevices) {
     AdminAnalyticsEngine.compute(
       devices = devices,
       users = users,
@@ -179,6 +181,7 @@ fun AdminConsoleDialog(
       trialClaims = trialClaims,
       submissions = submissions,
       billingConfig = liveBilling,
+      includeEmulators = showEmulatorDevices,
     )
   }
 
@@ -186,9 +189,14 @@ fun AdminConsoleDialog(
   val pendingCount = analytics.pendingReviewCount
   val openBugCount = remember(bugReports) { bugReports.count { !it.status.equals("resolved", ignoreCase = true) } }
 
-  val filteredDevices = remember(devices, searchQuery, deviceFilter) {
+  val visibleDevices = remember(devices, showEmulatorDevices) {
+    if (showEmulatorDevices) devices
+    else devices.filterNot { DeviceEnvironmentFilter.isEmulatorOrBuildMetric(it) }
+  }
+
+  val filteredDevices = remember(visibleDevices, searchQuery, deviceFilter) {
     val q = searchQuery.trim().lowercase(Locale.US)
-    devices.filter { d ->
+    visibleDevices.filter { d ->
       val filterOk = when (deviceFilter) {
         "active7d" -> d.opensLast7Days > 0L || d.activeDaysLast7Days > 0L
         "signed_in" -> d.signedIn
@@ -346,6 +354,19 @@ fun AdminConsoleDialog(
                   onClick = { deviceFilter = id },
                   label = { Text(lbl) },
                   modifier = Modifier.heightIn(min = 48.dp),
+                )
+              }
+              if (analytics.filteredEmulatorDevicesCount > 0) {
+                FilterChip(
+                  selected = !showEmulatorDevices,
+                  onClick = { showEmulatorDevices = !showEmulatorDevices },
+                  label = {
+                    Text(
+                      if (showEmulatorDevices) "Showing Emus (${analytics.filteredEmulatorDevicesCount})"
+                      else "Emus Hidden (${analytics.filteredEmulatorDevicesCount})",
+                    )
+                  },
+                  modifier = Modifier.heightIn(min = 48.dp).testTag("admin_filter_emulators_chip"),
                 )
               }
             }

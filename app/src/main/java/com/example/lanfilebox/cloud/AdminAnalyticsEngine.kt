@@ -36,6 +36,7 @@ data class PlanTierSummary(
 
 data class AdminAnalyticsSummary(
   val totalDevices: Int = 0,
+  val filteredEmulatorDevicesCount: Int = 0,
   val signedInDevices: Int = 0,
   val guestDevices: Int = 0,
   val active7dDevices: Int = 0,
@@ -102,7 +103,13 @@ object AdminAnalyticsEngine {
     submissions: List<PaymentSubmissionDoc>,
     billingConfig: BillingConfig = BillingConfig(),
     nowMs: Long = System.currentTimeMillis(),
+    includeEmulators: Boolean = false,
   ): AdminAnalyticsSummary {
+    val filteredEmulatorCount = devices.count { DeviceEnvironmentFilter.isEmulatorOrBuildMetric(it) }
+    val effectiveDevices =
+      if (includeEmulators) devices
+      else devices.filterNot { DeviceEnvironmentFilter.isEmulatorOrBuildMetric(it) }
+
     val entByUid = linkedMapOf<String, UserEntitlementDoc>()
     for (item in entitlements) {
       val existing = entByUid[item.userId]
@@ -115,7 +122,7 @@ object AdminAnalyticsEngine {
 
     // Map userIds -> primary device country/name for enriching subscriber rows
     val devicesByUid = linkedMapOf<String, MutableList<AdminDeviceMetricDoc>>()
-    for (dev in devices) {
+    for (dev in effectiveDevices) {
       val uid = dev.linkedUserId?.takeIf { it.isNotBlank() } ?: continue
       devicesByUid.getOrPut(uid) { mutableListOf() }.add(dev)
     }
@@ -175,7 +182,7 @@ object AdminAnalyticsEngine {
     fun ensureCountry(name: String): MutableList<Int> =
       countryStats.getOrPut(name) { mutableListOf(0, 0, 0) }
 
-    for (dev in devices) {
+    for (dev in effectiveDevices) {
       val cName = dev.countryName.trim().ifBlank { dev.countryCode.trim().ifBlank { "Unknown" } }
       ensureCountry(cName)[0] += 1
     }
@@ -281,7 +288,7 @@ object AdminAnalyticsEngine {
     }
 
     // Account for any orphan device-level trials with no linked user doc
-    val unmatchedDeviceTrials = devices.count { dev ->
+    val unmatchedDeviceTrials = effectiveDevices.count { dev ->
       dev.planTier.equals("trial", ignoreCase = true) && dev.linkedUserId.isNullOrBlank()
     }
     val totalTrialsStarted = trialClaimUserIds.size + claimedInstallIdsWithoutUid.size + unmatchedDeviceTrials
@@ -289,14 +296,14 @@ object AdminAnalyticsEngine {
     val trialConversionRate =
       if (totalTrialsStarted > 0) (convertedTrials.toDouble() * 100.0) / totalTrialsStarted.toDouble() else 0.0
 
-    val totalSignedInAccounts = allKnownUids.size.coerceAtLeast(devices.count { it.signedIn })
+    val totalSignedInAccounts = allKnownUids.size.coerceAtLeast(effectiveDevices.count { it.signedIn })
     val overallPaidConversion =
       if (totalSignedInAccounts > 0) (activePaid.toDouble() * 100.0) / totalSignedInAccounts.toDouble() else 0.0
 
-    val totalDevices = devices.size
-    val signedInDevices = devices.count { it.signedIn }
+    val totalDevices = effectiveDevices.size
+    val signedInDevices = effectiveDevices.count { it.signedIn }
     val guestDevices = (totalDevices - signedInDevices).coerceAtLeast(0)
-    val active7dDevices = devices.count { it.opensLast7Days > 0L || it.activeDaysLast7Days > 0L }
+    val active7dDevices = effectiveDevices.count { it.opensLast7Days > 0L || it.activeDaysLast7Days > 0L }
     val signInRate =
       if (totalDevices > 0) (signedInDevices.toDouble() * 100.0) / totalDevices.toDouble() else 0.0
 
@@ -381,12 +388,13 @@ object AdminAnalyticsEngine {
 
     return AdminAnalyticsSummary(
       totalDevices = totalDevices,
+      filteredEmulatorDevicesCount = filteredEmulatorCount,
       signedInDevices = signedInDevices,
       guestDevices = guestDevices,
       active7dDevices = active7dDevices,
       totalSignedInUsers = totalSignedInAccounts,
-      totalOpens = devices.sumOf { it.totalOpens },
-      totalServerStarts = devices.sumOf { it.serverStarts },
+      totalOpens = effectiveDevices.sumOf { it.totalOpens },
+      totalServerStarts = effectiveDevices.sumOf { it.serverStarts },
       activePaidSubscribers = activePaid,
       activeTrialSubscribers = activeTrials,
       totalActiveUnlocked = totalUnlocked,

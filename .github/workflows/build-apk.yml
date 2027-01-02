@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       runtime_tag:
-        description: "Optional GitHub Release tag (e.g. wa-runtime-1.1.0). Blank uses latest release."
+        description: "GitHub Release tag for the WhatsApp runtime (defaults to pinned wa-runtime-1.1.0)."
         required: false
-        default: ""
+        default: "wa-runtime-1.1.0"
       require_runtime:
         description: "Fail build if no published WhatsApp runtime release is available"
         type: boolean
@@ -62,7 +62,7 @@ jobs:
           if [ -n "$RUNTIME_TAG" ]; then
             MANIFEST_URL="https://github.com/${REPO}/releases/download/${RUNTIME_TAG}/runtime-manifest.json"
           else
-            MANIFEST_URL="https://github.com/${REPO}/releases/latest/download/runtime-manifest.json"
+            MANIFEST_URL="https://github.com/${REPO}/releases/download/wa-runtime-1.1.0/runtime-manifest.json"
           fi
           echo "Checking runtime manifest: $MANIFEST_URL"
           TMP_DIR="$RUNNER_TEMP/wa-runtime-fetch"

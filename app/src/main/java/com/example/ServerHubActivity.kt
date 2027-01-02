@@ -96,6 +96,7 @@ import androidx.compose.material.icons.outlined.FlashlightOff
 import androidx.compose.material.icons.outlined.FlashlightOn
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
@@ -114,6 +115,8 @@ import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.Vibration
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.outlined.WifiTethering
@@ -127,9 +130,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -173,6 +183,7 @@ import com.example.lanfilebox.TrustedDeviceManager
 import com.example.lanfilebox.hub.BrowserDownloadManager
 import com.example.lanfilebox.hub.BrowserDownloadStatus
 import com.example.lanfilebox.hub.HubLayoutPrefs
+import com.example.lanfilebox.hub.HubSessionLockManager
 import com.example.ui.hub.HubFloatingAssistantOverlay
 import com.example.ui.hub.ServerHubAssistantScreen
 import com.example.lanfilebox.hub.HubLocalMediaInterceptor
@@ -190,8 +201,10 @@ import com.example.ui.hub.ServerHubBrowserScreen
 import com.example.ui.hub.ServerHubChessScreen
 import com.example.ui.hub.ServerHubFilesScreen
 import com.example.ui.hub.ServerHubLudoScreen
+import com.example.ui.hub.ServerHubMessagesScreen
 import com.example.ui.hub.ServerHubPhoneScreen
 import com.example.ui.hub.ServerHubQuickControlsScreen
+import com.example.ui.hub.ServerHubTouchScreen
 import com.example.ui.hub.FsiFileChooserRequest
 import com.example.lanfilebox.hub.WifiDirectShareManager
 import com.example.lanfilebox.hub.WifiDirectTransferStatus
@@ -224,15 +237,29 @@ import com.example.lanfilebox.AccentColorEngine
 import com.example.lanfilebox.cloud.ProEntitlementManager
 import com.example.lanfilebox.cloud.ProFeature
 import com.example.lanfilebox.cloud.ProStatusSnapshot
+import com.example.lanfilebox.AppUpdateCheckState
+import com.example.lanfilebox.AppUpdateChecker
+import com.example.lanfilebox.AppUpdateDownloadState
+import com.example.lanfilebox.AppUpgradeManager
 import com.example.ui.AccentColorPickerDialog
 import com.example.ui.AdminConsoleDialog
+import com.example.ui.AppUpgradeDetailsDialog
+import com.example.ui.AvailableAppUpdateBanner
 import com.example.ui.PaywallPromptSession
 import com.example.ui.ProLockBadge
 import com.example.ui.theme.ServerHubTheme
 import com.example.ui.theme.ServerHubThemeOptions
+import java.io.File
 import java.net.NetworkInterface
 import java.util.Locale
 import kotlinx.coroutines.delay
+
+private data class ActiveWebAppSession(
+  val id: String,
+  val title: String,
+  val initialUrl: String,
+  val accentColor: Long,
+)
 
 /**
  * Standalone full-screen lock-screen Server Hub.
@@ -243,6 +270,7 @@ class ServerHubActivity : ComponentActivity() {
 
   private val requestedFeatureKeyState = mutableStateOf<String?>(null)
   private val requestedBrowserUrlState = mutableStateOf<String?>(null)
+  private val requestedWebAppIdState = mutableStateOf<String?>(null)
   private val requestedWebAppTitleState = mutableStateOf<String?>(null)
   private val requestedWebAppAccentState = mutableStateOf<Long?>(null)
   private val requestedFeatureNonceState = mutableIntStateOf(0)
@@ -262,12 +290,14 @@ class ServerHubActivity : ComponentActivity() {
           currentThemePreset = hubThemePreset,
           initialFeatureKey = requestedFeatureKeyState.value,
           initialBrowserUrl = requestedBrowserUrlState.value,
+          initialWebAppId = requestedWebAppIdState.value,
           initialWebAppTitle = requestedWebAppTitleState.value,
           initialWebAppAccent = requestedWebAppAccentState.value,
           initialFeatureNonce = requestedFeatureNonceState.intValue,
           onInitialFeatureHandled = {
             requestedFeatureKeyState.value = null
             requestedBrowserUrlState.value = null
+            requestedWebAppIdState.value = null
             requestedWebAppTitleState.value = null
             requestedWebAppAccentState.value = null
           },
@@ -276,10 +306,12 @@ class ServerHubActivity : ComponentActivity() {
             hubThemePreset = preset
           },
           onDismissAndClose = {
+            HubSessionLockManager.onHubClosedOrStopped(this)
             FsiScheduler.dismissCurrent(this)
             finish()
           },
           onSnoozeAndClose = {
+            HubSessionLockManager.onHubClosedOrStopped(this)
             FsiScheduler.snooze(this)
             finish()
           },
@@ -308,6 +340,8 @@ class ServerHubActivity : ComponentActivity() {
         com.example.lanfilebox.hub.AppIntentRouter.sanitizeWebUrl(
           intent.getStringExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_HUB_BROWSER_URL),
         )
+      requestedWebAppIdState.value =
+        intent.getStringExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_ID)
       requestedWebAppTitleState.value =
         intent.getStringExtra(com.example.lanfilebox.hub.AppIntentRouter.EXTRA_WEB_APP_TITLE)
       requestedWebAppAccentState.value =
@@ -325,12 +359,18 @@ class ServerHubActivity : ComponentActivity() {
     FsiScheduler.isHubVisible = true
     FsiScheduler.dismissCurrent(this)
     com.example.lanfilebox.hub.FloatingHubBubbleManager.setHubVisible(this, true)
+    HubSessionLockManager.onHubResumed(this, ServerPreferences(applicationContext).getAuthEpoch())
   }
 
   override fun onPause() {
     FsiScheduler.isHubVisible = false
     com.example.lanfilebox.hub.FloatingHubBubbleManager.setHubVisible(this, false)
     super.onPause()
+  }
+
+  override fun onStop() {
+    HubSessionLockManager.onHubClosedOrStopped(this)
+    super.onStop()
   }
 
   @Suppress("DEPRECATION")
@@ -398,6 +438,7 @@ private fun ServerHubScreen(
   currentThemePreset: String,
   initialFeatureKey: String? = null,
   initialBrowserUrl: String? = null,
+  initialWebAppId: String? = null,
   initialWebAppTitle: String? = null,
   initialWebAppAccent: Long? = null,
   initialFeatureNonce: Int = 0,
@@ -454,6 +495,8 @@ private fun ServerHubScreen(
   var showPhoneDialer by remember { mutableStateOf(false) }
   var showQuickControls by remember { mutableStateOf(false) }
   var showAlerts by remember { mutableStateOf(false) }
+  var showMessages by remember { mutableStateOf(false) }
+  var showTouch by remember { mutableStateOf(false) }
   var showWhatsApp by remember { mutableStateOf(false) }
   var showAssistant by remember { mutableStateOf(false) }
   var showWifiDirect by remember { mutableStateOf(false) }
@@ -469,12 +512,23 @@ private fun ServerHubScreen(
   var showAppsLauncher by remember { mutableStateOf(false) }
   var startAppsInEditMode by remember { mutableStateOf(false) }
   var returnToAppsOnBack by remember { mutableStateOf(false) }
-  var activeWebApp by remember { mutableStateOf<Triple<String, String, Long>?>(null) }
+  var activeWebApp by remember { mutableStateOf<ActiveWebAppSession?>(null) }
   var showFullSettings by remember { mutableStateOf(false) }
   var showAllPermissions by remember { mutableStateOf(false) }
   val appsLauncherPrefs by AppsLauncherPrefsBus.state.collectAsStateWithLifecycle()
-  val orderedLauncherApps = remember(appsLauncherPrefs.orderedAppIds) {
-    MobileAppsCatalog.orderedAllApps(appsLauncherPrefs.orderedAppIds)
+  val combinedCatalog = remember(appsLauncherPrefs.customApps) {
+    MobileAppsCatalog.combinedCatalog(appsLauncherPrefs.customApps)
+  }
+  val orderedLauncherApps = remember(appsLauncherPrefs.orderedAppIds, appsLauncherPrefs.customApps) {
+    MobileAppsCatalog.orderedAllApps(appsLauncherPrefs.orderedAppIds, appsLauncherPrefs.customApps)
+  }
+  val dockLauncherApps = remember(appsLauncherPrefs.dockAppIds, combinedCatalog) {
+    MobileAppsCatalog.resolvedDockApps(appsLauncherPrefs.dockAppIds, combinedCatalog)
+  }
+  val recentSwitcherApps = remember(appsLauncherPrefs.recentAppIds, dockLauncherApps, combinedCatalog) {
+    val byId = combinedCatalog.associateBy { it.id }
+    val recents = appsLauncherPrefs.recentAppIds.mapNotNull { byId[it] }
+    (recents + dockLauncherApps).distinctBy { it.id }.take(6)
   }
   val accentHex by AccentColorBus.accentHex.collectAsStateWithLifecycle()
   val proStatusFlow = remember(context) { ProEntitlementManager.observeStatus(context) }
@@ -490,6 +544,16 @@ private fun ServerHubScreen(
     }
   }
   val latestProStatus by rememberUpdatedState(proStatus)
+  val upgradeStatus by AppUpgradeManager.status.collectAsStateWithLifecycle()
+  val updateCheckState by AppUpdateChecker.state.collectAsStateWithLifecycle()
+  val updateDownloadState by AppUpdateChecker.downloadState.collectAsStateWithLifecycle()
+  var showUpgradeDetails by remember { mutableStateOf(false) }
+  var pendingCheckTargetCode by remember { mutableStateOf<Int?>(null) }
+  var pendingCheckTargetSha1 by remember { mutableStateOf<String?>(null) }
+  LaunchedEffect(Unit) {
+    AppUpdateChecker.checkInBackgroundIfDue(context)
+    AppUpdateChecker.refreshInstallPermissionIfPending(context)
+  }
   LaunchedEffect(Unit) {
     prefs.syncAppsLauncherPrefsBus()
     com.example.lanfilebox.cloud.BillingConfigManager.init(context)
@@ -512,7 +576,14 @@ private fun ServerHubScreen(
   val trimMemoryGen by LanFileBoxApp.trimMemoryGeneration.collectAsStateWithLifecycle()
   var pinnedCardIds by remember(context) { mutableStateOf(HubLayoutPrefs.getPinnedIds(context)) }
   var orderedCardIds by remember(context) { mutableStateOf(HubLayoutPrefs.getOrderedIds(context)) }
-  var pinSessionAuthorized by remember { mutableStateOf(false) }
+  var pinLockActive by remember { mutableStateOf(prefs.isPinLockActive()) }
+  val lockStateVersion by HubSessionLockManager.stateVersion.collectAsStateWithLifecycle()
+  var hubUnlocked by remember {
+    mutableStateOf(
+      !prefs.isPinLockActive() || HubSessionLockManager.isUnlocked(context, prefs.getAuthEpoch()),
+    )
+  }
+  var pinSessionAuthorized by remember { mutableStateOf(hubUnlocked && prefs.isPinLockActive()) }
   var showQrDialog by remember { mutableStateOf(false) }
   var showClientsDialog by remember { mutableStateOf(false) }
   var showRulesDialog by remember { mutableStateOf(false) }
@@ -520,6 +591,42 @@ private fun ServerHubScreen(
   var failedPinAttempts by remember { mutableIntStateOf(0) }
   var pinLockoutUntilMs by remember { mutableLongStateOf(0L) }
   var pinError by remember { mutableStateOf<String?>(null) }
+  var lockGateNonce by remember { mutableIntStateOf(0) }
+
+  fun syncSessionLockState(forceCheck: Boolean = false) {
+    val active = prefs.isPinLockActive()
+    pinLockActive = active
+    val epoch = prefs.getAuthEpoch()
+    val unlocked = !active || HubSessionLockManager.isUnlocked(context, epoch)
+    if (hubUnlocked && !unlocked) {
+      lockGateNonce += 1
+    } else if (forceCheck && !unlocked) {
+      lockGateNonce += 1
+    }
+    hubUnlocked = unlocked
+    pinSessionAuthorized = unlocked && active
+  }
+
+  // Track PIN setup changes inside Hub Settings without locking the user mid-session
+  var pinActiveBeforeSettings by remember { mutableStateOf(prefs.isPinLockActive()) }
+  LaunchedEffect(showFullSettings) {
+    if (showFullSettings) {
+      pinActiveBeforeSettings = prefs.isPinLockActive()
+    } else {
+      val activeNow = prefs.isPinLockActive()
+      if (activeNow && hubUnlocked) {
+        // User just configured or toggled PIN while already unlocked inside Settings
+        HubSessionLockManager.markUnlocked(context, prefs.getAuthEpoch())
+      } else if (!activeNow && pinActiveBeforeSettings) {
+        HubSessionLockManager.lockNow(context)
+      }
+      syncSessionLockState()
+    }
+  }
+
+  LaunchedEffect(lockStateVersion) {
+    syncSessionLockState()
+  }
 
   fun refreshSnapshot() {
     val latestStats = statsProvider.getStats(prefs.getRootDirectory())
@@ -543,8 +650,21 @@ private fun ServerHubScreen(
     TrustedDeviceManager.init(context)
     HostNotificationManager.refreshSnapshot(context)
     val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_RESUME) {
-        refreshSnapshot()
+      when (event) {
+        Lifecycle.Event.ON_RESUME -> {
+          refreshSnapshot()
+          AppUpdateChecker.refreshInstallPermissionIfPending(context)
+          val active = prefs.isPinLockActive()
+          pinLockActive = active
+          val unlocked = !active || HubSessionLockManager.onHubResumed(context, prefs.getAuthEpoch())
+          if (!unlocked && hubUnlocked) lockGateNonce += 1
+          hubUnlocked = unlocked
+          pinSessionAuthorized = unlocked && active
+        }
+        Lifecycle.Event.ON_STOP -> {
+          HubSessionLockManager.onHubClosedOrStopped(context)
+        }
+        else -> Unit
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)
@@ -553,13 +673,16 @@ private fun ServerHubScreen(
 
   // Live lightweight polling only while hub is open and showing native home view
   LaunchedEffect(
-    showWebUi, showChess, showLudo, showWebBrowser, showWhatsApp, showAssistant, showWifiDirect,
-    showAppsLauncher, activeWebApp, showFullSettings, showAllPermissions,
+    hubUnlocked, showWebUi, showChess, showLudo, showWebBrowser, showWhatsApp, showAssistant,
+    showWifiDirect, showAppsLauncher, activeWebApp, showFullSettings, showAllPermissions,
+    showMessages, showTouch, showFilesBrowser, showPhoneDialer, showQuickControls, showAlerts,
   ) {
     while (
+      hubUnlocked &&
       !showWebUi && !showChess && !showLudo && !showWebBrowser && !showWhatsApp &&
       !showAssistant && !showWifiDirect && !showAppsLauncher && activeWebApp == null &&
-      !showFullSettings && !showAllPermissions
+      !showFullSettings && !showAllPermissions && !showMessages && !showTouch &&
+      !showFilesBrowser && !showPhoneDialer && !showQuickControls && !showAlerts
     ) {
       refreshSnapshot()
       delay(3_000L)
@@ -652,17 +775,28 @@ private fun ServerHubScreen(
   }
 
   fun runSensitiveAction(label: String, action: () -> Unit) {
-    if (!prefs.isPinLockActive()) {
+    val authEpoch = prefs.getAuthEpoch()
+    if (!prefs.isPinLockActive() || HubSessionLockManager.isUnlocked(context, authEpoch)) {
+      hubUnlocked = true
       action()
       return
     }
+    hubUnlocked = false
+    pinSessionAuthorized = false
     pinError = null
-    pendingPinAction = PendingProtectedAction(label = label, onAuthorized = action)
+    pendingPinAction = PendingProtectedAction(label = label) {
+      HubSessionLockManager.markUnlocked(context, prefs.getAuthEpoch())
+      hubUnlocked = true
+      pinSessionAuthorized = true
+      action()
+    }
   }
 
   fun openAuthorizedWebRoute(targetUrl: String) {
     if (prefs.isPinLockActive()) {
       pinSessionAuthorized = true
+      HubSessionLockManager.markUnlocked(context, prefs.getAuthEpoch())
+      hubUnlocked = true
       runCatching {
         val token = prefs.createSessionToken()
         val cm = CookieManager.getInstance()
@@ -684,7 +818,28 @@ private fun ServerHubScreen(
     showWebUi = true
   }
 
+  fun clearAllSubScreens() {
+    showWebUi = false
+    showChess = false
+    showLudo = false
+    showWebBrowser = false
+    browserInitialUrl = null
+    showFilesBrowser = false
+    showPhoneDialer = false
+    showQuickControls = false
+    showAlerts = false
+    showMessages = false
+    showTouch = false
+    showWhatsApp = false
+    showAssistant = false
+    showWifiDirect = false
+    showFullSettings = false
+    showAllPermissions = false
+    activeWebApp = null
+  }
+
   fun launchMobileAppFromFsi(item: MobileAppItem) {
+    prefs.recordRecentApp(item.id)
     if (item.category == MobileAppCategory.WEB) {
       val safeUrl =
         when (val action = item.action) {
@@ -693,7 +848,13 @@ private fun ServerHubScreen(
           else -> null
         }
       if (safeUrl != null) {
-        activeWebApp = Triple(item.label, safeUrl, item.badgeColorStart)
+        clearAllSubScreens()
+        activeWebApp = ActiveWebAppSession(
+          id = item.id,
+          title = item.label,
+          initialUrl = safeUrl,
+          accentColor = item.badgeColorStart,
+        )
       }
       return
     }
@@ -701,11 +862,18 @@ private fun ServerHubScreen(
       is MobileAppAction.OpenHubFeature -> {
         when (action.featureKey) {
           AppIntentRouter.FEATURE_HUB -> {
+            clearAllSubScreens()
             showAppsLauncher = false
             returnToAppsOnBack = false
           }
+          AppIntentRouter.FEATURE_APPS -> {
+            clearAllSubScreens()
+            startAppsInEditMode = false
+            showAppsLauncher = true
+          }
           AppIntentRouter.FEATURE_FILES -> {
             runSensitiveAction("Browse Files") {
+              clearAllSubScreens()
               showAppsLauncher = false
               returnToAppsOnBack = true
               filesInitialPath = "/"
@@ -713,60 +881,91 @@ private fun ServerHubScreen(
             }
           }
           AppIntentRouter.FEATURE_BROWSER -> {
+            clearAllSubScreens()
             showAppsLauncher = false
             returnToAppsOnBack = true
             browserInitialUrl = AppIntentRouter.sanitizeWebUrl(action.browserUrl)
             showWebBrowser = true
           }
           AppIntentRouter.FEATURE_LUDO -> {
+            clearAllSubScreens()
             showAppsLauncher = false
             returnToAppsOnBack = true
             showLudo = true
           }
           AppIntentRouter.FEATURE_CHESS -> {
+            clearAllSubScreens()
             showAppsLauncher = false
             returnToAppsOnBack = true
             showChess = true
           }
           AppIntentRouter.FEATURE_WHATSAPP -> {
             runSensitiveAction("WhatsApp") {
+              clearAllSubScreens()
               showAppsLauncher = false
               returnToAppsOnBack = true
               showWhatsApp = true
             }
           }
+          AppIntentRouter.FEATURE_MESSAGES -> {
+            runSensitiveAction("Messages") {
+              clearAllSubScreens()
+              showAppsLauncher = false
+              returnToAppsOnBack = true
+              showMessages = true
+            }
+          }
           AppIntentRouter.FEATURE_ALERTS -> {
+            clearAllSubScreens()
             showAppsLauncher = false
             returnToAppsOnBack = true
             showAlerts = true
           }
           AppIntentRouter.FEATURE_QUICK_CONTROLS -> {
+            clearAllSubScreens()
             showAppsLauncher = false
             returnToAppsOnBack = true
             showQuickControls = true
           }
+          AppIntentRouter.FEATURE_TOUCH -> {
+            clearAllSubScreens()
+            showAppsLauncher = false
+            returnToAppsOnBack = true
+            showTouch = true
+          }
           AppIntentRouter.FEATURE_PHONE -> {
             runSensitiveAction("Phone & SMS") {
+              clearAllSubScreens()
               showAppsLauncher = false
               returnToAppsOnBack = true
               showPhoneDialer = true
             }
           }
           AppIntentRouter.FEATURE_ASSISTANT -> {
-            if (prefs.isGeminiEnabled()) {
-              showAppsLauncher = false
-              returnToAppsOnBack = true
-              showAssistant = true
-            } else {
-              quickControlNotice = "Enable Gemini AI in Settings first"
-            }
+            clearAllSubScreens()
+            showAppsLauncher = false
+            returnToAppsOnBack = true
+            showAssistant = true
           }
           AppIntentRouter.FEATURE_WIFI_DIRECT -> {
             runSensitiveAction("Wi-Fi Direct") {
+              clearAllSubScreens()
               showAppsLauncher = false
               returnToAppsOnBack = true
               showWifiDirect = true
             }
+          }
+          AppIntentRouter.FEATURE_SETTINGS -> {
+            clearAllSubScreens()
+            showAppsLauncher = false
+            returnToAppsOnBack = true
+            showFullSettings = true
+          }
+          AppIntentRouter.FEATURE_PERMISSIONS -> {
+            clearAllSubScreens()
+            showAppsLauncher = false
+            returnToAppsOnBack = true
+            showAllPermissions = true
           }
         }
       }
@@ -774,11 +973,13 @@ private fun ServerHubScreen(
         onOpenMusicPlayer()
       }
       MobileAppAction.OpenWebUi -> {
+        clearAllSubScreens()
         showAppsLauncher = false
         returnToAppsOnBack = true
         openAuthorizedWebRoute(loopbackWebUrl)
       }
       MobileAppAction.OpenAndroidSettings -> {
+        clearAllSubScreens()
         showAppsLauncher = false
         returnToAppsOnBack = true
         showFullSettings = true
@@ -789,24 +990,11 @@ private fun ServerHubScreen(
   LaunchedEffect(initialFeatureNonce, initialFeatureKey) {
     val key = initialFeatureKey ?: return@LaunchedEffect
     if (initialFeatureNonce <= 0) return@LaunchedEffect
-    showWebUi = false
-    showChess = false
-    showLudo = false
-    showWebBrowser = false
-    browserInitialUrl = null
-    showFilesBrowser = false
-    showPhoneDialer = false
-    showQuickControls = false
-    showAlerts = false
-    showWhatsApp = false
-    showAssistant = false
-    showWifiDirect = false
-    activeWebApp = null
+    clearAllSubScreens()
     when (key) {
       com.example.lanfilebox.hub.AppIntentRouter.FEATURE_HUB -> {
         showAppsLauncher = false
-        showFullSettings = false
-        showAllPermissions = false
+        returnToAppsOnBack = false
       }
       com.example.lanfilebox.hub.AppIntentRouter.FEATURE_APPS -> {
         startAppsInEditMode = false
@@ -815,11 +1003,16 @@ private fun ServerHubScreen(
       com.example.lanfilebox.hub.AppIntentRouter.FEATURE_WEB_APP -> {
         val safeUrl = com.example.lanfilebox.hub.AppIntentRouter.sanitizeWebUrl(initialBrowserUrl)
         if (safeUrl != null) {
+          val resolvedWebId = initialWebAppId?.takeIf { it.isNotBlank() } ?: "webapp"
+          if (resolvedWebId != "webapp") {
+            prefs.recordRecentApp(resolvedWebId)
+          }
           showAppsLauncher = true
-          activeWebApp = Triple(
-            initialWebAppTitle?.takeIf { it.isNotBlank() } ?: "App",
-            safeUrl,
-            initialWebAppAccent ?: 0xFF2563EB,
+          activeWebApp = ActiveWebAppSession(
+            id = resolvedWebId,
+            title = initialWebAppTitle?.takeIf { it.isNotBlank() } ?: "App",
+            initialUrl = safeUrl,
+            accentColor = initialWebAppAccent ?: 0xFF2563EB,
           )
         }
       }
@@ -844,15 +1037,17 @@ private fun ServerHubScreen(
       com.example.lanfilebox.hub.AppIntentRouter.FEATURE_WHATSAPP -> {
         runSensitiveAction("WhatsApp") { showWhatsApp = true }
       }
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_MESSAGES -> {
+        runSensitiveAction("Messages") { showMessages = true }
+      }
       com.example.lanfilebox.hub.AppIntentRouter.FEATURE_ALERTS -> showAlerts = true
       com.example.lanfilebox.hub.AppIntentRouter.FEATURE_QUICK_CONTROLS -> showQuickControls = true
+      com.example.lanfilebox.hub.AppIntentRouter.FEATURE_TOUCH -> showTouch = true
       com.example.lanfilebox.hub.AppIntentRouter.FEATURE_PHONE -> {
         runSensitiveAction("Phone & SMS") { showPhoneDialer = true }
       }
       com.example.lanfilebox.hub.AppIntentRouter.FEATURE_ASSISTANT -> {
-        if (prefs.isGeminiEnabled()) {
-          showAssistant = true
-        }
+        showAssistant = true
       }
       com.example.lanfilebox.hub.AppIntentRouter.FEATURE_WIFI_DIRECT -> {
         runSensitiveAction("Wi-Fi Direct") { showWifiDirect = true }
@@ -861,22 +1056,67 @@ private fun ServerHubScreen(
     onInitialFeatureHandled()
   }
 
+  // First-launch / post-inactivity Hub lock gate: once unlocked, all Hub features and mini-apps
+  // stay unlocked without re-prompting until 30s after Hub closes or the screen turns off.
+  if (pinLockActive && !hubUnlocked) {
+    ServerHubLockGateOverlay(
+      prefs = prefs,
+      lockGateNonce = lockGateNonce,
+      failedPinAttempts = failedPinAttempts,
+      pinLockoutUntilMs = pinLockoutUntilMs,
+      pinError = pinError,
+      onPinFailure = { failed, lockoutUntil, err ->
+        failedPinAttempts = failed
+        pinLockoutUntilMs = lockoutUntil
+        pinError = err
+      },
+      onUnlocked = {
+        failedPinAttempts = 0
+        pinLockoutUntilMs = 0L
+        pinError = null
+        HubSessionLockManager.markUnlocked(context, prefs.getAuthEpoch())
+        hubUnlocked = true
+        pinSessionAuthorized = true
+      },
+      onClose = onDismissAndClose,
+    )
+    return
+  }
+
   val webAppActive = activeWebApp
   if (webAppActive != null) {
     ServerHubWebAppScreen(
-      appTitle = webAppActive.first,
-      initialUrl = webAppActive.second,
-      accentColor = Color(webAppActive.third),
+      appTitle = webAppActive.title,
+      initialUrl = webAppActive.initialUrl,
+      accentColor = Color(webAppActive.accentColor),
       onBackToApps = {
         activeWebApp = null
         showAppsLauncher = true
+      },
+      appId = webAppActive.id,
+      rememberedUrl = prefs.getLastWebAppUrl(webAppActive.id),
+      recentApps = recentSwitcherApps,
+      onPersistLastUrl = { visitedUrl ->
+        prefs.saveLastWebAppUrl(webAppActive.id, visitedUrl)
+      },
+      onClearLastUrl = {
+        prefs.clearLastWebAppUrl(webAppActive.id)
+      },
+      onSwitchApp = { nextItem ->
+        activeWebApp = null
+        launchMobileAppFromFsi(nextItem)
+      },
+      onCloseToHub = {
+        activeWebApp = null
+        showAppsLauncher = false
+        returnToAppsOnBack = false
       },
     )
     return
   }
 
   if (showAllPermissions) {
-    AllPermissionsScreen(onBack = { showAllPermissions = false })
+    AllPermissionsScreen(onBack = { exitSubScreenToOrigin { showAllPermissions = false } })
     return
   }
 
@@ -943,6 +1183,28 @@ private fun ServerHubScreen(
 
   if (showQuickControls) {
     ServerHubQuickControlsScreen(onBackToHub = { exitSubScreenToOrigin { showQuickControls = false } })
+    return
+  }
+
+  if (showTouch) {
+    ServerHubTouchScreen(
+      onBackToHub = { exitSubScreenToOrigin { showTouch = false } },
+      onOpenQuickControls = {
+        showTouch = false
+        showQuickControls = true
+      },
+    )
+    return
+  }
+
+  if (showMessages) {
+    ServerHubMessagesScreen(
+      onBackToHub = { exitSubScreenToOrigin { showMessages = false } },
+      onOpenAlerts = {
+        showMessages = false
+        showAlerts = true
+      },
+    )
     return
   }
 
@@ -1054,8 +1316,27 @@ private fun ServerHubScreen(
         quickControlNotice = context.getString(R.string.apps_layout_reset_toast)
       },
       onLaunchApp = ::launchMobileAppFromFsi,
+      dockApps = dockLauncherApps,
+      onAddCustomWebApp = { label, url, colorStart, colorEnd ->
+        val created = prefs.addCustomWebApp(label, url, colorStart, colorEnd)
+        quickControlNotice =
+          if (created != null) {
+            context.getString(R.string.apps_custom_added_toast, created.label)
+          } else {
+            context.getString(R.string.apps_custom_invalid_url)
+          }
+      },
+      onRemoveCustomApp = { appId ->
+        prefs.removeCustomWebApp(appId)
+      },
+      onToggleDockPin = { appId ->
+        val pinnedNow = prefs.toggleDockPin(appId)
+        quickControlNotice = context.getString(
+          if (pinnedNow) R.string.apps_dock_pinned_toast else R.string.apps_dock_unpinned_toast,
+        )
+      },
       onSearchWeb = { safeSearchUrl ->
-        activeWebApp = Triple("Search", safeSearchUrl, 0xFF4285F4)
+        activeWebApp = ActiveWebAppSession("search_web", "Search", safeSearchUrl, 0xFF4285F4)
       },
       onClose = {
         startAppsInEditMode = false
@@ -1150,6 +1431,39 @@ private fun ServerHubScreen(
               showAppsLauncher = true
             },
           )
+
+          (updateCheckState as? AppUpdateCheckState.UpdateAvailable)
+            ?.takeIf { !it.dismissed }
+            ?.let { available ->
+              AvailableAppUpdateBanner(
+                update = available.update,
+                downloadState = updateDownloadState,
+                onDownload = { AppUpdateChecker.startOneTapUpdate(context, available.update) },
+                onCancelDownload = { AppUpdateChecker.cancelDownload() },
+                onOpenInstallPermission = {
+                  if (!AppUpdateChecker.openInstallUnknownAppsSettings(context)) {
+                    quickControlNotice = "Allow Install unknown apps in Android Settings."
+                  }
+                },
+                onInstallReadyApk = {
+                  val dl = updateDownloadState
+                  val path = when (dl) {
+                    is AppUpdateDownloadState.ReadyToInstall -> dl.apkPath
+                    is AppUpdateDownloadState.NeedsInstallPermission -> dl.apkPath
+                    else -> null
+                  }
+                  if (path == null || !AppUpdateChecker.installDownloadedApk(context, File(path))) {
+                    AppUpdateChecker.startOneTapUpdate(context, available.update)
+                  }
+                },
+                onCheckDetails = {
+                  pendingCheckTargetCode = available.update.versionCode
+                  pendingCheckTargetSha1 = available.update.signingSha1
+                  showUpgradeDetails = true
+                },
+                onDismiss = { AppUpdateChecker.dismissUpdate(context, available.update.tagName) },
+              )
+            }
 
           // Android 14+ Permissions prompt banner (only when missing)
           AnimatedVisibility(visible = !canFullScreenIntent || !canExactAlarm) {
@@ -1872,12 +2186,53 @@ private fun ServerHubScreen(
   }
 
   if (showQrDialog) {
+    val activeWifiSsid = remember(wifiDirectState.connection, stats.wifiConnected) {
+      if (wifiDirectState.connection.groupFormed && wifiDirectState.connection.networkName.isNotBlank()) {
+        wifiDirectState.connection.networkName
+      } else {
+        TrustedWifiMonitor.readCurrentWifiSsid(context).orEmpty()
+      }
+    }
+    val initialWifiPass = remember(activeWifiSsid, wifiDirectState.connection) {
+      if (wifiDirectState.connection.groupFormed && wifiDirectState.connection.passphrase.isNotBlank()) {
+        wifiDirectState.connection.passphrase
+      } else {
+        prefs.getSavedWifiQrPassphrase(activeWifiSsid)
+      }
+    }
     HubQrCodeDialog(
       url = activeLanUrl,
       isHttps = isHttps,
       copied = copiedFeedback,
       onCopy = ::copyActiveAddress,
       onDismiss = { showQrDialog = false },
+      activeWifiSsid = activeWifiSsid,
+      initialWifiPassphrase = initialWifiPass,
+      onSaveWifiPassphrase = { ssid, pass -> prefs.saveWifiQrPassphrase(ssid, pass) },
+      onCopyText = { label, value ->
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("LAN FileBox $label", value))
+        quickControlNotice = "Copied $label"
+      },
+    )
+  }
+
+  if (showUpgradeDetails) {
+    AppUpgradeDetailsDialog(
+      snapshot = upgradeStatus,
+      initialTargetCode = pendingCheckTargetCode,
+      initialTargetSha1 = pendingCheckTargetSha1,
+      onCopyText = { label, value ->
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("LAN FileBox $label", value))
+        quickControlNotice = "Copied $label"
+      },
+      onOpenAppInfo = { AppUpgradeManager.openAppInfoSettings(context) },
+      onDismiss = {
+        showUpgradeDetails = false
+        pendingCheckTargetCode = null
+        pendingCheckTargetSha1 = null
+      },
     )
   }
 
@@ -1998,7 +2353,9 @@ private fun ServerHubScreen(
                 else { highlightedProFeature = ProFeature.WHATSAPP_TOOLS; showProUpgrade = true }
               }
               AppIntentRouter.FEATURE_ALERTS -> { showAlerts = true }
+              AppIntentRouter.FEATURE_MESSAGES -> { showMessages = true }
               AppIntentRouter.FEATURE_QUICK_CONTROLS -> { showQuickControls = true }
+              AppIntentRouter.FEATURE_TOUCH -> { showTouch = true }
               AppIntentRouter.FEATURE_PHONE -> { showPhoneDialer = true }
               AppIntentRouter.FEATURE_ASSISTANT -> {
                 if (proStatus.hasFeature(ProFeature.GEMINI_ASSISTANT)) showAssistant = true
@@ -2147,6 +2504,178 @@ private fun ServerHubScreen(
         pendingPinAction = null
       },
     )
+  }
+}
+
+@Composable
+private fun ServerHubLockGateOverlay(
+  prefs: ServerPreferences,
+  lockGateNonce: Int,
+  failedPinAttempts: Int,
+  pinLockoutUntilMs: Long,
+  pinError: String?,
+  onPinFailure: (failedCount: Int, lockoutUntilMs: Long, message: String) -> Unit,
+  onUnlocked: () -> Unit,
+  onClose: () -> Unit,
+) {
+  val context = LocalContext.current
+  val hostActivity = remember(context) { context.findHostActivity() }
+  val canBio =
+    remember(context, hostActivity) {
+      hostActivity != null &&
+        prefs.isBiometricUnlockEnabled() &&
+        BiometricUnlockHelper.isBiometricAvailable(context)
+    }
+  var pinDraft by remember { mutableStateOf("") }
+  var showDigits by remember { mutableStateOf(false) }
+
+  fun launchBiometric() {
+    val act = hostActivity ?: return
+    BiometricUnlockHelper.authenticate(
+      activity = act,
+      title = "Unlock Server Hub",
+      subtitle = "Verify device owner once for this session",
+      onSuccess = onUnlocked,
+      onFallbackPin = {
+        onPinFailure(failedPinAttempts, pinLockoutUntilMs, "Enter your PIN to unlock Server Hub.")
+      },
+      onError = { err ->
+        onPinFailure(failedPinAttempts, pinLockoutUntilMs, err)
+      },
+    )
+  }
+
+  LaunchedEffect(lockGateNonce, canBio) {
+    if (canBio) {
+      launchBiometric()
+    }
+  }
+
+  BackHandler { onClose() }
+
+  fun submitPin() {
+    val now = System.currentTimeMillis()
+    if (now < pinLockoutUntilMs) {
+      val remainSec = ((pinLockoutUntilMs - now + 999L) / 1000L).toInt().coerceAtLeast(1)
+      onPinFailure(failedPinAttempts, pinLockoutUntilMs, "Too many failed attempts. Try again in ${remainSec}s.")
+      return
+    }
+    if (prefs.verifyPinCode(pinDraft)) {
+      pinDraft = ""
+      onUnlocked()
+    } else {
+      val nextAttempts = failedPinAttempts + 1
+      if (nextAttempts >= 5) {
+        onPinFailure(0, now + 30_000L, "Too many failed attempts. Locked for 30s.")
+      } else {
+        val left = 5 - nextAttempts
+        onPinFailure(nextAttempts, pinLockoutUntilMs, "Incorrect PIN. $left attempt${if (left == 1) "" else "s"} remaining.")
+      }
+    }
+  }
+
+  Surface(
+    modifier = Modifier.fillMaxSize().testTag("hub_lock_gate_screen"),
+    color = MaterialTheme.colorScheme.background,
+  ) {
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .windowInsetsPadding(WindowInsets.safeDrawing)
+        .padding(24.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 4.dp,
+        modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
+      ) {
+        Column(
+          modifier = Modifier.fillMaxWidth().padding(22.dp),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+          Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.size(64.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = Icons.Outlined.Lock,
+                contentDescription = stringResource(R.string.hub_lock_title),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(30.dp),
+              )
+            }
+          }
+          Text(
+            text = stringResource(R.string.hub_lock_title),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+          )
+          Text(
+            text = stringResource(R.string.hub_lock_subtitle),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          OutlinedTextField(
+            value = pinDraft,
+            onValueChange = { next ->
+              pinDraft = next.filter { ch -> ch.isDigit() }.take(12)
+            },
+            label = { Text(stringResource(R.string.hub_lock_pin_hint)) },
+            singleLine = true,
+            visualTransformation = if (showDigits) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submitPin() }),
+            trailingIcon = {
+              IconButton(onClick = { showDigits = !showDigits }) {
+                Icon(
+                  imageVector = if (showDigits) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                  contentDescription = if (showDigits) "Hide PIN" else "Show PIN",
+                )
+              }
+            },
+            isError = pinError != null,
+            modifier = Modifier.fillMaxWidth().testTag("hub_lock_pin_input"),
+          )
+          pinError?.let { err ->
+            Text(
+              text = err,
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.error,
+              modifier = Modifier.fillMaxWidth(),
+            )
+          }
+          Button(
+            onClick = { submitPin() },
+            enabled = pinDraft.length >= 4,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("hub_lock_unlock_btn"),
+          ) {
+            Text(stringResource(R.string.hub_lock_unlock_action), fontWeight = FontWeight.Bold)
+          }
+          if (canBio) {
+            OutlinedButton(
+              onClick = { launchBiometric() },
+              shape = RoundedCornerShape(14.dp),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("hub_lock_biometric_btn"),
+            ) {
+              Text(stringResource(R.string.action_unlock_biometric))
+            }
+          }
+          TextButton(
+            onClick = onClose,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("hub_lock_close_btn"),
+          ) {
+            Text(stringResource(R.string.hub_lock_close_action))
+          }
+        }
+      }
+    }
   }
 }
 

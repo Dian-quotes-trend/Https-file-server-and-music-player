@@ -121,8 +121,14 @@ object HostAccessibilityManager {
         "Opened notification shade on host.",
       )
       "click" -> performNodeClick(service, targetText.trim())
+      "scroll_up" -> performScroll(service, forward = false)
+      "scroll_down" -> performScroll(service, forward = true)
+      "swipe" -> performGestureSwipe(service, targetText.trim().lowercase())
+      "tap" -> performGestureTap(service, targetText.trim())
+      "type" -> performTypeText(service, targetText)
+      "enter" -> performImeEnter(service)
       else -> 400 to CapabilityCatalog.elevatedUnavailableJson(
-        reason = "Unsupported accessibility action '$action'. Use back, home, recents, notifications, or click.",
+        reason = "Unsupported accessibility action '$action'. Use back, home, recents, notifications, click, scroll_up, scroll_down, swipe, tap, type, or enter.",
         requiredSetup = "",
       )
     }
@@ -174,6 +180,213 @@ object HostAccessibilityManager {
     } else {
       404 to CapabilityCatalog.elevatedUnavailableJson(
         reason = "No clickable element matching '$targetText' found on the active host screen.",
+        requiredSetup = "",
+      )
+    }
+  }
+
+  private fun performScroll(service: HostAccessibilityService, forward: Boolean): Pair<Int, String> {
+    val root = runCatching { service.rootInActiveWindow }.getOrNull()
+    val scrolledNode = if (root != null) {
+      findAndScrollNode(root, forward)
+    } else {
+      false
+    }
+    if (scrolledNode) {
+      val obj = JSONObject()
+        .put("ok", true)
+        .put("capabilityTier", CapabilityTier.ELEVATED_OPTIONAL.name)
+        .put("action", if (forward) "scroll_down" else "scroll_up")
+        .put("message", if (forward) "Scrolled down on active screen." else "Scrolled up on active screen.")
+      return 200 to obj.toString()
+    }
+    return performGestureSwipe(service, if (forward) "up" else "down")
+  }
+
+  private fun findAndScrollNode(root: AccessibilityNodeInfo, forward: Boolean): Boolean {
+    val actionId = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+    val queue = ArrayDeque<AccessibilityNodeInfo>()
+    queue.add(root)
+    var visited = 0
+    while (queue.isNotEmpty() && visited < 200) {
+      val node = queue.removeFirst()
+      visited++
+      if (node.isScrollable) {
+        if (runCatching { node.performAction(actionId) }.getOrDefault(false)) {
+          return true
+        }
+      }
+      for (i in 0 until node.childCount) {
+        node.getChild(i)?.let { queue.add(it) }
+      }
+    }
+    return false
+  }
+
+  private fun performGestureSwipe(service: HostAccessibilityService, direction: String): Pair<Int, String> {
+    val dm = service.resources.displayMetrics
+    val w = dm.widthPixels.toFloat().coerceAtLeast(100f)
+    val h = dm.heightPixels.toFloat().coerceAtLeast(100f)
+    val (sx, sy, ex, ey) = when (direction) {
+      "up" -> listOf(w * 0.5f, h * 0.72f, w * 0.5f, h * 0.28f)
+      "down" -> listOf(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.72f)
+      "left" -> listOf(w * 0.80f, h * 0.5f, w * 0.20f, h * 0.5f)
+      "right" -> listOf(w * 0.20f, h * 0.5f, w * 0.80f, h * 0.5f)
+      else -> {
+        val parts = direction.split(",")
+        val dx = parts.getOrNull(0)?.trim()?.toFloatOrNull()?.coerceIn(-1f, 1f) ?: 0f
+        val dy = parts.getOrNull(1)?.trim()?.toFloatOrNull()?.coerceIn(-1f, 1f) ?: 0f
+        if (dx == 0f && dy == 0f) {
+          return 400 to CapabilityCatalog.elevatedUnavailableJson(
+            reason = "Provide swipe direction (up, down, left, right) or normalized dx,dy.",
+            requiredSetup = "",
+          )
+        }
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        listOf(cx, cy, (cx + dx * w * 0.4f).coerceIn(20f, w - 20f), (cy + dy * h * 0.4f).coerceIn(20f, h - 20f))
+      }
+    }
+    val path = android.graphics.Path().apply {
+      moveTo(sx, sy)
+      lineTo(ex, ey)
+    }
+    val gesture = android.accessibilityservice.GestureDescription.Builder()
+      .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 260L))
+      .build()
+    val ok = runCatching { service.dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    return if (ok) {
+      200 to JSONObject()
+        .put("ok", true)
+        .put("capabilityTier", CapabilityTier.ELEVATED_OPTIONAL.name)
+        .put("action", "swipe")
+        .put("message", "Dispatched swipe ($direction) on host screen.")
+        .toString()
+    } else {
+      500 to CapabilityCatalog.elevatedUnavailableJson(
+        reason = "Android declined swipe gesture. Re-enable Accessibility bridge so gesture control applies.",
+        requiredSetup = REQUIRED_SETUP,
+      )
+    }
+  }
+
+  private fun performGestureTap(service: HostAccessibilityService, coords: String): Pair<Int, String> {
+    val parts = coords.split(",")
+    val pctX = parts.getOrNull(0)?.trim()?.toFloatOrNull()?.coerceIn(0f, 100f)
+    val pctY = parts.getOrNull(1)?.trim()?.toFloatOrNull()?.coerceIn(0f, 100f)
+    if (pctX == null || pctY == null) {
+      return 400 to CapabilityCatalog.elevatedUnavailableJson(
+        reason = "Provide normalized tap coordinates as 'pctX,pctY' (0-100).",
+        requiredSetup = "",
+      )
+    }
+    val dm = service.resources.displayMetrics
+    val x = (pctX / 100f) * dm.widthPixels.toFloat().coerceAtLeast(100f)
+    val y = (pctY / 100f) * dm.heightPixels.toFloat().coerceAtLeast(100f)
+    val path = android.graphics.Path().apply {
+      moveTo(x.coerceAtLeast(1f), y.coerceAtLeast(1f))
+      lineTo(x.coerceAtLeast(1f), y.coerceAtLeast(1f))
+    }
+    val gesture = android.accessibilityservice.GestureDescription.Builder()
+      .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, 60L))
+      .build()
+    val ok = runCatching { service.dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    return if (ok) {
+      200 to JSONObject()
+        .put("ok", true)
+        .put("capabilityTier", CapabilityTier.ELEVATED_OPTIONAL.name)
+        .put("action", "tap")
+        .put("message", "Dispatched tap at (${pctX.toInt()}%, ${pctY.toInt()}%).")
+        .toString()
+    } else {
+      500 to CapabilityCatalog.elevatedUnavailableJson(
+        reason = "Android declined tap gesture. Re-enable Accessibility bridge so gesture control applies.",
+        requiredSetup = REQUIRED_SETUP,
+      )
+    }
+  }
+
+  private fun performTypeText(service: HostAccessibilityService, text: String): Pair<Int, String> {
+    if (text.isEmpty()) {
+      return 400 to CapabilityCatalog.elevatedUnavailableJson(
+        reason = "Enter text to type into the focused field.",
+        requiredSetup = "",
+      )
+    }
+    val root = runCatching { service.rootInActiveWindow }.getOrNull()
+      ?: return 503 to CapabilityCatalog.elevatedUnavailableJson(
+        reason = "No active window available to receive text.",
+        requiredSetup = REQUIRED_SETUP,
+      )
+    val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf { it.isEditable }
+      ?: findFirstEditable(root)
+    if (target == null) {
+      return 404 to CapabilityCatalog.elevatedUnavailableJson(
+        reason = "No focused text input found. Tap an input field or use Copy.",
+        requiredSetup = "",
+      )
+    }
+    val existing = target.text?.toString().orEmpty()
+    val args = android.os.Bundle().apply {
+      putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, existing + text)
+    }
+    val ok = runCatching { target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args) }.getOrDefault(false)
+    return if (ok) {
+      200 to JSONObject()
+        .put("ok", true)
+        .put("capabilityTier", CapabilityTier.ELEVATED_OPTIONAL.name)
+        .put("action", "type")
+        .put("message", "Sent ${text.length} chars to active text field.")
+        .toString()
+    } else {
+      500 to CapabilityCatalog.elevatedUnavailableJson(
+        reason = "Android declined text entry on that field. Use Copy instead.",
+        requiredSetup = "",
+      )
+    }
+  }
+
+  private fun findFirstEditable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    val queue = ArrayDeque<AccessibilityNodeInfo>()
+    queue.add(root)
+    var visited = 0
+    while (queue.isNotEmpty() && visited < 200) {
+      val node = queue.removeFirst()
+      visited++
+      if (node.isEditable && node.isFocused) return node
+      for (i in 0 until node.childCount) {
+        node.getChild(i)?.let { queue.add(it) }
+      }
+    }
+    return null
+  }
+
+  private fun performImeEnter(service: HostAccessibilityService): Pair<Int, String> {
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) {
+      return 400 to CapabilityCatalog.elevatedUnavailableJson(
+        reason = "Remote Enter key requires Android 11 or newer.",
+        requiredSetup = "",
+      )
+    }
+    val root = runCatching { service.rootInActiveWindow }.getOrNull()
+    val target = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+      ?: return 404 to CapabilityCatalog.elevatedUnavailableJson(
+        reason = "No focused text input found for Enter key.",
+        requiredSetup = "",
+      )
+    val ok = runCatching {
+      target.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+    }.getOrDefault(false)
+    return if (ok) {
+      200 to JSONObject()
+        .put("ok", true)
+        .put("capabilityTier", CapabilityTier.ELEVATED_OPTIONAL.name)
+        .put("action", "enter")
+        .put("message", "Pressed Enter / Submit on focused field.")
+        .toString()
+    } else {
+      500 to CapabilityCatalog.elevatedUnavailableJson(
+        reason = "Focused field declined IME Enter action.",
         requiredSetup = "",
       )
     }

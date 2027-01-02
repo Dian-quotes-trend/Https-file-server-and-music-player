@@ -7,6 +7,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
@@ -67,6 +69,7 @@ import androidx.compose.material.icons.outlined.AddToDrive
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDone
@@ -98,9 +101,11 @@ import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -190,11 +195,20 @@ import com.google.firebase.auth.auth
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private class PendingTransferConflict(
+  val prompt: StorageOperations.TransferConflictPrompt,
+  val latch: CountDownLatch,
+  val choice: AtomicReference<StorageOperations.TransferConflictAction>,
+  val applyAllChoice: AtomicReference<StorageOperations.TransferConflictAction?>,
+)
 
 private enum class FilesCategoryFilter(val label: String) {
   ALL("All"),
@@ -357,6 +371,9 @@ fun ServerHubFilesScreen(
   var noticeBanner by remember { mutableStateOf<String?>(null) }
   var isTransferring by remember { mutableStateOf(false) }
   var transferMessage by remember { mutableStateOf("") }
+  var activeTransferProgress by remember { mutableStateOf<StorageOperations.TransferProgressUpdate?>(null) }
+  var pendingConflict by remember { mutableStateOf<PendingTransferConflict?>(null) }
+  var activeTransferResult by remember { mutableStateOf<StorageOperations.DetailedTransferResult?>(null) }
 
   var selectionMode by remember { mutableStateOf(false) }
   var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -775,6 +792,105 @@ fun ServerHubFilesScreen(
     hoveredFolderPath = null
   }
 
+  fun runBrowseTransferWithProgress(
+    isCopy: Boolean,
+    paths: List<String>,
+    srcVol: StorageVolumeInfo,
+    dstVol: StorageVolumeInfo,
+    destRel: String,
+    clearSelectionAfter: Boolean = false,
+  ) {
+    if (paths.isEmpty()) return
+    isTransferring = true
+    transferMessage = "${if (isCopy) "Copying" else "Moving"} ${paths.size} item(s) to ${dstVol.label}..."
+    val firstRel = paths.first()
+    activeTransferProgress =
+      StorageOperations.TransferProgressUpdate(
+        isCopy = isCopy,
+        currentFileName = firstRel.substringAfterLast('/').ifBlank { firstRel },
+        currentSourcePath = "${srcVol.label}:$firstRel",
+        currentDestPath = "${dstVol.label}:$destRel",
+        currentItemIndex = 1,
+        totalItems = paths.size,
+        bytesTransferred = 0L,
+        totalBytes = 0L,
+        percent = 0,
+      )
+    val mainHandler = Handler(Looper.getMainLooper())
+    val applyAllRef = AtomicReference<StorageOperations.TransferConflictAction?>(null)
+
+    scope.launch {
+      val result =
+        withContext(Dispatchers.IO) {
+          val srcIsSaf = srcVol.hasSafGrant && srcVol.accessSource == "saf"
+          val dstIsSaf = dstVol.hasSafGrant && dstVol.accessSource == "saf"
+          val progressCb: (StorageOperations.TransferProgressUpdate) -> Unit = { update ->
+            mainHandler.post { activeTransferProgress = update }
+          }
+          val conflictCb: (StorageOperations.TransferConflictPrompt) -> StorageOperations.TransferConflictAction =
+            cb@{ prompt ->
+              applyAllRef.get()?.let { return@cb it }
+              val latch = CountDownLatch(1)
+              val choiceRef = AtomicReference(StorageOperations.TransferConflictAction.SKIP)
+              val holder =
+                PendingTransferConflict(
+                  prompt = prompt,
+                  latch = latch,
+                  choice = choiceRef,
+                  applyAllChoice = applyAllRef,
+                )
+              mainHandler.post { pendingConflict = holder }
+              try {
+                latch.await()
+              } catch (_: InterruptedException) {
+                choiceRef.set(StorageOperations.TransferConflictAction.CANCEL)
+              }
+              mainHandler.post { pendingConflict = null }
+              choiceRef.get()
+            }
+
+          if (srcIsSaf || dstIsSaf) {
+            SafDriveManager.transferTargetsDetailed(
+              context = context,
+              srcVol = srcVol,
+              dstVol = dstVol,
+              destDirRel = destRel,
+              paths = paths,
+              isCopy = isCopy,
+              onProgress = progressCb,
+              resolveConflict = conflictCb,
+            )
+          } else {
+            val destDir = StorageVolumeRegistry.resolveSafeTarget(dstVol, destRel)
+            StorageOperations.transferTargetsDetailed(
+              sourceRootDir = srcVol.rootDir,
+              destRootDir = dstVol.rootDir,
+              resolveSourceSafe = { p -> StorageVolumeRegistry.resolveSafeTarget(srcVol, p) },
+              destDir = destDir,
+              paths = paths,
+              sourceDriveId = srcVol.id,
+              destDriveId = dstVol.id,
+              sourceLabel = srcVol.label,
+              destLabel = dstVol.label,
+              isCopy = isCopy,
+              onProgress = progressCb,
+              resolveConflict = conflictCb,
+            )
+          }
+        }
+      isTransferring = false
+      activeTransferProgress = null
+      pendingConflict = null
+      if (clearSelectionAfter) {
+        selectionMode = false
+        selectedPaths = emptySet()
+      }
+      noticeBanner = result.summaryMessage
+      activeTransferResult = result
+      refreshNonce++
+    }
+  }
+
   fun moveEntryToFolder(entry: StorageOperations.FileEntry, targetFolderPath: String) {
     if (targetFolderPath == entry.path || targetFolderPath.startsWith(entry.path.trimEnd('/') + "/")) {
       noticeBanner = "Cannot move \"${entry.name}\" into itself."
@@ -782,46 +898,14 @@ fun ServerHubFilesScreen(
     }
     val vol = activeVolume ?: return
     if (!isVolumeWritable || isGoogleDriveMode) return
-    isTransferring = true
-    transferMessage = "Moving \"${entry.name}\"..."
-    scope.launch {
-      val (code, resJson) =
-        withContext(Dispatchers.IO) {
-          val isSaf = vol.hasSafGrant && vol.accessSource == "saf"
-          if (isSaf) {
-            SafDriveManager.transferTargets(
-              context = context,
-              srcVol = vol,
-              dstVol = vol,
-              destDirRel = targetFolderPath,
-              paths = listOf(entry.path),
-              isCopy = false,
-            )
-          } else {
-            val destDir = StorageVolumeRegistry.resolveSafeTarget(vol, targetFolderPath)
-            StorageOperations.moveTargets(
-              sourceRootDir = vol.rootDir,
-              destRootDir = vol.rootDir,
-              resolveSourceSafe = { p -> StorageVolumeRegistry.resolveSafeTarget(vol, p) },
-              destDir = destDir,
-              paths = listOf(entry.path),
-              sourceDriveId = vol.id,
-              destDriveId = vol.id,
-            )
-          }
-        }
-      isTransferring = false
-      val jsonObj = runCatching { JSONObject(resJson) }.getOrNull()
-      val errorMsg = jsonObj?.optString("error", "").orEmpty().ifBlank {
-        jsonObj?.optString("reason", "").orEmpty()
-      }
-      val success = code in 200..299 && (jsonObj?.optBoolean("ok", true) != false)
-      val targetLabel = targetFolderPath.trimEnd('/').substringAfterLast('/').ifBlank { "/" }
-      noticeBanner =
-        if (success) "Moved \"${entry.name}\" into $targetLabel."
-        else "Move failed: ${errorMsg.ifBlank { "HTTP $code" }}"
-      refreshNonce++
-    }
+    runBrowseTransferWithProgress(
+      isCopy = false,
+      paths = listOf(entry.path),
+      srcVol = vol,
+      dstVol = vol,
+      destRel = targetFolderPath,
+      clearSelectionAfter = false,
+    )
   }
 
   fun deleteSingleEntryNow(entry: StorageOperations.FileEntry) {
@@ -2565,65 +2649,16 @@ fun ServerHubFilesScreen(
               val srcVol = activeVolume
               val dstVol = destVolume
               if (srcVol == null || dstVol == null) return@Button
-              isTransferring = true
-              transferMessage = "${if (dlg.isCopy) "Copying" else "Moving"} ${dlg.paths.size} item(s) to ${dstVol.label}..."
-              scope.launch {
-                val (code, resJson) =
-                  withContext(Dispatchers.IO) {
-                    val srcIsSaf = srcVol.hasSafGrant && srcVol.accessSource == "saf"
-                    val dstIsSaf = dstVol.hasSafGrant && dstVol.accessSource == "saf"
-                    if (srcIsSaf || dstIsSaf) {
-                      SafDriveManager.transferTargets(
-                        context = context,
-                        srcVol = srcVol,
-                        dstVol = dstVol,
-                        destDirRel = targetDest,
-                        paths = dlg.paths,
-                        isCopy = dlg.isCopy,
-                      )
-                    } else {
-                      val destDir = StorageVolumeRegistry.resolveSafeTarget(dstVol, targetDest)
-                      if (dlg.isCopy) {
-                        StorageOperations.copyTargets(
-                          sourceRootDir = srcVol.rootDir,
-                          destRootDir = dstVol.rootDir,
-                          resolveSourceSafe = { p -> StorageVolumeRegistry.resolveSafeTarget(srcVol, p) },
-                          destDir = destDir,
-                          paths = dlg.paths,
-                          sourceDriveId = srcVol.id,
-                          destDriveId = dstVol.id,
-                        )
-                      } else {
-                        StorageOperations.moveTargets(
-                          sourceRootDir = srcVol.rootDir,
-                          destRootDir = dstVol.rootDir,
-                          resolveSourceSafe = { p -> StorageVolumeRegistry.resolveSafeTarget(srcVol, p) },
-                          destDir = destDir,
-                          paths = dlg.paths,
-                          sourceDriveId = srcVol.id,
-                          destDriveId = dstVol.id,
-                        )
-                      }
-                    }
-                  }
-                isTransferring = false
-                selectionMode = false
-                selectedPaths = emptySet()
-                val jsonObj = runCatching { JSONObject(resJson) }.getOrNull()
-                val errorMsg = jsonObj?.optString("error", "").orEmpty().ifBlank {
-                  jsonObj?.optString("reason", "").orEmpty()
-                }
-                val success = code in 200..299 && (jsonObj?.optBoolean("ok", true) != false)
-                noticeBanner =
-                  if (success) {
-                    "${if (dlg.isCopy) "Copied" else "Moved"} ${dlg.paths.size} item(s) to ${dstVol.label}$targetDest successfully."
-                  } else {
-                    "Error: ${errorMsg.ifBlank { "Operation failed with HTTP code $code" }}"
-                  }
-                refreshNonce++
-              }
+              runBrowseTransferWithProgress(
+                isCopy = dlg.isCopy,
+                paths = dlg.paths,
+                srcVol = srcVol,
+                dstVol = dstVol,
+                destRel = targetDest,
+                clearSelectionAfter = true,
+              )
             },
-            modifier = Modifier.heightIn(min = 48.dp),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_transfer_button"),
           ) { Text(if (dlg.isCopy) "Copy Here" else "Move Here") }
         },
         dismissButton = {
@@ -2636,35 +2671,485 @@ fun ServerHubFilesScreen(
     null -> Unit
   }
 
-  if (isTransferring) {
+  val conflictHolder = pendingConflict
+  if (conflictHolder != null) {
+    val prompt = conflictHolder.prompt
+    var applyAllChecked by remember(prompt) { mutableStateOf(false) }
     Dialog(
       onDismissRequest = {},
       properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
     ) {
       Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth().testTag("transfer_conflict_dialog"),
       ) {
         Column(
-          modifier = Modifier.padding(24.dp),
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(16.dp),
+          modifier = Modifier.padding(22.dp),
+          verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-          CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(46.dp))
-          Text(
-            text = transferMessage,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-          )
-          LinearProgressIndicator(
-            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-            color = MaterialTheme.colorScheme.primary,
-          )
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.WarningAmber,
+              contentDescription = null,
+              tint =
+                if (prompt.isIdentical) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.tertiary,
+              modifier = Modifier.size(28.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text =
+                  when {
+                    prompt.isIdentical -> "Identical File Found"
+                    prompt.isDirectory -> "Folder Already Exists"
+                    else -> "File Already Exists"
+                  },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+              )
+              Text(
+                text =
+                  when {
+                    prompt.isIdentical ->
+                      "A file with the exact same name and content is already at this destination."
+                    prompt.isDirectory ->
+                      "A folder with this name already exists in the destination folder."
+                    else ->
+                      "A different file with this name already exists in the destination folder."
+                  },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(
+              modifier = Modifier.padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = prompt.fileName,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+              HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+              Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                  text =
+                    if (prompt.isDirectory) "Source folder"
+                    else "Source (${BrowserPreferences.formatBytes(prompt.sourceSizeBytes)})",
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                  text = prompt.sourcePath,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                  text =
+                    if (prompt.isDirectory) "Existing destination folder"
+                    else "Existing destination (${BrowserPreferences.formatBytes(prompt.destSizeBytes)})",
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.tertiary,
+                )
+                Text(
+                  text = prompt.destPath,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 2,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+          }
+
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { applyAllChecked = !applyAllChecked }
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Checkbox(
+              checked = applyAllChecked,
+              onCheckedChange = null,
+            )
+            Text(
+              text = "Apply to all remaining conflicts",
+              style = MaterialTheme.typography.bodySmall,
+              fontWeight = FontWeight.Medium,
+            )
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+          ) {
+            TextButton(
+              onClick = {
+                conflictHolder.applyAllChoice.set(null)
+                conflictHolder.choice.set(StorageOperations.TransferConflictAction.CANCEL)
+                conflictHolder.latch.countDown()
+              },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("conflict_cancel_button"),
+            ) {
+              Text("Cancel")
+            }
+            OutlinedButton(
+              onClick = {
+                if (applyAllChecked) {
+                  conflictHolder.applyAllChoice.set(StorageOperations.TransferConflictAction.SKIP)
+                }
+                conflictHolder.choice.set(StorageOperations.TransferConflictAction.SKIP)
+                conflictHolder.latch.countDown()
+              },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("conflict_skip_button"),
+            ) {
+              Text("Skip")
+            }
+            Button(
+              onClick = {
+                if (applyAllChecked) {
+                  conflictHolder.applyAllChoice.set(StorageOperations.TransferConflictAction.OVERWRITE)
+                }
+                conflictHolder.choice.set(StorageOperations.TransferConflictAction.OVERWRITE)
+                conflictHolder.latch.countDown()
+              },
+              modifier = Modifier.heightIn(min = 48.dp).testTag("conflict_overwrite_button"),
+            ) {
+              Text("Overwrite")
+            }
+          }
         }
       }
     }
+  } else if (isTransferring) {
+    val progress = activeTransferProgress
+    Dialog(
+      onDismissRequest = {},
+      properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+    ) {
+      Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth().testTag("transfer_progress_dialog"),
+      ) {
+        if (progress != null) {
+          Column(
+            modifier = Modifier.padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = if (progress.isCopy) "Copying Files…" else "Moving Files…",
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.Bold,
+                )
+                Text(
+                  text = "Item ${progress.currentItemIndex} of ${progress.totalItems}",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+              ) {
+                Text(
+                  text = "${progress.percent}%",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer,
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+              }
+            }
+
+            LinearProgressIndicator(
+              progress = { (progress.percent / 100f).coerceIn(0f, 1f) },
+              modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
+              color = MaterialTheme.colorScheme.primary,
+            )
+
+            if (progress.totalBytes > 0L) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Text(
+                  text = BrowserPreferences.formatBytes(progress.bytesTransferred),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                  text = BrowserPreferences.formatBytes(progress.totalBytes),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+            }
+
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              color = MaterialTheme.colorScheme.surfaceContainer,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(
+                    text = "Current file",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                  Text(
+                    text = progress.currentFileName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(
+                    text = "Source",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                  Text(
+                    text = progress.currentSourcePath,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                  Text(
+                    text = "Destination",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.secondary,
+                  )
+                  Text(
+                    text = progress.currentDestPath,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
+            }
+          }
+        } else {
+          Column(
+            modifier = Modifier.padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+          ) {
+            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary, modifier = Modifier.size(46.dp))
+            Text(
+              text = transferMessage,
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.SemiBold,
+              textAlign = TextAlign.Center,
+            )
+            LinearProgressIndicator(
+              modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+        }
+      }
+    }
+  }
+
+  val resultSummary = activeTransferResult
+  if (resultSummary != null) {
+    AlertDialog(
+      onDismissRequest = { activeTransferResult = null },
+      icon = {
+        Icon(
+          imageVector =
+            when {
+              resultSummary.ok -> Icons.Outlined.CheckCircle
+              resultSummary.cancelled -> Icons.Outlined.WarningAmber
+              else -> Icons.Outlined.ErrorOutline
+            },
+          contentDescription = null,
+          tint =
+            when {
+              resultSummary.ok -> MaterialTheme.colorScheme.primary
+              resultSummary.cancelled -> MaterialTheme.colorScheme.tertiary
+              else -> MaterialTheme.colorScheme.error
+            },
+          modifier = Modifier.size(32.dp),
+        )
+      },
+      title = {
+        Text(
+          text =
+            when {
+              resultSummary.ok && resultSummary.isCopy -> "Copy Complete"
+              resultSummary.ok -> "Move Complete"
+              resultSummary.cancelled && resultSummary.isCopy -> "Copy Cancelled"
+              resultSummary.cancelled -> "Move Cancelled"
+              resultSummary.succeededCount > 0 -> "Completed with Errors"
+              resultSummary.isCopy -> "Copy Failed"
+              else -> "Move Failed"
+            },
+          fontWeight = FontWeight.Bold,
+        )
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(
+            text = resultSummary.summaryMessage,
+            style = MaterialTheme.typography.bodyMedium,
+          )
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Column(
+              modifier = Modifier.padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              val verbCountLabel =
+                if (resultSummary.overwrittenCount > 0) {
+                  "${resultSummary.succeededCount} succeeded (${resultSummary.overwrittenCount} overwritten)"
+                } else {
+                  "${resultSummary.succeededCount} succeeded"
+                }
+              Text(
+                text = "Transferred: $verbCountLabel",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+              )
+              if (resultSummary.skippedCount > 0) {
+                Text(
+                  text = "Skipped: ${resultSummary.skippedCount} item(s)",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              if (resultSummary.failedCount > 0) {
+                Text(
+                  text = "Failed: ${resultSummary.failedCount} item(s)",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.error,
+                  fontWeight = FontWeight.SemiBold,
+                )
+              }
+              if (resultSummary.bytesTransferred > 0L) {
+                Text(
+                  text = "Size: ${BrowserPreferences.formatBytes(resultSummary.bytesTransferred)}",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              Text(
+                text = "Destination: ${resultSummary.destLabel}:${resultSummary.destPath}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+          if (resultSummary.failures.isNotEmpty()) {
+            Text(
+              text = "Failure Details",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.error,
+            )
+            LazyColumn(
+              modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              items(resultSummary.failures) { fail ->
+                Surface(
+                  shape = RoundedCornerShape(10.dp),
+                  color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                  ) {
+                    if (fail.name.isNotBlank()) {
+                      Text(
+                        text = fail.name,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                    Text(
+                      text = fail.reason,
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.error,
+                    )
+                    if (fail.sourcePath.isNotBlank() || fail.destPath.isNotBlank()) {
+                      Text(
+                        text = "${fail.sourcePath} -> ${fail.destPath}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = { activeTransferResult = null },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("transfer_result_done_button"),
+        ) {
+          Text("Done")
+        }
+      },
+    )
   }
 
   // Full-screen in-app viewers (never opens external apps)

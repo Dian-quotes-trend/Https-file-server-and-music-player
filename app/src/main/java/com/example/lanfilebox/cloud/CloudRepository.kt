@@ -384,6 +384,9 @@ class CloudRepository(
   // -------------------------------------------------------------------------
 
   suspend fun uploadPublicDeviceMetric(context: Context): Result<Unit> {
+    if (DeviceEnvironmentFilter.isRunningInEmulatorOrBuildTool()) {
+      return Result.success(Unit)
+    }
     val snap = TelemetryAndReportManager.getSnapshot(context)
     val installId = PublicMetricPayloadBuilder.sanitizeId(snap.installId, "install-unknown")
     val docPath = "public_device_metrics/$installId"

@@ -178,4 +178,47 @@ class AppUpdateCheckerTest {
     )
     assertFalse(AppUpdateChecker.isTrustedAppReleaseUrl("http://github.com/$repo/releases/tag/v4.8"))
   }
+
+  @Test
+  fun parseLatestAppRelease_handlesWorkflowZipAssetAndSha256Notes() {
+    val shaZip = "a".repeat(64)
+    val shaApk = "b".repeat(64)
+    val workflowJson =
+      """
+      [
+        {
+          "tag_name": "lan-filebox-build-41",
+          "draft": false,
+          "prerelease": false,
+          "published_at": "2027-01-02T09:15:00Z",
+          "html_url": "https://github.com/$repo/releases/tag/lan-filebox-build-41",
+          "body": "## LAN FileBox v4.9\n\n- **App version:** 4.9\n- **Version code:** 41\n- **Release asset:** LAN-FileBox.zip\n- **ZIP SHA-256:** $shaZip\n- **SHA-256 of APK inside ZIP:** $shaApk\n\nOne-tap verified release update.",
+          "assets": [
+            {
+              "name": "LAN-FileBox.zip",
+              "size": 14500000,
+              "browser_download_url": "https://github.com/$repo/releases/download/lan-filebox-build-41/LAN-FileBox.zip"
+            }
+          ]
+        }
+      ]
+      """.trimIndent()
+
+    val update =
+      AppUpdateChecker.parseLatestAppRelease(
+        jsonBody = workflowJson,
+        currentVersionCode = 12,
+        currentVersionName = "4.7",
+        currentSha1 = AppUpgradeManager.REGISTERED_RELEASE_SHA1,
+      )
+    assertNotNull(update)
+    assertEquals("lan-filebox-build-41", update?.tagName)
+    assertEquals("4.9", update?.versionName)
+    assertEquals(41, update?.versionCode)
+    assertTrue(update?.isDirectApk == true)
+    assertTrue(update?.isZipBundle == true)
+    assertEquals(shaZip, update?.zipSha256)
+    assertEquals(shaApk, update?.apkSha256)
+    assertEquals(UpgradeCompatibilityStatus.COMPATIBLE, update?.compatibility?.status)
+  }
 }

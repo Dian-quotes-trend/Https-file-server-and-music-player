@@ -1537,6 +1537,851 @@ object SafDriveManager {
     }
   }
 
+  /**
+   * Move or copy one or more paths across SAF and/or direct-File drives with byte progress,
+   * identical/collision conflict prompts, and structured failure reasons.
+   */
+  fun transferTargetsDetailed(
+    context: Context,
+    srcVol: StorageVolumeInfo,
+    dstVol: StorageVolumeInfo,
+    destDirRel: String,
+    paths: List<String>,
+    isCopy: Boolean,
+    onProgress: (StorageOperations.TransferProgressUpdate) -> Unit = {},
+    resolveConflict: (StorageOperations.TransferConflictPrompt) -> StorageOperations.TransferConflictAction = {
+      StorageOperations.TransferConflictAction.SKIP
+    },
+  ): StorageOperations.DetailedTransferResult {
+    val srcSaf = if (srcVol.hasSafGrant && srcVol.accessSource == "saf") srcVol.treeUri?.let { Uri.parse(it) } else null
+    val dstSaf = if (dstVol.hasSafGrant && dstVol.accessSource == "saf") dstVol.treeUri?.let { Uri.parse(it) } else null
+
+    if (srcSaf == null && dstSaf == null) {
+      val dstDir = StorageVolumeRegistry.resolveSafeTarget(dstVol, destDirRel)
+      return StorageOperations.transferTargetsDetailed(
+        sourceRootDir = srcVol.rootDir,
+        destRootDir = dstVol.rootDir,
+        resolveSourceSafe = { rel -> StorageVolumeRegistry.resolveSafeTarget(srcVol, rel) },
+        destDir = dstDir,
+        paths = paths,
+        sourceDriveId = srcVol.id,
+        destDriveId = dstVol.id,
+        sourceLabel = srcVol.label,
+        destLabel = dstVol.label,
+        isCopy = isCopy,
+        onProgress = onProgress,
+        resolveConflict = resolveConflict,
+      )
+    }
+
+    val verb = if (isCopy) "copy" else "move"
+    val verbCap = if (isCopy) "Copy" else "Move"
+    val cleanPaths = paths.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    val cleanDestDir = normalizeRelPath(destDirRel)
+    val sameDrive = srcVol.id.equals(dstVol.id, ignoreCase = true)
+
+    if (cleanPaths.isEmpty()) {
+      return StorageOperations.DetailedTransferResult(
+        isCopy = isCopy,
+        ok = false,
+        cancelled = false,
+        succeededCount = 0,
+        overwrittenCount = 0,
+        skippedCount = 0,
+        failedCount = 1,
+        bytesTransferred = 0L,
+        destLabel = dstVol.label,
+        destPath = cleanDestDir,
+        failures = listOf(StorageOperations.TransferFailureItem("", "", "${dstVol.label}:$cleanDestDir", "No files or folders selected to $verb.")),
+        summaryMessage = "No files or folders selected to $verb.",
+      )
+    }
+
+    if (sanitizeSegments(destDirRel) == null) {
+      return StorageOperations.DetailedTransferResult(
+        isCopy = isCopy,
+        ok = false,
+        cancelled = false,
+        succeededCount = 0,
+        overwrittenCount = 0,
+        skippedCount = 0,
+        failedCount = cleanPaths.size,
+        bytesTransferred = 0L,
+        destLabel = dstVol.label,
+        destPath = cleanDestDir,
+        failures = cleanPaths.map { rel ->
+          StorageOperations.TransferFailureItem(
+            name = rel.substringAfterLast('/').ifBlank { rel },
+            sourcePath = "${srcVol.label}:$rel",
+            destPath = "${dstVol.label}:$cleanDestDir",
+            reason = "Invalid destination folder path.",
+          )
+        },
+        summaryMessage = "$verbCap failed: invalid destination folder path.",
+      )
+    }
+
+    val dstSafRootDoc =
+      if (dstSaf != null) {
+        ensureDirectoryPath(context, dstSaf, cleanDestDir)
+          ?: return StorageOperations.DetailedTransferResult(
+            isCopy = isCopy,
+            ok = false,
+            cancelled = false,
+            succeededCount = 0,
+            overwrittenCount = 0,
+            skippedCount = 0,
+            failedCount = cleanPaths.size,
+            bytesTransferred = 0L,
+            destLabel = dstVol.label,
+            destPath = cleanDestDir,
+            failures = cleanPaths.map { rel ->
+              StorageOperations.TransferFailureItem(
+                name = rel.substringAfterLast('/').ifBlank { rel },
+                sourcePath = "${srcVol.label}:$rel",
+                destPath = "${dstVol.label}:$cleanDestDir",
+                reason = "Destination folder on '${dstVol.label}' is read-only or permission expired.",
+              )
+            },
+            summaryMessage = "$verbCap failed: destination folder on '${dstVol.label}' is read-only or inaccessible.",
+          )
+      } else {
+        null
+      }
+
+    val dstLocalDir =
+      if (dstSaf == null) {
+        val dir = StorageVolumeRegistry.resolveSafeTarget(dstVol, cleanDestDir)
+        if (dir == null || (!dir.exists() && !dir.mkdirs()) || !dir.isDirectory || !dir.canWrite()) {
+          val reason =
+            when {
+              dir == null -> "Destination path is outside allowed storage root."
+              !dir.exists() || !dir.isDirectory -> "Destination folder does not exist."
+              else -> "Destination drive '${dstVol.label}' is read-only."
+            }
+          return StorageOperations.DetailedTransferResult(
+            isCopy = isCopy,
+            ok = false,
+            cancelled = false,
+            succeededCount = 0,
+            overwrittenCount = 0,
+            skippedCount = 0,
+            failedCount = cleanPaths.size,
+            bytesTransferred = 0L,
+            destLabel = dstVol.label,
+            destPath = cleanDestDir,
+            failures = cleanPaths.map { rel ->
+              StorageOperations.TransferFailureItem(
+                name = rel.substringAfterLast('/').ifBlank { rel },
+                sourcePath = "${srcVol.label}:$rel",
+                destPath = "${dstVol.label}:$cleanDestDir",
+                reason = reason,
+              )
+            },
+            summaryMessage = "$verbCap failed: $reason",
+          )
+        }
+        dir
+      } else {
+        null
+      }
+
+    val normalizedItems = cleanPaths.map { raw -> raw to normalizeRelPath(raw) }
+    val itemSizes =
+      normalizedItems.map { (raw, cleanRel) ->
+        if (sanitizeSegments(raw) == null || cleanRel == "/") 0L
+        else if (srcSaf != null) {
+          val entry = resolveDocument(context, srcSaf, cleanRel)
+          if (entry != null) computeSafTreeBytes(context, srcSaf, entry) else 0L
+        } else {
+          val f = StorageVolumeRegistry.resolveSafeTarget(srcVol, cleanRel)
+          if (f != null && f.exists()) StorageOperations.computeFileTreeBytes(f) else 0L
+        }
+      }
+    val totalBytes = itemSizes.sum().coerceAtLeast(0L)
+    val totalItems = normalizedItems.size
+
+    var bytesTransferred = 0L
+    var lastEmitMs = 0L
+    var succeededCount = 0
+    var overwrittenCount = 0
+    var skippedCount = 0
+    var cancelled = false
+    val failures = ArrayList<StorageOperations.TransferFailureItem>()
+
+    fun emitProgress(
+      itemIndex: Int,
+      fileName: String,
+      srcDisp: String,
+      dstDisp: String,
+      currentBytes: Long,
+      force: Boolean = false,
+    ) {
+      val now = System.currentTimeMillis()
+      if (!force && (now - lastEmitMs) < 60L) return
+      lastEmitMs = now
+      val pct =
+        if (totalBytes > 0L) {
+          ((currentBytes.coerceAtMost(totalBytes) * 100L) / totalBytes).toInt().coerceIn(0, 100)
+        } else {
+          ((itemIndex * 100) / totalItems.coerceAtLeast(1)).coerceIn(0, 100)
+        }
+      onProgress(
+        StorageOperations.TransferProgressUpdate(
+          isCopy = isCopy,
+          currentFileName = fileName,
+          currentSourcePath = srcDisp,
+          currentDestPath = dstDisp,
+          currentItemIndex = itemIndex.coerceIn(1, totalItems),
+          totalItems = totalItems,
+          bytesTransferred = currentBytes.coerceAtMost(totalBytes),
+          totalBytes = totalBytes,
+          percent = pct,
+        ),
+      )
+    }
+
+    for ((idx, pair) in normalizedItems.withIndex()) {
+      val (rawPath, cleanRel) = pair
+      val itemNum = idx + 1
+      val fallbackName = cleanRel.substringAfterLast('/').ifBlank { rawPath }
+      val itemSize = itemSizes[idx]
+      val srcDisplay = "${srcVol.label}:$cleanRel"
+      val dstItemRel = joinRel(cleanDestDir, fallbackName)
+      val dstDisplay = "${dstVol.label}:$dstItemRel"
+
+      emitProgress(itemNum, fallbackName, srcDisplay, dstDisplay, bytesTransferred, force = true)
+
+      val parentRel =
+        if (cleanRel == "/") "/"
+        else cleanRel.substringBeforeLast('/').ifBlank { "/" }
+      val validationError =
+        when {
+          sanitizeSegments(rawPath) == null -> "Invalid source path."
+          cleanRel == "/" -> "Cannot $verb drive root folder."
+          sameDrive && (cleanDestDir == cleanRel || cleanDestDir.startsWith("$cleanRel/")) ->
+            "Cannot $verb folder '$fallbackName' into itself or a subfolder."
+          sameDrive && parentRel.equals(cleanDestDir, ignoreCase = true) ->
+            "__SAME_FOLDER__"
+          else -> null
+        }
+
+      if (validationError == "__SAME_FOLDER__") {
+        skippedCount++
+        bytesTransferred += itemSize
+        emitProgress(itemNum, fallbackName, srcDisplay, dstDisplay, bytesTransferred, force = true)
+        continue
+      }
+      if (validationError != null) {
+        failures.add(StorageOperations.TransferFailureItem(fallbackName, srcDisplay, dstDisplay, validationError))
+        continue
+      }
+
+      try {
+        when {
+          srcSaf == null && dstSaf != null && dstSafRootDoc != null -> {
+            val srcFile = StorageVolumeRegistry.resolveSafeTarget(srcVol, cleanRel)
+              ?: throw java.io.IOException("Source path outside allowed storage root.")
+            if (!srcFile.exists()) {
+              throw java.io.IOException("Source item '$fallbackName' no longer exists.")
+            }
+            val cleanName = sanitizeFileName(srcFile.name).ifBlank { "file" }
+            val existingChildren = listChildren(context, dstSaf, dstSafRootDoc.docId, cleanDestDir)
+            val existing = existingChildren.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+            var shouldOverwrite = false
+            if (existing != null) {
+              val identical =
+                !srcFile.isDirectory &&
+                  !existing.isDirectory &&
+                  areStreamsIdentical(
+                    lenA = srcFile.length(),
+                    lenB = existing.sizeBytes,
+                    openA = { FileInputStream(srcFile) },
+                    openB = { context.contentResolver.openInputStream(existing.docUri) },
+                    modA = srcFile.lastModified(),
+                    modB = existing.lastModifiedMs,
+                  )
+              val prompt =
+                StorageOperations.TransferConflictPrompt(
+                  fileName = cleanName,
+                  sourcePath = srcDisplay,
+                  destPath = "${dstVol.label}:${joinRel(cleanDestDir, cleanName)}",
+                  isDirectory = srcFile.isDirectory || existing.isDirectory,
+                  sourceSizeBytes = if (srcFile.isDirectory) itemSize else srcFile.length(),
+                  destSizeBytes = existing.sizeBytes,
+                  sourceModifiedMs = srcFile.lastModified(),
+                  destModifiedMs = existing.lastModifiedMs,
+                  isIdentical = identical,
+                )
+              when (resolveConflict(prompt)) {
+                StorageOperations.TransferConflictAction.SKIP -> {
+                  skippedCount++
+                  bytesTransferred += itemSize
+                  emitProgress(itemNum, cleanName, srcDisplay, dstDisplay, bytesTransferred, force = true)
+                  continue
+                }
+                StorageOperations.TransferConflictAction.CANCEL -> {
+                  cancelled = true
+                  break
+                }
+                StorageOperations.TransferConflictAction.OVERWRITE -> {
+                  if (srcFile.isDirectory != existing.isDirectory) {
+                    val msg =
+                      if (existing.isDirectory) "Cannot overwrite folder '${existing.name}' with a file."
+                      else "Cannot overwrite file '${existing.name}' with a folder."
+                    throw java.io.IOException(msg)
+                  }
+                  shouldOverwrite = true
+                }
+              }
+            }
+
+            copyLocalTreeToSafDetailed(
+              context = context,
+              src = srcFile,
+              dstTree = dstSaf,
+              dstParentDoc = dstSafRootDoc,
+              dstDirRel = cleanDestDir,
+              srcBaseRel = cleanRel,
+              srcLabel = srcVol.label,
+              dstLabel = dstVol.label,
+              overwriteExisting = shouldOverwrite,
+            ) { childName, childSrc, childDst, delta ->
+              bytesTransferred += delta
+              emitProgress(itemNum, childName, childSrc, childDst, bytesTransferred)
+            }
+            if (!isCopy && !srcFile.deleteRecursively()) {
+              throw java.io.IOException("Copied '${srcFile.name}' to '${dstVol.label}', but could not delete original.")
+            }
+            succeededCount++
+            if (shouldOverwrite) overwrittenCount++
+            emitProgress(itemNum, cleanName, srcDisplay, dstDisplay, bytesTransferred, force = true)
+          }
+
+          srcSaf != null && dstSaf == null && dstLocalDir != null -> {
+            val srcEntry = resolveDocument(context, srcSaf, cleanRel)
+              ?: throw java.io.IOException("Source item '$fallbackName' no longer exists on '${srcVol.label}'.")
+            val cleanName = sanitizeFileName(srcEntry.name).ifBlank { "file" }
+            val targetLocal = File(dstLocalDir, cleanName)
+            var shouldOverwrite = false
+            if (targetLocal.exists()) {
+              val identical =
+                !srcEntry.isDirectory &&
+                  !targetLocal.isDirectory &&
+                  areStreamsIdentical(
+                    lenA = srcEntry.sizeBytes,
+                    lenB = targetLocal.length(),
+                    openA = { context.contentResolver.openInputStream(srcEntry.docUri) },
+                    openB = { FileInputStream(targetLocal) },
+                    modA = srcEntry.lastModifiedMs,
+                    modB = targetLocal.lastModified(),
+                  )
+              val prompt =
+                StorageOperations.TransferConflictPrompt(
+                  fileName = cleanName,
+                  sourcePath = srcDisplay,
+                  destPath = "${dstVol.label}:${joinRel(cleanDestDir, cleanName)}",
+                  isDirectory = srcEntry.isDirectory || targetLocal.isDirectory,
+                  sourceSizeBytes = if (srcEntry.isDirectory) itemSize else srcEntry.sizeBytes,
+                  destSizeBytes = if (targetLocal.isDirectory) 0L else targetLocal.length(),
+                  sourceModifiedMs = srcEntry.lastModifiedMs,
+                  destModifiedMs = targetLocal.lastModified(),
+                  isIdentical = identical,
+                )
+              when (resolveConflict(prompt)) {
+                StorageOperations.TransferConflictAction.SKIP -> {
+                  skippedCount++
+                  bytesTransferred += itemSize
+                  emitProgress(itemNum, cleanName, srcDisplay, dstDisplay, bytesTransferred, force = true)
+                  continue
+                }
+                StorageOperations.TransferConflictAction.CANCEL -> {
+                  cancelled = true
+                  break
+                }
+                StorageOperations.TransferConflictAction.OVERWRITE -> {
+                  if (srcEntry.isDirectory != targetLocal.isDirectory) {
+                    val msg =
+                      if (targetLocal.isDirectory) "Cannot overwrite folder '${targetLocal.name}' with a file."
+                      else "Cannot overwrite file '${targetLocal.name}' with a folder."
+                    throw java.io.IOException(msg)
+                  }
+                  shouldOverwrite = true
+                }
+              }
+            }
+
+            copySafEntryToLocalDetailed(
+              context = context,
+              srcTree = srcSaf,
+              entry = srcEntry,
+              dstDir = dstLocalDir,
+              srcBaseRel = cleanRel,
+              dstBaseRel = cleanDestDir,
+              srcLabel = srcVol.label,
+              dstLabel = dstVol.label,
+              overwriteExisting = shouldOverwrite,
+            ) { childName, childSrc, childDst, delta ->
+              bytesTransferred += delta
+              emitProgress(itemNum, childName, childSrc, childDst, bytesTransferred)
+            }
+            if (!isCopy) {
+              val deleted = runCatching { DocumentsContract.deleteDocument(context.contentResolver, srcEntry.docUri) }.getOrDefault(false)
+              if (!deleted) {
+                throw java.io.IOException("Copied '${srcEntry.name}', but could not delete original from '${srcVol.label}'.")
+              }
+            }
+            succeededCount++
+            if (shouldOverwrite) overwrittenCount++
+            emitProgress(itemNum, cleanName, srcDisplay, dstDisplay, bytesTransferred, force = true)
+          }
+
+          srcSaf != null && dstSaf != null && dstSafRootDoc != null -> {
+            val srcEntry = resolveDocument(context, srcSaf, cleanRel)
+              ?: throw java.io.IOException("Source item '$fallbackName' no longer exists on '${srcVol.label}'.")
+            val cleanName = sanitizeFileName(srcEntry.name).ifBlank { "file" }
+            val existingChildren = listChildren(context, dstSaf, dstSafRootDoc.docId, cleanDestDir)
+            val existing = existingChildren.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+            var shouldOverwrite = false
+            if (existing != null) {
+              val identical =
+                !srcEntry.isDirectory &&
+                  !existing.isDirectory &&
+                  areStreamsIdentical(
+                    lenA = srcEntry.sizeBytes,
+                    lenB = existing.sizeBytes,
+                    openA = { context.contentResolver.openInputStream(srcEntry.docUri) },
+                    openB = { context.contentResolver.openInputStream(existing.docUri) },
+                    modA = srcEntry.lastModifiedMs,
+                    modB = existing.lastModifiedMs,
+                  )
+              val prompt =
+                StorageOperations.TransferConflictPrompt(
+                  fileName = cleanName,
+                  sourcePath = srcDisplay,
+                  destPath = "${dstVol.label}:${joinRel(cleanDestDir, cleanName)}",
+                  isDirectory = srcEntry.isDirectory || existing.isDirectory,
+                  sourceSizeBytes = if (srcEntry.isDirectory) itemSize else srcEntry.sizeBytes,
+                  destSizeBytes = existing.sizeBytes,
+                  sourceModifiedMs = srcEntry.lastModifiedMs,
+                  destModifiedMs = existing.lastModifiedMs,
+                  isIdentical = identical,
+                )
+              when (resolveConflict(prompt)) {
+                StorageOperations.TransferConflictAction.SKIP -> {
+                  skippedCount++
+                  bytesTransferred += itemSize
+                  emitProgress(itemNum, cleanName, srcDisplay, dstDisplay, bytesTransferred, force = true)
+                  continue
+                }
+                StorageOperations.TransferConflictAction.CANCEL -> {
+                  cancelled = true
+                  break
+                }
+                StorageOperations.TransferConflictAction.OVERWRITE -> {
+                  if (srcEntry.isDirectory != existing.isDirectory) {
+                    val msg =
+                      if (existing.isDirectory) "Cannot overwrite folder '${existing.name}' with a file."
+                      else "Cannot overwrite file '${existing.name}' with a folder."
+                    throw java.io.IOException(msg)
+                  }
+                  shouldOverwrite = true
+                }
+              }
+            }
+
+            copySafEntryToSafDetailed(
+              context = context,
+              srcTree = srcSaf,
+              entry = srcEntry,
+              dstTree = dstSaf,
+              dstParentDoc = dstSafRootDoc,
+              dstDirRel = cleanDestDir,
+              srcBaseRel = cleanRel,
+              srcLabel = srcVol.label,
+              dstLabel = dstVol.label,
+              overwriteExisting = shouldOverwrite,
+            ) { childName, childSrc, childDst, delta ->
+              bytesTransferred += delta
+              emitProgress(itemNum, childName, childSrc, childDst, bytesTransferred)
+            }
+            if (!isCopy) {
+              val deleted = runCatching { DocumentsContract.deleteDocument(context.contentResolver, srcEntry.docUri) }.getOrDefault(false)
+              if (!deleted) {
+                throw java.io.IOException("Copied '${srcEntry.name}', but could not delete original from '${srcVol.label}'.")
+              }
+            }
+            succeededCount++
+            if (shouldOverwrite) overwrittenCount++
+            emitProgress(itemNum, cleanName, srcDisplay, dstDisplay, bytesTransferred, force = true)
+          }
+
+          else -> throw java.io.IOException("Unsupported drive transfer combination.")
+        }
+      } catch (e: java.io.IOException) {
+        failures.add(
+          StorageOperations.TransferFailureItem(
+            name = fallbackName,
+            sourcePath = srcDisplay,
+            destPath = dstDisplay,
+            reason = e.message?.takeIf { it.isNotBlank() } ?: "$verbCap failed for '$fallbackName'.",
+          ),
+        )
+      } catch (e: SecurityException) {
+        failures.add(
+          StorageOperations.TransferFailureItem(
+            name = fallbackName,
+            sourcePath = srcDisplay,
+            destPath = dstDisplay,
+            reason = e.message?.takeIf { it.isNotBlank() } ?: "Storage permission denied while accessing '$fallbackName'.",
+          ),
+        )
+      }
+    }
+
+    if (!cancelled && failures.isEmpty()) {
+      val lastRel = normalizedItems.last().second
+      val lastName = lastRel.substringAfterLast('/').ifBlank { lastRel }
+      emitProgress(totalItems, lastName, "${srcVol.label}:$lastRel", "${dstVol.label}:$cleanDestDir", totalBytes, force = true)
+    }
+
+    val summary =
+      StorageOperations.buildDetailedTransferSummary(
+        isCopy = isCopy,
+        cancelled = cancelled,
+        succeededCount = succeededCount,
+        overwrittenCount = overwrittenCount,
+        skippedCount = skippedCount,
+        failures = failures,
+        destLabel = dstVol.label,
+        destPath = cleanDestDir,
+      )
+    return StorageOperations.DetailedTransferResult(
+      isCopy = isCopy,
+      ok = failures.isEmpty() && !cancelled,
+      cancelled = cancelled,
+      succeededCount = succeededCount,
+      overwrittenCount = overwrittenCount,
+      skippedCount = skippedCount,
+      failedCount = failures.size,
+      bytesTransferred = bytesTransferred,
+      destLabel = dstVol.label,
+      destPath = cleanDestDir,
+      failures = failures,
+      summaryMessage = summary,
+    )
+  }
+
+  private fun computeSafTreeBytes(
+    context: Context,
+    treeUri: Uri,
+    entry: SafDocEntry,
+  ): Long {
+    if (!entry.isDirectory) return entry.sizeBytes.coerceAtLeast(0L)
+    var total = 0L
+    val stack = ArrayDeque<SafDocEntry>()
+    stack.addLast(entry)
+    while (stack.isNotEmpty()) {
+      val cur = stack.removeLast()
+      for (child in listChildren(context, treeUri, cur.docId, "")) {
+        if (child.isDirectory) stack.addLast(child)
+        else total += child.sizeBytes.coerceAtLeast(0L)
+      }
+    }
+    return total
+  }
+
+  private fun areStreamsIdentical(
+    lenA: Long,
+    lenB: Long,
+    openA: () -> InputStream?,
+    openB: () -> InputStream?,
+    modA: Long,
+    modB: Long,
+  ): Boolean {
+    if (lenA != lenB) return false
+    if (lenA <= 4L * 1024L * 1024L) {
+      val bufA = ByteArray(32 * 1024)
+      val bufB = ByteArray(32 * 1024)
+      return runCatching {
+        openA()?.use { inA ->
+          openB()?.use { inB ->
+            while (true) {
+              val nA = inA.read(bufA)
+              val nB = inB.read(bufB)
+              if (nA != nB) return@use false
+              if (nA <= 0) return@use true
+              for (i in 0 until nA) {
+                if (bufA[i] != bufB[i]) return@use false
+              }
+            }
+            false
+          }
+        } ?: false
+      }.getOrDefault(false)
+    }
+    return modA > 0L && modB > 0L && kotlin.math.abs(modA - modB) <= 2000L
+  }
+
+  private fun writeFileToSafExact(
+    context: Context,
+    treeUri: Uri,
+    parentDoc: SafDocEntry,
+    parentRel: String,
+    fileNameRaw: String,
+    input: InputStream,
+    expectedLength: Long,
+    overwriteExisting: Boolean,
+    onDelta: (Long) -> Unit,
+  ) {
+    val cleanName = sanitizeFileName(fileNameRaw)
+    if (cleanName.isEmpty()) throw java.io.IOException("Invalid file name '$fileNameRaw'.")
+    val existing = listChildren(context, treeUri, parentDoc.docId, parentRel)
+      .firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+    if (existing != null) {
+      if (!overwriteExisting) {
+        throw java.io.IOException("'$cleanName' already exists in destination folder.")
+      }
+      if (existing.isDirectory) {
+        throw java.io.IOException("Cannot overwrite folder '${existing.name}' with a file.")
+      }
+      val deleted = runCatching { DocumentsContract.deleteDocument(context.contentResolver, existing.docUri) }.getOrDefault(false)
+      if (!deleted) {
+        throw java.io.IOException("Could not overwrite existing '$cleanName' on destination drive.")
+      }
+    }
+    val mime = guessMime(cleanName)
+    val createdUri =
+      runCatching {
+        DocumentsContract.createDocument(context.contentResolver, parentDoc.docUri, mime, cleanName)
+      }.getOrNull() ?: throw java.io.IOException("Could not create '$cleanName' on destination drive.")
+
+    var copied = 0L
+    try {
+      val out = context.contentResolver.openOutputStream(createdUri, "w")
+        ?: throw java.io.IOException("Could not open write stream for '$cleanName'.")
+      out.use { output ->
+        val buf = ByteArray(BUFFER_SIZE)
+        while (true) {
+          val n = input.read(buf)
+          if (n <= 0) break
+          output.write(buf, 0, n)
+          copied += n.toLong()
+          onDelta(n.toLong())
+        }
+        output.flush()
+      }
+      if (expectedLength >= 0L && copied != expectedLength) {
+        throw java.io.IOException("Incomplete write for '$cleanName' ($copied of $expectedLength bytes).")
+      }
+    } catch (t: Throwable) {
+      runCatching { DocumentsContract.deleteDocument(context.contentResolver, createdUri) }
+      if (t is java.io.IOException) throw t
+      if (t is SecurityException) throw t
+      throw java.io.IOException(t.message ?: "Failed writing '$cleanName' to destination drive.", t)
+    }
+  }
+
+  private fun copyLocalTreeToSafDetailed(
+    context: Context,
+    src: File,
+    dstTree: Uri,
+    dstParentDoc: SafDocEntry,
+    dstDirRel: String,
+    srcBaseRel: String,
+    srcLabel: String,
+    dstLabel: String,
+    overwriteExisting: Boolean,
+    onProgress: (childName: String, srcDisp: String, dstDisp: String, deltaBytes: Long) -> Unit,
+  ) {
+    if (src.isDirectory) {
+      val cleanName = sanitizeFileName(src.name).ifBlank { "folder" }
+      val subRel = joinRel(dstDirRel, cleanName)
+      val subDoc = ensureDirectoryPath(context, dstTree, subRel)
+        ?: throw java.io.IOException("Could not create folder '$cleanName' on destination drive.")
+      val children = src.listFiles() ?: throw java.io.IOException("Could not read folder '${src.name}'.")
+      for (child in children) {
+        val childSrcRel = joinRel(srcBaseRel, child.name)
+        copyLocalTreeToSafDetailed(
+          context = context,
+          src = child,
+          dstTree = dstTree,
+          dstParentDoc = subDoc,
+          dstDirRel = subRel,
+          srcBaseRel = childSrcRel,
+          srcLabel = srcLabel,
+          dstLabel = dstLabel,
+          overwriteExisting = overwriteExisting,
+          onProgress = onProgress,
+        )
+      }
+    } else {
+      val cleanName = sanitizeFileName(src.name).ifBlank { "file" }
+      val srcDisp = "$srcLabel:$srcBaseRel"
+      val dstDisp = "$dstLabel:${joinRel(dstDirRel, cleanName)}"
+      FileInputStream(src).use { fis ->
+        writeFileToSafExact(
+          context = context,
+          treeUri = dstTree,
+          parentDoc = dstParentDoc,
+          parentRel = dstDirRel,
+          fileNameRaw = cleanName,
+          input = fis,
+          expectedLength = src.length(),
+          overwriteExisting = overwriteExisting,
+        ) { delta ->
+          onProgress(cleanName, srcDisp, dstDisp, delta)
+        }
+      }
+    }
+  }
+
+  private fun copySafEntryToLocalDetailed(
+    context: Context,
+    srcTree: Uri,
+    entry: SafDocEntry,
+    dstDir: File,
+    srcBaseRel: String,
+    dstBaseRel: String,
+    srcLabel: String,
+    dstLabel: String,
+    overwriteExisting: Boolean,
+    onProgress: (childName: String, srcDisp: String, dstDisp: String, deltaBytes: Long) -> Unit,
+  ) {
+    val cleanName = sanitizeFileName(entry.name).ifBlank { "file" }
+    if (entry.isDirectory) {
+      val targetDir = File(dstDir, cleanName)
+      if (!targetDir.exists() && !targetDir.mkdirs()) {
+        throw java.io.IOException("Could not create folder '$cleanName' on destination drive.")
+      }
+      if (targetDir.exists() && !targetDir.isDirectory) {
+        throw java.io.IOException("Cannot overwrite file '$cleanName' with a folder.")
+      }
+      val nextDstRel = joinRel(dstBaseRel, cleanName)
+      for (child in listChildren(context, srcTree, entry.docId, "")) {
+        copySafEntryToLocalDetailed(
+          context = context,
+          srcTree = srcTree,
+          entry = child,
+          dstDir = targetDir,
+          srcBaseRel = joinRel(srcBaseRel, child.name),
+          dstBaseRel = nextDstRel,
+          srcLabel = srcLabel,
+          dstLabel = dstLabel,
+          overwriteExisting = overwriteExisting,
+          onProgress = onProgress,
+        )
+      }
+    } else {
+      val outFile = File(dstDir, cleanName)
+      if (outFile.exists()) {
+        if (!overwriteExisting) {
+          throw java.io.IOException("'$cleanName' already exists in destination folder.")
+        }
+        if (outFile.isDirectory) {
+          throw java.io.IOException("Cannot overwrite folder '$cleanName' with a file.")
+        }
+      }
+      val stageFile =
+        if (overwriteExisting && outFile.exists()) {
+          File(dstDir, ".lfb_over_${System.nanoTime()}_$cleanName")
+        } else {
+          outFile
+        }
+      val srcDisp = "$srcLabel:$srcBaseRel"
+      val dstDisp = "$dstLabel:${joinRel(dstBaseRel, cleanName)}"
+      var copied = 0L
+      try {
+        val input = context.contentResolver.openInputStream(entry.docUri)
+          ?: throw java.io.IOException("Could not open '$cleanName' from source drive.")
+        input.use { inStream ->
+          FileOutputStream(stageFile).use { output ->
+            val buf = ByteArray(BUFFER_SIZE)
+            while (true) {
+              val n = inStream.read(buf)
+              if (n <= 0) break
+              output.write(buf, 0, n)
+              copied += n.toLong()
+              onProgress(cleanName, srcDisp, dstDisp, n.toLong())
+            }
+            output.fd.sync()
+          }
+        }
+        if (entry.sizeBytes > 0L && copied != entry.sizeBytes) {
+          throw java.io.IOException("Integrity check failed for '$cleanName' ($copied of ${entry.sizeBytes} bytes).")
+        }
+        if (stageFile != outFile) {
+          if (outFile.exists() && !outFile.delete()) {
+            throw java.io.IOException("Could not overwrite existing '$cleanName'.")
+          }
+          if (!stageFile.renameTo(outFile)) {
+            throw java.io.IOException("Could not finalize overwrite for '$cleanName'.")
+          }
+        }
+      } catch (t: Throwable) {
+        runCatching { stageFile.delete() }
+        if (t is java.io.IOException) throw t
+        if (t is SecurityException) throw t
+        throw java.io.IOException(t.message ?: "Failed copying '$cleanName'.", t)
+      }
+    }
+  }
+
+  private fun copySafEntryToSafDetailed(
+    context: Context,
+    srcTree: Uri,
+    entry: SafDocEntry,
+    dstTree: Uri,
+    dstParentDoc: SafDocEntry,
+    dstDirRel: String,
+    srcBaseRel: String,
+    srcLabel: String,
+    dstLabel: String,
+    overwriteExisting: Boolean,
+    onProgress: (childName: String, srcDisp: String, dstDisp: String, deltaBytes: Long) -> Unit,
+  ) {
+    val cleanName = sanitizeFileName(entry.name).ifBlank { "file" }
+    if (entry.isDirectory) {
+      val subRel = joinRel(dstDirRel, cleanName)
+      val subDoc = ensureDirectoryPath(context, dstTree, subRel)
+        ?: throw java.io.IOException("Could not create folder '$cleanName' on destination drive.")
+      for (child in listChildren(context, srcTree, entry.docId, "")) {
+        copySafEntryToSafDetailed(
+          context = context,
+          srcTree = srcTree,
+          entry = child,
+          dstTree = dstTree,
+          dstParentDoc = subDoc,
+          dstDirRel = subRel,
+          srcBaseRel = joinRel(srcBaseRel, child.name),
+          srcLabel = srcLabel,
+          dstLabel = dstLabel,
+          overwriteExisting = overwriteExisting,
+          onProgress = onProgress,
+        )
+      }
+    } else {
+      val srcDisp = "$srcLabel:$srcBaseRel"
+      val dstDisp = "$dstLabel:${joinRel(dstDirRel, cleanName)}"
+      val input = context.contentResolver.openInputStream(entry.docUri)
+        ?: throw java.io.IOException("Could not open '$cleanName' from source drive.")
+      input.use { inStream ->
+        writeFileToSafExact(
+          context = context,
+          treeUri = dstTree,
+          parentDoc = dstParentDoc,
+          parentRel = dstDirRel,
+          fileNameRaw = cleanName,
+          input = inStream,
+          expectedLength = if (entry.sizeBytes > 0L) entry.sizeBytes else -1L,
+          overwriteExisting = overwriteExisting,
+        ) { delta ->
+          onProgress(cleanName, srcDisp, dstDisp, delta)
+        }
+      }
+    }
+  }
+
   internal fun listChildren(
     context: Context,
     treeUri: Uri,

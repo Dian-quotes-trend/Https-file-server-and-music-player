@@ -30,6 +30,54 @@ object StorageOperations {
     val hasThumb: Boolean = !isDirectory && (kind == "image" || kind == "video" || kind == "audio"),
   )
 
+  enum class TransferConflictAction { SKIP, OVERWRITE, CANCEL }
+
+  data class TransferConflictPrompt(
+    val fileName: String,
+    val sourcePath: String,
+    val destPath: String,
+    val isDirectory: Boolean,
+    val sourceSizeBytes: Long,
+    val destSizeBytes: Long,
+    val sourceModifiedMs: Long,
+    val destModifiedMs: Long,
+    val isIdentical: Boolean,
+  )
+
+  data class TransferProgressUpdate(
+    val isCopy: Boolean,
+    val currentFileName: String,
+    val currentSourcePath: String,
+    val currentDestPath: String,
+    val currentItemIndex: Int,
+    val totalItems: Int,
+    val bytesTransferred: Long,
+    val totalBytes: Long,
+    val percent: Int,
+  )
+
+  data class TransferFailureItem(
+    val name: String,
+    val sourcePath: String,
+    val destPath: String,
+    val reason: String,
+  )
+
+  data class DetailedTransferResult(
+    val isCopy: Boolean,
+    val ok: Boolean,
+    val cancelled: Boolean,
+    val succeededCount: Int,
+    val overwrittenCount: Int,
+    val skippedCount: Int,
+    val failedCount: Int,
+    val bytesTransferred: Long,
+    val destLabel: String,
+    val destPath: String,
+    val failures: List<TransferFailureItem>,
+    val summaryMessage: String,
+  )
+
   fun toRelativeWebPath(rootDir: File, target: File): String {
     val rootPath = rootDir.canonicalFile.path
     val targetPath = target.canonicalFile.path
@@ -697,6 +745,563 @@ object StorageOperations {
     return httpCode to payload
   }
 
+  fun transferTargetsDetailed(
+    sourceRootDir: File,
+    destRootDir: File,
+    resolveSourceSafe: (String) -> File?,
+    destDir: File?,
+    paths: List<String>,
+    sourceDriveId: String = StorageVolumeRegistry.INTERNAL_ID,
+    destDriveId: String = StorageVolumeRegistry.INTERNAL_ID,
+    sourceLabel: String = sourceDriveId,
+    destLabel: String = destDriveId,
+    isCopy: Boolean,
+    onProgress: (TransferProgressUpdate) -> Unit = {},
+    resolveConflict: (TransferConflictPrompt) -> TransferConflictAction = { TransferConflictAction.SKIP },
+  ): DetailedTransferResult {
+    val deleteSource = !isCopy
+    val verb = if (isCopy) "copy" else "move"
+    val verbCap = if (isCopy) "Copy" else "Move"
+    val cleanPaths = paths.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    val dstCanonRoot = runCatching { destRootDir.canonicalFile }.getOrElse { destRootDir }
+    val destRelPath =
+      if (destDir != null) {
+        runCatching { toRelativeWebPath(dstCanonRoot, destDir) }.getOrDefault("/")
+      } else {
+        "/"
+      }
+
+    if (cleanPaths.isEmpty()) {
+      return DetailedTransferResult(
+        isCopy = isCopy,
+        ok = false,
+        cancelled = false,
+        succeededCount = 0,
+        overwrittenCount = 0,
+        skippedCount = 0,
+        failedCount = 1,
+        bytesTransferred = 0L,
+        destLabel = destLabel,
+        destPath = destRelPath,
+        failures = listOf(TransferFailureItem("", "", "$destLabel:$destRelPath", "No files or folders selected to $verb.")),
+        summaryMessage = "No files or folders selected to $verb.",
+      )
+    }
+    if (destDir == null) {
+      return DetailedTransferResult(
+        isCopy = isCopy,
+        ok = false,
+        cancelled = false,
+        succeededCount = 0,
+        overwrittenCount = 0,
+        skippedCount = 0,
+        failedCount = cleanPaths.size,
+        bytesTransferred = 0L,
+        destLabel = destLabel,
+        destPath = destRelPath,
+        failures = cleanPaths.map { rel ->
+          TransferFailureItem(
+            name = rel.substringAfterLast('/').ifBlank { rel },
+            sourcePath = "$sourceLabel:$rel",
+            destPath = "$destLabel:$destRelPath",
+            reason = "Destination path is outside allowed storage root.",
+          )
+        },
+        summaryMessage = "$verbCap failed: destination path is outside allowed storage root.",
+      )
+    }
+    if (!destDir.exists() || !destDir.isDirectory) {
+      return DetailedTransferResult(
+        isCopy = isCopy,
+        ok = false,
+        cancelled = false,
+        succeededCount = 0,
+        overwrittenCount = 0,
+        skippedCount = 0,
+        failedCount = cleanPaths.size,
+        bytesTransferred = 0L,
+        destLabel = destLabel,
+        destPath = destRelPath,
+        failures = cleanPaths.map { rel ->
+          TransferFailureItem(
+            name = rel.substringAfterLast('/').ifBlank { rel },
+            sourcePath = "$sourceLabel:$rel",
+            destPath = "$destLabel:$destRelPath",
+            reason = "Destination folder does not exist.",
+          )
+        },
+        summaryMessage = "$verbCap failed: destination folder does not exist.",
+      )
+    }
+    if (!destDir.canWrite()) {
+      return DetailedTransferResult(
+        isCopy = isCopy,
+        ok = false,
+        cancelled = false,
+        succeededCount = 0,
+        overwrittenCount = 0,
+        skippedCount = 0,
+        failedCount = cleanPaths.size,
+        bytesTransferred = 0L,
+        destLabel = destLabel,
+        destPath = destRelPath,
+        failures = cleanPaths.map { rel ->
+          TransferFailureItem(
+            name = rel.substringAfterLast('/').ifBlank { rel },
+            sourcePath = "$sourceLabel:$rel",
+            destPath = "$destLabel:$destRelPath",
+            reason = "Destination drive or folder is read-only.",
+          )
+        },
+        summaryMessage = "$verbCap failed: destination drive or folder is read-only.",
+      )
+    }
+
+    val srcCanonRoot = sourceRootDir.canonicalFile
+    val dstCanonDir = destDir.canonicalFile
+    val sameDrive = srcCanonRoot.path == dstCanonRoot.path
+
+    val itemSizes = cleanPaths.map { rel ->
+      val f = resolveSourceSafe(rel)
+      if (f != null && f.exists()) computeFileTreeBytes(f) else 0L
+    }
+    val totalBytes = itemSizes.sum().coerceAtLeast(0L)
+    val totalItems = cleanPaths.size
+
+    var bytesTransferred = 0L
+    var lastEmitMs = 0L
+    var succeededCount = 0
+    var overwrittenCount = 0
+    var skippedCount = 0
+    var cancelled = false
+    val failures = ArrayList<TransferFailureItem>()
+
+    fun emitProgress(
+      itemIndex: Int,
+      fileName: String,
+      srcDisp: String,
+      dstDisp: String,
+      currentBytes: Long,
+      force: Boolean = false,
+    ) {
+      val now = System.currentTimeMillis()
+      if (!force && (now - lastEmitMs) < 60L) return
+      lastEmitMs = now
+      val pct =
+        if (totalBytes > 0L) {
+          ((currentBytes.coerceAtMost(totalBytes) * 100L) / totalBytes).toInt().coerceIn(0, 100)
+        } else {
+          ((itemIndex * 100) / totalItems.coerceAtLeast(1)).coerceIn(0, 100)
+        }
+      onProgress(
+        TransferProgressUpdate(
+          isCopy = isCopy,
+          currentFileName = fileName,
+          currentSourcePath = srcDisp,
+          currentDestPath = dstDisp,
+          currentItemIndex = itemIndex.coerceIn(1, totalItems),
+          totalItems = totalItems,
+          bytesTransferred = currentBytes.coerceAtMost(totalBytes),
+          totalBytes = totalBytes,
+          percent = pct,
+        ),
+      )
+    }
+
+    for ((idx, rel) in cleanPaths.withIndex()) {
+      val itemNum = idx + 1
+      val fallbackName = rel.substringAfterLast('/').ifBlank { rel }
+      val source = resolveSourceSafe(rel)
+      val itemSize = itemSizes[idx]
+      val srcDisplay = "$sourceLabel:$rel"
+      val dstTargetRel =
+        if (destRelPath == "/") "/$fallbackName"
+        else "$destRelPath/$fallbackName"
+      val dstDisplay = "$destLabel:$dstTargetRel"
+
+      emitProgress(itemNum, fallbackName, srcDisplay, dstDisplay, bytesTransferred, force = true)
+
+      if (source == null) {
+        failures.add(TransferFailureItem(fallbackName, srcDisplay, dstDisplay, "Source path is outside allowed storage root."))
+        continue
+      }
+      if (!source.exists()) {
+        failures.add(TransferFailureItem(fallbackName, srcDisplay, dstDisplay, "Source item no longer exists."))
+        continue
+      }
+      if (source.canonicalFile == srcCanonRoot) {
+        failures.add(TransferFailureItem(source.name, srcDisplay, dstDisplay, "Cannot $verb a drive root folder."))
+        continue
+      }
+
+      val srcCanon = source.canonicalFile
+      val isSelfOrChild =
+        sameDrive &&
+          source.isDirectory &&
+          (dstCanonDir.path == srcCanon.path ||
+            dstCanonDir.path.startsWith(srcCanon.path + File.separator))
+      if (isSelfOrChild) {
+        failures.add(TransferFailureItem(source.name, srcDisplay, dstDisplay, "Cannot $verb folder '${source.name}' into itself or a subfolder."))
+        continue
+      }
+
+      val targetDest = File(dstCanonDir, source.name)
+      val dstCanon = targetDest.canonicalFile
+
+      if (sameDrive && dstCanon.path == srcCanon.path) {
+        skippedCount++
+        bytesTransferred += itemSize
+        emitProgress(itemNum, source.name, srcDisplay, dstDisplay, bytesTransferred, force = true)
+        continue
+      }
+
+      var shouldOverwrite = false
+      if (targetDest.exists()) {
+        val identical =
+          !source.isDirectory && !targetDest.isDirectory && areFilesIdentical(source, targetDest)
+        val prompt =
+          TransferConflictPrompt(
+            fileName = source.name,
+            sourcePath = srcDisplay,
+            destPath = dstDisplay,
+            isDirectory = source.isDirectory || targetDest.isDirectory,
+            sourceSizeBytes = if (source.isDirectory) itemSize else source.length(),
+            destSizeBytes = if (targetDest.isDirectory) 0L else targetDest.length(),
+            sourceModifiedMs = source.lastModified(),
+            destModifiedMs = targetDest.lastModified(),
+            isIdentical = identical,
+          )
+        when (resolveConflict(prompt)) {
+          TransferConflictAction.SKIP -> {
+            skippedCount++
+            bytesTransferred += itemSize
+            emitProgress(itemNum, source.name, srcDisplay, dstDisplay, bytesTransferred, force = true)
+            continue
+          }
+          TransferConflictAction.CANCEL -> {
+            cancelled = true
+            break
+          }
+          TransferConflictAction.OVERWRITE -> {
+            if (source.isDirectory != targetDest.isDirectory) {
+              val mismatchMsg =
+                if (targetDest.isDirectory) "Cannot overwrite folder '${targetDest.name}' with a file."
+                else "Cannot overwrite file '${targetDest.name}' with a folder."
+              failures.add(TransferFailureItem(source.name, srcDisplay, dstDisplay, mismatchMsg))
+              continue
+            }
+            shouldOverwrite = true
+          }
+        }
+      }
+
+      val baseBytesBeforeItem = bytesTransferred
+      try {
+        if (deleteSource) {
+          if (sameDrive && !shouldOverwrite && source.renameTo(targetDest)) {
+            bytesTransferred = baseBytesBeforeItem + itemSize
+          } else if (sameDrive && shouldOverwrite && !source.isDirectory) {
+            val backupTemp = File(dstCanonDir, ".lfb_bak_${System.nanoTime()}_${targetDest.name}")
+            if (targetDest.renameTo(backupTemp)) {
+              if (source.renameTo(targetDest)) {
+                backupTemp.delete()
+                bytesTransferred = baseBytesBeforeItem + itemSize
+              } else {
+                backupTemp.renameTo(targetDest)
+                copyVerifyAndDeleteWithProgress(
+                  source = source,
+                  dest = targetDest,
+                  srcBaseRel = rel,
+                  dstBaseRel = dstTargetRel,
+                  sourceLabel = sourceLabel,
+                  destLabel = destLabel,
+                  overwriteExisting = true,
+                ) { delta ->
+                  bytesTransferred += delta
+                  emitProgress(itemNum, source.name, srcDisplay, dstDisplay, bytesTransferred)
+                }
+              }
+            } else {
+              copyVerifyAndDeleteWithProgress(
+                source = source,
+                dest = targetDest,
+                srcBaseRel = rel,
+                dstBaseRel = dstTargetRel,
+                sourceLabel = sourceLabel,
+                destLabel = destLabel,
+                overwriteExisting = true,
+              ) { delta ->
+                bytesTransferred += delta
+                emitProgress(itemNum, source.name, srcDisplay, dstDisplay, bytesTransferred)
+              }
+            }
+          } else {
+            copyVerifyAndDeleteWithProgress(
+              source = source,
+              dest = targetDest,
+              srcBaseRel = rel,
+              dstBaseRel = dstTargetRel,
+              sourceLabel = sourceLabel,
+              destLabel = destLabel,
+              overwriteExisting = shouldOverwrite,
+            ) { childName, childSrc, childDst, delta ->
+              bytesTransferred += delta
+              emitProgress(itemNum, childName, childSrc, childDst, bytesTransferred)
+            }
+          }
+        } else {
+          if (source.isDirectory) {
+            copyDirVerifiedWithProgress(
+              srcDir = source,
+              dstDir = targetDest,
+              srcBaseRel = rel,
+              dstBaseRel = dstTargetRel,
+              sourceLabel = sourceLabel,
+              destLabel = destLabel,
+              overwriteExisting = shouldOverwrite,
+            ) { childName, childSrc, childDst, delta ->
+              bytesTransferred += delta
+              emitProgress(itemNum, childName, childSrc, childDst, bytesTransferred)
+            }
+          } else {
+            copyFileVerifiedWithProgress(
+              srcFile = source,
+              dstFile = targetDest,
+              overwriteExisting = shouldOverwrite,
+            ) { delta ->
+              bytesTransferred += delta
+              emitProgress(itemNum, source.name, srcDisplay, dstDisplay, bytesTransferred)
+            }
+          }
+        }
+        succeededCount++
+        if (shouldOverwrite) overwrittenCount++
+        emitProgress(itemNum, source.name, srcDisplay, dstDisplay, bytesTransferred, force = true)
+      } catch (e: IOException) {
+        val reason = e.message?.takeIf { it.isNotBlank() } ?: "$verbCap failed for '${source.name}'."
+        failures.add(TransferFailureItem(source.name, srcDisplay, dstDisplay, reason))
+      } catch (e: SecurityException) {
+        val reason = e.message?.takeIf { it.isNotBlank() } ?: "Permission denied while accessing '${source.name}'."
+        failures.add(TransferFailureItem(source.name, srcDisplay, dstDisplay, reason))
+      }
+    }
+
+    if (!cancelled && failures.isEmpty()) {
+      emitProgress(totalItems, cleanPaths.last().substringAfterLast('/'), "$sourceLabel:${cleanPaths.last()}", "$destLabel:$destRelPath", totalBytes, force = true)
+    }
+
+    val summary =
+      buildDetailedTransferSummary(
+        isCopy = isCopy,
+        cancelled = cancelled,
+        succeededCount = succeededCount,
+        overwrittenCount = overwrittenCount,
+        skippedCount = skippedCount,
+        failures = failures,
+        destLabel = destLabel,
+        destPath = destRelPath,
+      )
+    return DetailedTransferResult(
+      isCopy = isCopy,
+      ok = failures.isEmpty() && !cancelled,
+      cancelled = cancelled,
+      succeededCount = succeededCount,
+      overwrittenCount = overwrittenCount,
+      skippedCount = skippedCount,
+      failedCount = failures.size,
+      bytesTransferred = bytesTransferred,
+      destLabel = destLabel,
+      destPath = destRelPath,
+      failures = failures,
+      summaryMessage = summary,
+    )
+  }
+
+  fun buildDetailedTransferSummary(
+    isCopy: Boolean,
+    cancelled: Boolean,
+    succeededCount: Int,
+    overwrittenCount: Int,
+    skippedCount: Int,
+    failures: List<TransferFailureItem>,
+    destLabel: String,
+    destPath: String,
+  ): String {
+    val pastVerb = if (isCopy) "Copied" else "Moved"
+    val verbCap = if (isCopy) "Copy" else "Move"
+    val destDisp = "$destLabel:$destPath"
+    if (cancelled) {
+      return "$verbCap cancelled ($succeededCount completed, $skippedCount skipped before cancel)."
+    }
+    if (failures.isNotEmpty() && succeededCount == 0 && skippedCount == 0) {
+      val reason = failures.first().reason
+      return if (failures.size == 1) {
+        "$verbCap failed for '${failures.first().name}': $reason"
+      } else {
+        "$verbCap failed for ${failures.size} item(s): $reason"
+      }
+    }
+    val parts = ArrayList<String>()
+    if (succeededCount > 0) {
+      val extra = if (overwrittenCount > 0) " ($overwrittenCount overwritten)" else ""
+      parts.add("$pastVerb $succeededCount item(s)$extra to $destDisp")
+    }
+    if (skippedCount > 0) {
+      parts.add("$skippedCount skipped")
+    }
+    if (failures.isNotEmpty()) {
+      parts.add("${failures.size} failed: ${failures.first().reason}")
+    }
+    return if (parts.isEmpty()) "Nothing changed in $destDisp." else parts.joinToString(" • ")
+  }
+
+  fun computeFileTreeBytes(file: File): Long {
+    if (!file.exists()) return 0L
+    if (!file.isDirectory) return file.length().coerceAtLeast(0L)
+    var sum = 0L
+    val stack = ArrayDeque<File>()
+    stack.addLast(file)
+    while (stack.isNotEmpty()) {
+      val cur = stack.removeLast()
+      val kids = cur.listFiles() ?: continue
+      for (k in kids) {
+        if (k.isDirectory) stack.addLast(k)
+        else sum += k.length().coerceAtLeast(0L)
+      }
+    }
+    return sum
+  }
+
+  fun areFilesIdentical(src: File, dst: File): Boolean {
+    if (!src.isFile || !dst.isFile) return false
+    val len = src.length()
+    if (len != dst.length()) return false
+    if (len <= 4L * 1024L * 1024L) {
+      val bufA = ByteArray(STREAM_BUFFER_SIZE)
+      val bufB = ByteArray(STREAM_BUFFER_SIZE)
+      return runCatching {
+        src.inputStream().use { inA ->
+          dst.inputStream().use { inB ->
+            while (true) {
+              val nA = inA.read(bufA)
+              val nB = inB.read(bufB)
+              if (nA != nB) return@use false
+              if (nA <= 0) return@use true
+              for (i in 0 until nA) {
+                if (bufA[i] != bufB[i]) return@use false
+              }
+            }
+            false
+          }
+        }
+      }.getOrDefault(false)
+    }
+    return kotlin.math.abs(src.lastModified() - dst.lastModified()) <= 2000L
+  }
+
+  private fun copyVerifyAndDeleteWithProgress(
+    source: File,
+    dest: File,
+    srcBaseRel: String,
+    dstBaseRel: String,
+    sourceLabel: String,
+    destLabel: String,
+    overwriteExisting: Boolean,
+    onByteProgress: (childName: String, srcDisp: String, dstDisp: String, deltaBytes: Long) -> Unit,
+  ) {
+    if (source.isDirectory) {
+      copyDirVerifiedWithProgress(
+        srcDir = source,
+        dstDir = dest,
+        srcBaseRel = srcBaseRel,
+        dstBaseRel = dstBaseRel,
+        sourceLabel = sourceLabel,
+        destLabel = destLabel,
+        overwriteExisting = overwriteExisting,
+        onByteProgress = onByteProgress,
+      )
+      if (!source.deleteRecursively()) {
+        throw IOException("Copied '${source.name}' to destination, but could not remove original.")
+      }
+    } else {
+      val srcDisp = "$sourceLabel:$srcBaseRel"
+      val dstDisp = "$destLabel:$dstBaseRel"
+      copyFileVerifiedWithProgress(source, dest, overwriteExisting) { delta ->
+        onByteProgress(source.name, srcDisp, dstDisp, delta)
+      }
+      if (!source.delete()) {
+        throw IOException("Copied '${source.name}' to destination, but could not remove original.")
+      }
+    }
+  }
+
+  private fun copyVerifyAndDeleteWithProgress(
+    source: File,
+    dest: File,
+    srcBaseRel: String,
+    dstBaseRel: String,
+    sourceLabel: String,
+    destLabel: String,
+    overwriteExisting: Boolean,
+    onDeltaBytes: (Long) -> Unit,
+  ) {
+    copyVerifyAndDeleteWithProgress(
+      source = source,
+      dest = dest,
+      srcBaseRel = srcBaseRel,
+      dstBaseRel = dstBaseRel,
+      sourceLabel = sourceLabel,
+      destLabel = destLabel,
+      overwriteExisting = overwriteExisting,
+      onByteProgress = { _, _, _, delta -> onDeltaBytes(delta) },
+    )
+  }
+
+  private fun copyDirVerifiedWithProgress(
+    srcDir: File,
+    dstDir: File,
+    srcBaseRel: String,
+    dstBaseRel: String,
+    sourceLabel: String,
+    destLabel: String,
+    overwriteExisting: Boolean,
+    onByteProgress: (childName: String, srcDisp: String, dstDisp: String, deltaBytes: Long) -> Unit,
+  ) {
+    if (!dstDir.exists() && !dstDir.mkdirs()) {
+      throw IOException("Could not create folder '${dstDir.name}' on destination drive.")
+    }
+    if (dstDir.exists() && !dstDir.isDirectory) {
+      throw IOException("Cannot overwrite file '${dstDir.name}' with a folder.")
+    }
+    val children = srcDir.listFiles() ?: throw IOException("Could not read folder '${srcDir.name}'.")
+    for (child in children) {
+      val dstChild = File(dstDir, child.name)
+      val childSrcRel = if (srcBaseRel == "/") "/${child.name}" else "$srcBaseRel/${child.name}"
+      val childDstRel = if (dstBaseRel == "/") "/${child.name}" else "$dstBaseRel/${child.name}"
+      if (child.isDirectory) {
+        copyDirVerifiedWithProgress(
+          srcDir = child,
+          dstDir = dstChild,
+          srcBaseRel = childSrcRel,
+          dstBaseRel = childDstRel,
+          sourceLabel = sourceLabel,
+          destLabel = destLabel,
+          overwriteExisting = overwriteExisting,
+          onByteProgress = onByteProgress,
+        )
+      } else {
+        if (dstChild.exists() && !overwriteExisting) {
+          throw IOException("'${child.name}' already exists in '${dstDir.name}'.")
+        }
+        val cSrc = "$sourceLabel:$childSrcRel"
+        val cDst = "$destLabel:$childDstRel"
+        copyFileVerifiedWithProgress(child, dstChild, overwriteExisting) { delta ->
+          onByteProgress(child.name, cSrc, cDst, delta)
+        }
+      }
+    }
+  }
+
   private fun copyVerifyAndDelete(source: File, dest: File): Boolean {
     if (source.isDirectory) {
       copyDirVerified(source, dest)
@@ -729,28 +1334,55 @@ object StorageOperations {
   }
 
   private fun copyFileVerified(srcFile: File, dstFile: File) {
+    copyFileVerifiedWithProgress(srcFile, dstFile, overwriteExisting = false) {}
+  }
+
+  private fun copyFileVerifiedWithProgress(
+    srcFile: File,
+    dstFile: File,
+    overwriteExisting: Boolean,
+    onDeltaBytes: (Long) -> Unit,
+  ) {
     val expectedLen = srcFile.length()
+    val parentDir = dstFile.parentFile ?: throw IOException("Invalid destination folder for '${dstFile.name}'.")
+    val stageFile =
+      if (overwriteExisting && dstFile.exists()) {
+        File(parentDir, ".lfb_over_${System.nanoTime()}_${dstFile.name}")
+      } else {
+        dstFile
+      }
     var copied = 0L
     val buf = ByteArray(STREAM_BUFFER_SIZE)
     try {
       srcFile.inputStream().use { input ->
-        FileOutputStream(dstFile).use { output ->
+        FileOutputStream(stageFile).use { output ->
           while (true) {
             val read = input.read(buf)
             if (read == -1) break
             output.write(buf, 0, read)
             copied += read.toLong()
+            onDeltaBytes(read.toLong())
           }
           output.fd.sync()
         }
       }
     } catch (e: IOException) {
-      runCatching { dstFile.delete() }
+      runCatching { stageFile.delete() }
       throw e
     }
-    if (!dstFile.exists() || copied != expectedLen || dstFile.length() != expectedLen) {
-      runCatching { dstFile.delete() }
+    if (!stageFile.exists() || copied != expectedLen || stageFile.length() != expectedLen) {
+      runCatching { stageFile.delete() }
       throw IOException("Integrity check failed while transferring '${srcFile.name}'. Source preserved.")
+    }
+    if (stageFile != dstFile) {
+      if (dstFile.exists() && !dstFile.delete()) {
+        runCatching { stageFile.delete() }
+        throw IOException("Could not overwrite existing '${dstFile.name}' on destination.")
+      }
+      if (!stageFile.renameTo(dstFile)) {
+        runCatching { stageFile.delete() }
+        throw IOException("Could not finalize overwrite for '${dstFile.name}'.")
+      }
     }
   }
 

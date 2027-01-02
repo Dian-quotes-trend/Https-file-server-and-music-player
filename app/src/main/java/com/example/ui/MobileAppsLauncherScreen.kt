@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BatteryChargingFull
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.outlined.Casino
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Folder
@@ -67,6 +69,7 @@ import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -81,14 +84,18 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -256,12 +263,19 @@ fun MobileAppsLauncherScreen(
   onLaunchApp: (MobileAppItem) -> Unit,
   onSearchWeb: (String) -> Unit,
   onClose: () -> Unit,
+  dockApps: List<MobileAppItem> = MobileAppsCatalog.dockApps,
+  onAddCustomWebApp: ((label: String, url: String, colorStart: Long, colorEnd: Long) -> Unit)? = null,
+  onRemoveCustomApp: ((String) -> Unit)? = null,
+  onToggleDockPin: ((String) -> Unit)? = null,
 ) {
   var editMode by remember(startInEditMode) { mutableStateOf(startInEditMode) }
+  var showAddCustomDialog by remember { mutableStateOf(false) }
   var searchQuery by remember { mutableStateOf("") }
 
   BackHandler {
-    if (editMode) {
+    if (showAddCustomDialog) {
+      showAddCustomDialog = false
+    } else if (editMode) {
       editMode = false
     } else {
       onClose()
@@ -287,7 +301,7 @@ fun MobileAppsLauncherScreen(
   val displayedApps = remember(orderedApps, trimmedQuery) {
     MobileAppsCatalog.filterApps(orderedApps, trimmedQuery)
   }
-  val dockApps = remember { MobileAppsCatalog.dockApps }
+  val dockIdSet = remember(dockApps) { dockApps.map { it.id }.toSet() }
   val reorderAllowed = trimmedQuery.isEmpty()
 
   // Live working order while dragging so tiles smoothly spring-reflow before persisting on drop
@@ -478,15 +492,45 @@ fun MobileAppsLauncherScreen(
         }
       }
 
-      // Frosted toolbar row: Arrange/Done (grid layout switcher lives in Settings)
+      // Frosted toolbar row: + Add App & Arrange/Done
       Row(
         modifier = Modifier
           .widthIn(max = 900.dp)
           .fillMaxWidth()
           .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.End,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
       ) {
+        if (onAddCustomWebApp != null) {
+          Surface(
+            onClick = { showAddCustomDialog = true },
+            shape = RoundedCornerShape(22.dp),
+            color = glassSurface,
+            border = BorderStroke(1.dp, glassBorder),
+            modifier = Modifier
+              .heightIn(min = 48.dp)
+              .testTag("launcher_add_custom_button"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Add,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp),
+              )
+              Text(
+                text = stringResource(R.string.apps_add_custom_action),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = contentColor,
+              )
+            }
+          }
+        }
         Surface(
           onClick = { editMode = !editMode },
           shape = RoundedCornerShape(22.dp),
@@ -652,6 +696,7 @@ fun MobileAppsLauncherScreen(
           } else if (layoutMode == AppsLayoutMode.LIST) {
             CombinedAppsListView(
               apps = activeApps,
+              dockIds = dockIdSet,
               editMode = editMode && reorderAllowed,
               reorderAllowed = reorderAllowed,
               draggingId = draggingId,
@@ -664,6 +709,8 @@ fun MobileAppsLauncherScreen(
                 if (!editMode) onLaunchApp(item)
               },
               onMoveDelta = ::moveAppByDelta,
+              onToggleDockPin = onToggleDockPin,
+              onRemoveCustomApp = onRemoveCustomApp,
               onDragStart = { appId ->
                 if (reorderAllowed) {
                   editMode = true
@@ -696,6 +743,7 @@ fun MobileAppsLauncherScreen(
             }
             CombinedAppsGridView(
               apps = activeApps,
+              dockIds = dockIdSet,
               columns = columns,
               is3x3 = is3x3,
               editMode = editMode && reorderAllowed,
@@ -709,6 +757,8 @@ fun MobileAppsLauncherScreen(
                 if (!editMode) onLaunchApp(item)
               },
               onMoveDelta = ::moveAppByDelta,
+              onToggleDockPin = onToggleDockPin,
+              onRemoveCustomApp = onRemoveCustomApp,
               onDragStart = { appId ->
                 if (reorderAllowed) {
                   editMode = true
@@ -802,12 +852,23 @@ fun MobileAppsLauncherScreen(
         }
       }
     }
+
+    if (showAddCustomDialog && onAddCustomWebApp != null) {
+      AddCustomWebAppDialog(
+        onConfirm = { label, url, cStart, cEnd ->
+          onAddCustomWebApp(label, url, cStart, cEnd)
+          showAddCustomDialog = false
+        },
+        onDismiss = { showAddCustomDialog = false },
+      )
+    }
   }
 }
 
 @Composable
 private fun CombinedAppsGridView(
   apps: List<MobileAppItem>,
+  dockIds: Set<String>,
   columns: Int,
   is3x3: Boolean,
   editMode: Boolean,
@@ -819,6 +880,8 @@ private fun CombinedAppsGridView(
   primary: Color,
   onLaunchApp: (MobileAppItem) -> Unit,
   onMoveDelta: (String, Int) -> Unit,
+  onToggleDockPin: ((String) -> Unit)?,
+  onRemoveCustomApp: ((String) -> Unit)?,
   onDragStart: (String) -> Unit,
   onSwapIndices: (Int, Int) -> Unit,
   onDragEnd: () -> Unit,
@@ -964,11 +1027,57 @@ private fun CombinedAppsGridView(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp),
           ) {
-            RealAppIconBadge(
-              item = item,
-              iconSize = iconSize,
-              elevated = isDragging,
-            )
+            Box(contentAlignment = Alignment.TopEnd) {
+              RealAppIconBadge(
+                item = item,
+                iconSize = iconSize,
+                elevated = isDragging,
+              )
+              if (editMode && onToggleDockPin != null) {
+                val isPinned = item.id in dockIds
+                Surface(
+                  onClick = { onToggleDockPin(item.id) },
+                  shape = CircleShape,
+                  color = if (isPinned) primary else glassSurface,
+                  border = BorderStroke(0.75.dp, if (isPinned) primary else glassBorder),
+                  modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .minimumInteractiveComponentSize()
+                    .size(22.dp)
+                    .testTag("launcher_pin_dock_${item.id}"),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector = Icons.Outlined.PushPin,
+                      contentDescription = if (isPinned) "Unpin from dock" else "Pin to dock",
+                      tint = if (isPinned) Color.White else labelColor,
+                      modifier = Modifier.size(12.dp),
+                    )
+                  }
+                }
+              }
+              if (editMode && item.isCustom && onRemoveCustomApp != null) {
+                Surface(
+                  onClick = { onRemoveCustomApp(item.id) },
+                  shape = CircleShape,
+                  color = Color(0xFFEF4444),
+                  modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .minimumInteractiveComponentSize()
+                    .size(22.dp)
+                    .testTag("launcher_remove_custom_${item.id}"),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector = Icons.Outlined.Close,
+                      contentDescription = "Remove ${item.label}",
+                      tint = Color.White,
+                      modifier = Modifier.size(12.dp),
+                    )
+                  }
+                }
+              }
+            }
 
             Text(
               text = item.label,
@@ -1044,6 +1153,7 @@ private fun CombinedAppsGridView(
 @Composable
 private fun CombinedAppsListView(
   apps: List<MobileAppItem>,
+  dockIds: Set<String>,
   editMode: Boolean,
   reorderAllowed: Boolean,
   draggingId: String?,
@@ -1054,6 +1164,8 @@ private fun CombinedAppsListView(
   primary: Color,
   onLaunchApp: (MobileAppItem) -> Unit,
   onMoveDelta: (String, Int) -> Unit,
+  onToggleDockPin: ((String) -> Unit)?,
+  onRemoveCustomApp: ((String) -> Unit)?,
   onDragStart: (String) -> Unit,
   onSwapIndices: (Int, Int) -> Unit,
   onDragEnd: () -> Unit,
@@ -1187,6 +1299,33 @@ private fun CombinedAppsListView(
 
             if (editMode) {
               Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onToggleDockPin != null) {
+                  val isPinned = item.id in dockIds
+                  IconButton(
+                    onClick = { onToggleDockPin(item.id) },
+                    modifier = Modifier.testTag("launcher_pin_dock_${item.id}"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.PushPin,
+                      contentDescription = if (isPinned) "Unpin from dock" else "Pin to dock",
+                      tint = if (isPinned) primary else mutedColor,
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
+                if (item.isCustom && onRemoveCustomApp != null) {
+                  IconButton(
+                    onClick = { onRemoveCustomApp(item.id) },
+                    modifier = Modifier.testTag("launcher_remove_custom_${item.id}"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Outlined.DeleteOutline,
+                      contentDescription = "Remove ${item.label}",
+                      tint = Color(0xFFEF4444),
+                      modifier = Modifier.size(18.dp),
+                    )
+                  }
+                }
                 IconButton(
                   onClick = { onMoveDelta(item.id, -1) },
                   enabled = index > 0,
@@ -1378,4 +1517,115 @@ internal fun iconForKey(key: MobileAppIconKey): ImageVector = when (key) {
   MobileAppIconKey.NEWS -> Icons.Outlined.Newspaper
   MobileAppIconKey.SPOTIFY -> Icons.Outlined.GraphicEq
   MobileAppIconKey.GEMINI -> Icons.Outlined.AutoAwesome
+  MobileAppIconKey.CUSTOM_WEB -> Icons.Outlined.Language
+}
+
+@Composable
+private fun AddCustomWebAppDialog(
+  onConfirm: (label: String, url: String, colorStart: Long, colorEnd: Long) -> Unit,
+  onDismiss: () -> Unit,
+) {
+  var nameInput by remember { mutableStateOf("") }
+  var urlInput by remember { mutableStateOf("") }
+  var selectedSwatchIndex by remember { mutableStateOf(0) }
+  val normalizedPreview = remember(urlInput) { MobileAppsCatalog.normalizeUserHttpsUrl(urlInput) }
+  val swatches = MobileAppsCatalog.CUSTOM_ACCENT_SWATCHES
+  val chosenSwatch = swatches[selectedSwatchIndex.coerceIn(swatches.indices)]
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = {
+      Text(
+        text = stringResource(R.string.apps_add_custom_title),
+        style = MaterialTheme.typography.titleLarge,
+        fontWeight = FontWeight.Bold,
+      )
+    },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        OutlinedTextField(
+          value = nameInput,
+          onValueChange = { nameInput = it.take(28) },
+          label = { Text("App Name") },
+          placeholder = { Text("Notion, Reddit, Docs…") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth().testTag("custom_webapp_name_input"),
+        )
+        OutlinedTextField(
+          value = urlInput,
+          onValueChange = { urlInput = it.take(240) },
+          label = { Text("HTTPS URL") },
+          placeholder = { Text("https://notion.so") },
+          singleLine = true,
+          isError = urlInput.isNotBlank() && normalizedPreview == null,
+          supportingText = {
+            if (urlInput.isNotBlank() && normalizedPreview == null) {
+              Text("Enter a valid HTTPS website address")
+            } else if (normalizedPreview != null) {
+              Text(normalizedPreview, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+          },
+          modifier = Modifier.fillMaxWidth().testTag("custom_webapp_url_input"),
+        )
+        Text(
+          text = "Icon Color",
+          style = MaterialTheme.typography.labelMedium,
+          fontWeight = FontWeight.SemiBold,
+        )
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          swatches.forEachIndexed { idx, pair ->
+            val selected = idx == selectedSwatchIndex
+            Box(
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(Brush.linearGradient(listOf(Color(pair.first), Color(pair.second))))
+                .border(
+                  width = if (selected) 2.5.dp else 1.dp,
+                  color = if (selected) MaterialTheme.colorScheme.onSurface else Color.White.copy(alpha = 0.4f),
+                  shape = CircleShape,
+                )
+                .clickable { selectedSwatchIndex = idx }
+                .testTag("custom_webapp_swatch_$idx"),
+              contentAlignment = Alignment.Center,
+            ) {
+              if (selected) {
+                Icon(
+                  imageVector = Icons.Rounded.Check,
+                  contentDescription = "Selected color",
+                  tint = Color.White,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          if (normalizedPreview != null) {
+            onConfirm(nameInput, normalizedPreview, chosenSwatch.first, chosenSwatch.second)
+          }
+        },
+        enabled = normalizedPreview != null,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("custom_webapp_save_btn"),
+      ) {
+        Text("Add to Apps")
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = onDismiss,
+        modifier = Modifier.heightIn(min = 48.dp),
+      ) {
+        Text("Cancel")
+      }
+    },
+  )
 }

@@ -152,6 +152,23 @@ fun RealAppIconBadge(
           maxLines = 1,
         )
       }
+      MobileAppIconKey.CUSTOM_WEB -> {
+        val letters = remember(item.label) {
+          val words = item.label.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+          when {
+            words.size >= 2 -> "${words[0].first().uppercaseChar()}${words[1].first().uppercaseChar()}"
+            words.size == 1 -> words[0].take(2).uppercase()
+            else -> "W"
+          }
+        }
+        Text(
+          text = letters,
+          color = Color.White,
+          fontWeight = FontWeight.ExtraBold,
+          fontSize = (iconSize.value * (if (letters.length > 1) 0.36f else 0.48f)).sp,
+          maxLines = 1,
+        )
+      }
       else -> {
         Canvas(modifier = Modifier.fillMaxSize()) {
           when (item.iconKey) {
@@ -181,7 +198,7 @@ fun RealAppIconBadge(
             MobileAppIconKey.NEWS -> drawNewsIcon()
             MobileAppIconKey.SPOTIFY -> drawSpotifyIcon()
             MobileAppIconKey.GEMINI -> drawGeminiStarIcon()
-            MobileAppIconKey.CALENDAR, MobileAppIconKey.WIKIPEDIA -> Unit
+            MobileAppIconKey.CALENDAR, MobileAppIconKey.WIKIPEDIA, MobileAppIconKey.CUSTOM_WEB -> Unit
           }
         }
       }
@@ -218,6 +235,7 @@ private fun realIconBackgroundBrush(item: MobileAppItem): Brush = when (item.ico
   MobileAppIconKey.X_SOCIAL -> Brush.linearGradient(listOf(Color(0xFF18181B), Color(0xFF09090B)))
   MobileAppIconKey.SPOTIFY -> Brush.linearGradient(listOf(Color(0xFF18181B), Color(0xFF0F172A)))
   MobileAppIconKey.GEMINI -> Brush.linearGradient(listOf(Color(0xFF1E1B4B), Color(0xFF0F172A)))
+  MobileAppIconKey.CUSTOM_WEB -> Brush.linearGradient(listOf(Color(item.badgeColorStart), Color(item.badgeColorEnd)))
 }
 
 private fun DrawScope.drawPhoneIcon() {

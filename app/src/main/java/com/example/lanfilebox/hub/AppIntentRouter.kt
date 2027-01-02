@@ -32,6 +32,7 @@ object AppIntentRouter {
   const val EXTRA_HUB_BROWSER_URL = "extra_hub_browser_url"
   const val EXTRA_WEB_APP_TITLE = "extra_web_app_title"
   const val EXTRA_WEB_APP_ACCENT = "extra_web_app_accent"
+  const val EXTRA_WEB_APP_ID = "extra_web_app_id"
   const val EXTRA_COMMAND_HANDLED = "extra_app_intent_handled"
 
   const val FEATURE_HUB = "hub"
@@ -44,8 +45,10 @@ object AppIntentRouter {
   const val FEATURE_LUDO = "ludo"
   const val FEATURE_CHESS = "chess"
   const val FEATURE_WHATSAPP = "whatsapp"
+  const val FEATURE_MESSAGES = "messages"
   const val FEATURE_ALERTS = "alerts"
   const val FEATURE_QUICK_CONTROLS = "quick_controls"
+  const val FEATURE_TOUCH = "touch"
   const val FEATURE_PHONE = "phone"
   const val FEATURE_ASSISTANT = "assistant"
   const val FEATURE_WIFI_DIRECT = "wifi_direct"
@@ -108,8 +111,10 @@ object AppIntentRouter {
       "games/ludo", "ludo" -> AppIntentCommand.OpenHubFeature(FEATURE_LUDO)
       "games/chess", "chess" -> AppIntentCommand.OpenHubFeature(FEATURE_CHESS)
       "whatsapp", "wa" -> AppIntentCommand.OpenHubFeature(FEATURE_WHATSAPP)
+      "messages", "messaging", "text_messages" -> AppIntentCommand.OpenHubFeature(FEATURE_MESSAGES)
       "alerts", "notifications", "clipboard" -> AppIntentCommand.OpenHubFeature(FEATURE_ALERTS)
       "quick_controls", "quickcontrols" -> AppIntentCommand.OpenHubFeature(FEATURE_QUICK_CONTROLS)
+      "touch", "touchpad", "remote_touch" -> AppIntentCommand.OpenHubFeature(FEATURE_TOUCH)
       "phone", "dialer", "sms" -> AppIntentCommand.OpenHubFeature(FEATURE_PHONE)
       "assistant", "ai", "ai_assistant" -> AppIntentCommand.OpenHubFeature(FEATURE_ASSISTANT)
       "wifi_direct", "wifidirect", "p2p", "direct_share" -> AppIntentCommand.OpenHubFeature(FEATURE_WIFI_DIRECT)
@@ -149,12 +154,16 @@ object AppIntentRouter {
         AppIntentCommand.OpenHubFeature(FEATURE_CHESS)
       "music", "play_music", "music_player", "player" ->
         AppIntentCommand.OpenMusicPlayer
-      "whatsapp", "chats", "messages" ->
+      "whatsapp", "chats" ->
         AppIntentCommand.OpenHubFeature(FEATURE_WHATSAPP)
+      "messages", "messaging", "text_messages" ->
+        AppIntentCommand.OpenHubFeature(FEATURE_MESSAGES)
       "alerts", "notifications", "clipboard" ->
         AppIntentCommand.OpenHubFeature(FEATURE_ALERTS)
       "quick_controls", "controls_panel", "toggles" ->
         AppIntentCommand.OpenHubFeature(FEATURE_QUICK_CONTROLS)
+      "touch", "touchpad", "remote_touch" ->
+        AppIntentCommand.OpenHubFeature(FEATURE_TOUCH)
       "phone", "dialer", "sms" ->
         AppIntentCommand.OpenHubFeature(FEATURE_PHONE)
       "assistant", "ai_assistant", "ai" ->
